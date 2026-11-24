@@ -189,11 +189,11 @@ export class AsciiDotsRenderer {
       // Row 0: muted tail blended with deep Matrix green
       `rgb(${clampByte(sr * 0.25 + tr * 0.43 + 32 * 0.32)},${clampByte(sg * 0.25 + tg * 0.43 + 178 * 0.32)},${clampByte(sb * 0.25 + tb * 0.43 + 96 * 0.32)})`,
       // Row 1: body glyph (channel tint infused with neon Matrix green)
-      `rgb(${clampByte(tr * 0.56 + 52 * 0.44)},${clampByte(tg * 0.56 + 236 * 0.44)},${clampByte(tb * 0.56 + 124 * 0.44)})`,
+      `rgb(${clampByte(tr * 0.48 + 56 * 0.52)},${clampByte(tg * 0.48 + 244 * 0.52)},${clampByte(tb * 0.48 + 128 * 0.52)})`,
       // Row 2: vibrant neon Matrix green with slight channel highlight harmony
-      `rgb(${clampByte(Math.min(220, hr * 0.26 + 86 * 0.74))},${clampByte(Math.min(252, hg * 0.26 + 255 * 0.74))},${clampByte(Math.min(220, hb * 0.26 + 148 * 0.74))})`,
+      `rgb(${clampByte(Math.min(224, hr * 0.22 + 92 * 0.78))},${clampByte(Math.min(255, hg * 0.22 + 255 * 0.78))},${clampByte(Math.min(224, hb * 0.22 + 154 * 0.78))})`,
       // Row 3: soft phosphor-mint leading glyph
-      `rgb(${clampByte(Math.min(234, hr * 0.32 + 164 * 0.68))},${clampByte(Math.min(255, hg * 0.32 + 255 * 0.68))},${clampByte(Math.min(232, hb * 0.32 + 198 * 0.68))})`,
+      `rgb(${clampByte(Math.min(240, hr * 0.28 + 176 * 0.72))},${clampByte(Math.min(255, hg * 0.28 + 255 * 0.72))},${clampByte(Math.min(238, hb * 0.28 + 206 * 0.72))})`,
     ];
 
     const charCount = STREAM_CHARS.length;
@@ -558,7 +558,7 @@ export class AsciiDotsRenderer {
       if (local !== pick) continue;
 
       const cx = col * cellSize + halfCell;
-      const colSpeed = (0.85 + pseudoRand(col * 37.19 + 3.1) * 1.1) * rainSpeedScale;
+      const colSpeed = (1.65 + pseudoRand(col * 37.19 + 3.1) * 1.85) * rainSpeedScale;
       const trailLen = 11 + Math.floor(pseudoRand(col * 53.17 + 1.9) * 10);
       const extraGap = 4 + Math.floor(pseudoRand(col * 29.43 + 5.7) * 8);
       const rainSpan = rows + trailLen + extraGap;
@@ -572,18 +572,18 @@ export class AsciiDotsRenderer {
       if (rowStart > rowEnd) continue;
 
       const colBreath = animated
-        ? 0.86 + 0.14 * Math.sin(options.timeSec * 1.35 + col * 0.45)
-        : 0.94;
-      const colDepthAlpha = (0.78 + pseudoRand(col * 83.11 + 4.1) * 0.22) * colBreath;
+        ? 0.88 + 0.12 * Math.sin(options.timeSec * 1.35 + col * 0.45)
+        : 0.95;
+      const colDepthAlpha = (0.84 + pseudoRand(col * 83.11 + 4.1) * 0.16) * colBreath;
 
       for (let row = rowStart; row <= rowEnd; row++) {
         const rainDist = rainHead - row;
         if (rainDist < 0 || rainDist >= trailLen) continue;
 
         // Smooth fade-in at the leading edge and readable long tail fade-out
-        const headFade = clamp01(rainDist / 1.25);
+        const headFade = clamp01(rainDist / 1.15);
         const smoothHead = headFade * headFade * (3 - 2 * headFade);
-        const tailFade = Math.pow(1 - rainDist / trailLen, 1.15);
+        const tailFade = Math.pow(1 - rainDist / trailLen, 1.02);
         const cellStrength = smoothHead * tailFade;
         const alpha = cellStrength * colDepthAlpha;
         if (alpha < 0.03) continue;
@@ -593,7 +593,7 @@ export class AsciiDotsRenderer {
           pseudoRand(col * 31.7 + row * 17.3 + cycleIdx * 13.1) * charCount
         );
         const toneRow =
-          rainDist < 1.2 ? 3 : rainDist < 3.4 ? 2 : cellStrength > 0.34 ? 1 : 0;
+          rainDist < 1.25 ? 3 : rainDist < 3.8 ? 2 : cellStrength > 0.32 ? 1 : 0;
         const cy = row * cellSize + halfCell;
 
         this.dotsCtx.globalAlpha = alpha;
@@ -613,9 +613,9 @@ export class AsciiDotsRenderer {
     this.dotsCtx.globalAlpha = 1;
 
     // 4. Composite vertical Matrix stream layer over live video via `screen` blend
-    const baseDotsAlpha = 0.66 + asciiMix * 0.22 + (neonPulse - 0.5) * 0.1;
+    const baseDotsAlpha = 0.78 + asciiMix * 0.2 + (neonPulse - 0.5) * 0.1;
     const dotsAlpha = isPortalTransfer
-      ? clamp01(baseDotsAlpha + transferSurge * 0.2)
+      ? clamp01(baseDotsAlpha + transferSurge * 0.16)
       : clamp01(baseDotsAlpha);
 
     ctx.save();
@@ -678,8 +678,8 @@ export class AsciiDotsRenderer {
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       ctx.globalAlpha = Math.min(
-        0.34,
-        (profile.bloomIntensity / 100) * (0.95 + 0.7 * neonPulse) * dotsAlpha
+        0.42,
+        (profile.bloomIntensity / 100) * (1.15 + 0.75 * neonPulse) * dotsAlpha
       );
       ctx.drawImage(this.bloomCanvas, 0, 0, width, height);
       ctx.restore();

@@ -84,8 +84,10 @@ const STATIC_MIME_TYPES = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.mp4': 'video/mp4',
+  '.glb': 'model/gltf-binary',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
+  '.otf': 'font/otf',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
 };
@@ -1009,7 +1011,8 @@ async function handleStaticFile(req, res, pathname) {
   const isImmutableAsset =
     pathname.startsWith('/assets/') ||
     pathname.startsWith('/media/metro-frames/') ||
-    (pathname.startsWith('/fonts/') && (ext === '.woff2' || ext === '.woff'));
+    pathname === '/media/atoll-core.glb' ||
+    (pathname.startsWith('/fonts/') && (ext === '.woff2' || ext === '.woff' || ext === '.otf'));
   const cacheControl =
     ext === '.html'
       ? 'no-cache, no-store, must-revalidate'

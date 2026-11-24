@@ -36,5 +36,13 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'atoll-three': ['three'],
+          'atoll-motion': ['gsap', 'gsap/ScrollTrigger', 'gsap/SplitText', 'lenis'],
+        },
+      },
+    },
   },
 });

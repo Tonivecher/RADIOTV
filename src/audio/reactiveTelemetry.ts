@@ -77,8 +77,68 @@ export function getReactiveAudioEnergy(nowSec: number): {
   };
 }
 
+export interface ReactiveAudioStateSnapshot {
+  isPlaying: boolean;
+  channelId: string;
+  level: number;
+  left: number;
+  right: number;
+  bass: number;
+  mid: number;
+  high: number;
+}
+
+/**
+ * Unified snapshot for 3D WebGL container & distortion shaders.
+ * Works identically in direct native <audio> mode (iOS Lock Screen safe) and Web Audio DSP mode.
+ */
+export function getReactiveAudioState(
+  nowSec: number = performance.now() * 0.001
+): ReactiveAudioStateSnapshot {
+  if (!state.isPlaying) {
+    return {
+      isPlaying: false,
+      channelId: state.channelId,
+      level: 0,
+      left: 0,
+      right: 0,
+      bass: 0,
+      mid: 0,
+      high: 0,
+    };
+  }
+
+  const energy = getReactiveAudioEnergy(nowSec);
+  const bins = getReactiveSpectrumBins(nowSec, true);
+
+  let bassSum = 0;
+  for (let i = 0; i < 6; i++) {
+    bassSum += bins[i] || 0;
+  }
+  let midSum = 0;
+  for (let i = 6; i < 18; i++) {
+    midSum += bins[i] || 0;
+  }
+  let highSum = 0;
+  for (let i = 18; i < 32; i++) {
+    highSum += bins[i] || 0;
+  }
+
+  return {
+    isPlaying: true,
+    channelId: state.channelId,
+    level: energy.level,
+    left: energy.left,
+    right: energy.right,
+    bass: Math.min(1, bassSum / 6),
+    mid: Math.min(1, midSum / 12),
+    high: Math.min(1, highSum / 14),
+  };
+}
+
 /**
  * Generates 32-bin spectrum values for the DSP console canvas.
+
  * Prefers real Web Audio FFT bins when DSP is active; falls back to a smooth
  * peak-modulated groove contour during direct native playback.
  */
