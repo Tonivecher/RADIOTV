@@ -538,32 +538,8 @@ function refreshTitleAnchor(viewportW: number, viewportH: number): void {
   );
 }
 
-function refreshDancerObstacles(viewportW: number, viewportH: number): void {
-  const nowMs = performance.now();
-  if (nowMs - worldState.lastDancerMeasureMs < 1200) return;
-  worldState.lastDancerMeasureMs = nowMs;
-
-  if (viewportW <= 0 || viewportH <= 0) {
-    worldState.dancerObstacles = [];
-    return;
-  }
-
-  const nodes = document.querySelectorAll<HTMLElement>('.ascii-dancer[data-ascii-dancer]');
-  const next: Array<{ u: number; v: number; radiusPx: number }> = [];
-  nodes.forEach((el) => {
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    if (rect.bottom < -40 || rect.top > viewportH + 40) return;
-    const cx = rect.left + rect.width * 0.5;
-    const cy = rect.top + rect.height * 0.5;
-    const radiusPx = Math.max(24, Math.max(rect.width, rect.height) * 0.42);
-    next.push({
-      u: cx / viewportW,
-      v: cy / viewportH,
-      radiusPx,
-    });
-  });
-  worldState.dancerObstacles = next;
+function refreshDancerObstacles(_viewportW: number, _viewportH: number): void {
+  worldState.dancerObstacles = [];
 }
 
 /**
