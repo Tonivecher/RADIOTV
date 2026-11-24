@@ -291,6 +291,7 @@ try {
   });
 
   await check('moment 500 preserves comment and does not animate success', async () => {
+    await pageA.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await pageA.route('**/api/radio/moments', (route) =>
       route.fulfill({
         status: 500,
@@ -556,11 +557,11 @@ try {
   });
 
   await check('floating island header is detached, leaves clear sky band across breakpoints, and collapses on mobile scroll', async () => {
-    for (const [w, h, minGap] of [
-      [1440, 960, 145],
-      [1100, 900, 130],
-      [760, 900, 108],
-      [390, 844, 102],
+    for (const [w, h, minGap, maxGap] of [
+      [1440, 960, 40, 110],
+      [1100, 900, 28, 110],
+      [760, 900, 24, 100],
+      [390, 844, 24, 100],
     ]) {
       await pageA.setViewportSize({ width: w, height: h });
       await pageA.evaluate(() => {
@@ -589,8 +590,8 @@ try {
       );
       const skyGap = geom.eyebrowTop - geom.headerBottom;
       assert(
-        skyGap >= minGap,
-        `Expected header-to-hero sky gap >= ${minGap}px at ${w}px, got ${skyGap}px`
+        skyGap >= minGap && skyGap <= maxGap,
+        `Expected header-to-hero sky gap in [${minGap}px, ${maxGap}px] at ${w}px, got ${skyGap}px`
       );
     }
 
