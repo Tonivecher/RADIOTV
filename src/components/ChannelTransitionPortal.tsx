@@ -6,6 +6,7 @@ import {
   resolveChannelAsciiProfile,
   resolveChannelPortalCopy,
 } from '../constants/ascii';
+import { useI18n } from '../i18n/I18nContext';
 import { AsciiDotsRenderer } from '../utils/asciiDotsRenderer';
 import { GlitchText } from './living/GlitchText';
 import '../styles/deep-portal.css';
@@ -39,6 +40,7 @@ export function ChannelTransitionPortal({
   onComplete,
 }: ChannelTransitionPortalProps) {
   const hookReducedMotion = Boolean(useReducedMotion());
+  const { locale, t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const posterImgRef = useRef<HTMLImageElement | null>(null);
@@ -61,8 +63,8 @@ export function ChannelTransitionPortal({
     [transition?.toChannelId]
   );
   const copy = useMemo(
-    () => resolveChannelPortalCopy(transition?.toChannelId || 'ch-deep'),
-    [transition?.toChannelId]
+    () => resolveChannelPortalCopy(transition?.toChannelId || 'ch-deep', locale),
+    [transition?.toChannelId, locale]
   );
 
   // Keep decoded poster ready for immediate first frame
@@ -211,7 +213,7 @@ export function ChannelTransitionPortal({
       style={portalStyle}
       role="status"
       aria-live="polite"
-      aria-label={`Переход на канал ${copy.title}`}
+      aria-label={t.lounge.portalAria(copy.title)}
     >
       <video
         ref={videoRef}

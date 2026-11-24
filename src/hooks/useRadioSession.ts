@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { UI_STRINGS, getCurrentLocale, translateApiError } from '../i18n/translations';
 import { UserSession } from '../types/radio';
 import { solvePowChallenge } from '../utils/pow';
 import { safeStorage } from '../utils/storage';
@@ -46,19 +47,21 @@ export function useRadioSession() {
         const res = await fetch('/api/auth/me', {
           headers: { Authorization: `Bearer ${saved.token}` },
         });
+        const errCopy = UI_STRINGS[getCurrentLocale()].errors;
         if (res.status === 401) {
           clearSession();
-          throw new Error('Сессия истекла. Войдите снова и повторите действие.');
+          throw new Error(errCopy.sessionExpired);
         }
         if (!res.ok) {
-          throw new Error('Не удалось проверить сессию. Повторите позже.');
+          throw new Error(errCopy.sessionCheckFailed);
         }
         return saved;
       }
 
+      const errCopy = UI_STRINGS[getCurrentLocale()].errors;
       const challengeRes = await fetch('/api/auth/challenge');
       if (!challengeRes.ok) {
-        throw new Error('Не удалось начать гостевой вход.');
+        throw new Error(errCopy.guestStartFailed);
       }
       const challenge = await challengeRes.json();
       const solved = await solvePowChallenge(challenge.prefix, challenge.difficulty || 3);
@@ -72,7 +75,7 @@ export function useRadioSession() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.session?.token) {
-        throw new Error(data.error || 'Не удалось войти.');
+        throw new Error(translateApiError(data.error) || errCopy.signInFailed);
       }
 
       const user: UserSession = data.session;
@@ -90,8 +93,9 @@ export function useRadioSession() {
 
   const postAction = useCallback(
     async <T = Record<string, unknown>>(key: string, url: string, body: object): Promise<T> => {
+      const errCopy = UI_STRINGS[getCurrentLocale()].errors;
       if (actionsInFlight.current.has(key)) {
-        throw new Error('Действие уже отправляется.');
+        throw new Error(errCopy.actionInFlight);
       }
       actionsInFlight.current.add(key);
       try {
@@ -109,12 +113,12 @@ export function useRadioSession() {
           clearSession();
         }
         if (!res.ok || data.ok !== true) {
-          throw new Error(data.error || 'Действие не сохранено. Повторите позже.');
+          throw new Error(translateApiError(data.error) || errCopy.actionFailed);
         }
         return data as T;
       } catch (error) {
         if (error instanceof TypeError) {
-          throw new Error('Нет связи с сервером. Проверьте соединение и повторите.');
+          throw new Error(errCopy.connectionLost);
         }
         throw error;
       } finally {

@@ -1,3 +1,5 @@
+import { CHANNEL_TRANSLATIONS, RadioLocale, getCurrentLocale } from '../i18n/translations';
+
 export interface AsciiChannelProfile {
   bgColor: string;
   shadowHex: string;
@@ -93,7 +95,7 @@ export const ASCII_CHANNEL_PROFILES: Record<string, AsciiChannelProfile> = {
     cellSize: 16,
     glitchIntensity: 0.22,
     glyphAccent: 0.92,
-    bloomIntensity: 14,
+    bloomIntensity: 16,
     vignetteIntensity: 32,
     grooveBpm: 122,
   },
@@ -110,7 +112,7 @@ export const ASCII_CHANNEL_PROFILES: Record<string, AsciiChannelProfile> = {
     cellSize: 16,
     glitchIntensity: 0.26,
     glyphAccent: 0.96,
-    bloomIntensity: 16,
+    bloomIntensity: 18,
     vignetteIntensity: 44,
     grooveBpm: 116,
   },
@@ -127,7 +129,7 @@ export const ASCII_CHANNEL_PROFILES: Record<string, AsciiChannelProfile> = {
     cellSize: 15,
     glitchIntensity: 0.28,
     glyphAccent: 1.0,
-    bloomIntensity: 18,
+    bloomIntensity: 20,
     vignetteIntensity: 44,
     grooveBpm: 124,
   },
@@ -135,10 +137,10 @@ export const ASCII_CHANNEL_PROFILES: Record<string, AsciiChannelProfile> = {
 
 const CHANNEL_PORTAL_COPY: Record<string, ChannelPortalCopy> = {
   'ch-main': {
-    eyebrow: '01 · ОСНОВНОЙ',
-    title: 'ОСНОВНОЙ',
-    tagline: 'Deep-tech и tech. Ровный ход.',
-    skipLabel: 'Основной',
+    eyebrow: '01 · MAIN',
+    title: 'MAIN',
+    tagline: 'Deep-tech and tech. Steady groove.',
+    skipLabel: 'Main',
     accentHex: '#e7bb94',
     secondaryHex: '#b8c6ad',
     bgHex: '#1a1612',
@@ -147,7 +149,7 @@ const CHANNEL_PORTAL_COPY: Record<string, ChannelPortalCopy> = {
   'ch-deep': {
     eyebrow: '02 · DEEP',
     title: 'DEEP',
-    tagline: 'Deep и мягкий низ. Без суеты.',
+    tagline: 'Deep cuts and warm low end. Unhurried.',
     skipLabel: 'Deep',
     accentHex: '#df8078',
     secondaryHex: '#e4b493',
@@ -157,7 +159,7 @@ const CHANNEL_PORTAL_COPY: Record<string, ChannelPortalCopy> = {
   'ch-afterglow': {
     eyebrow: '03 · DEEP TECH',
     title: 'DEEP TECH',
-    tagline: 'Поздний deep tech. Темнее и плотнее.',
+    tagline: 'Late-night deep tech. Darker, heavier.',
     skipLabel: 'DeepTech',
     accentHex: '#b19ce8',
     secondaryHex: '#e2b895',
@@ -172,8 +174,20 @@ export function resolveChannelAsciiProfile(channelId: string): AsciiChannelProfi
   return ASCII_CHANNEL_PROFILES[channelId] || ASCII_CHANNEL_PROFILES['ch-main'];
 }
 
-export function resolveChannelPortalCopy(channelId: string): ChannelPortalCopy {
-  return CHANNEL_PORTAL_COPY[channelId] || CHANNEL_PORTAL_COPY['ch-main'];
+export function resolveChannelPortalCopy(
+  channelId: string,
+  locale: RadioLocale = getCurrentLocale()
+): ChannelPortalCopy {
+  const base = CHANNEL_PORTAL_COPY[channelId] || CHANNEL_PORTAL_COPY['ch-main'];
+  const localized =
+    CHANNEL_TRANSLATIONS[locale][channelId] || CHANNEL_TRANSLATIONS[locale]['ch-main'];
+  return {
+    ...base,
+    eyebrow: localized.portalEyebrow,
+    title: localized.portalTitle,
+    tagline: localized.description,
+    skipLabel: localized.name,
+  };
 }
 
 export function resolveThemeForChannel(channelId: string): RadioThemeId {

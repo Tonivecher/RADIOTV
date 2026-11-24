@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../../i18n/I18nContext';
 import { BlindMaskIcon } from '../icons/RadioIcons';
 
 interface InteractiveNoteProps {
@@ -23,8 +24,10 @@ interface DustSpeck {
 export const InteractiveNote: React.FC<InteractiveNoteProps> = ({
   title,
   body,
-  secretHint = 'Вагон 4:20 · только звук, никаких ID3',
+  secretHint,
 }) => {
+  const { t } = useI18n();
+  const resolvedSecret = secretHint ?? t.lounge.noteSecret;
   const [revealed, setRevealed] = useState(false);
   const [hovered, setHovered] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -160,7 +163,8 @@ export const InteractiveNote: React.FC<InteractiveNoteProps> = ({
 
   return (
     <div
-      className={`security-glass-note interactive-note ${hovered ? 'is-hovered' : ''}`}
+      data-atoll-slide-card=""
+      className={`security-glass-note interactive-note item_service ${hovered ? 'is-hovered' : ''}`}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
@@ -194,11 +198,12 @@ export const InteractiveNote: React.FC<InteractiveNoteProps> = ({
           className={`spoiler-veil ${revealed ? 'is-revealed' : ''}`}
           onClick={() => setRevealed((v) => !v)}
           aria-pressed={revealed}
-          title={revealed ? 'Скрыть эфирную заметку' : 'Нажмите, чтобы рассеять завесу'}
+          title={revealed ? t.lounge.noteHideTitle : t.lounge.noteRevealTitle}
         >
-          <span className="spoiler-veil__text">{secretHint}</span>
+          <span className="spoiler-veil__text">{resolvedSecret}</span>
           {!revealed && <canvas ref={canvasRef} className="spoiler-veil__canvas" aria-hidden="true" />}
         </button>
+        <span className="line_item_serv atoll-arch-line" aria-hidden="true" />
       </div>
     </div>
   );

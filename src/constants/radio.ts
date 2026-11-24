@@ -45,21 +45,21 @@ export const EMPTY_STATE: RadioStatePayload = {
 
 export const CHANNEL_COPY: Record<string, { name: string; description: string }> = {
   'ch-main': {
-    name: 'Основной',
-    description: 'Deep-tech и tech. Ровный ход.',
+    name: 'Main',
+    description: 'Deep-tech and tech. Steady groove.',
   },
   'ch-deep': {
     name: 'Deep',
-    description: 'Deep и мягкий низ. Без суеты.',
+    description: 'Deep cuts and warm low end. Unhurried.',
   },
   'ch-afterglow': {
     name: 'DeepTech',
-    description: 'Поздний deep tech. Темнее и плотнее.',
+    description: 'Late-night deep tech. Darker, heavier.',
   },
 };
 
 export const CHANNEL_GENRE_TAGS: Record<string, readonly string[]> = {
-  'ch-main': ['deep-tech · tech · deep', 'minimal tech', 'ровный ход'],
-  'ch-deep': ['deep house', 'мягкий низ', 'dub & deep'],
-  'ch-afterglow': ['deep tech', 'после полуночи', 'плотный грув'],
+  'ch-main': ['deep-tech · tech · deep', 'minimal tech', 'steady groove'],
+  'ch-deep': ['deep house', 'warm low end', 'dub & deep'],
+  'ch-afterglow': ['deep tech', 'after midnight', 'heavy groove'],
 };

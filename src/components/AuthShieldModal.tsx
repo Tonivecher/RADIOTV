@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
+import { translateApiError } from '../i18n/translations';
 import { FloatPanel } from './SpatialMotion';
 import { UserSession } from '../types/radio';
 import { solvePowChallenge } from '../utils/pow';
@@ -26,6 +28,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
   onClose,
   onAuthenticated,
 }) => {
+  const { locale, t } = useI18n();
   const [callsign, setCallsign] = useState<string>(currentSession?.callsign || '');
   const [pin, setPin] = useState<string>('');
   const [avatarColor, setAvatarColor] = useState<string>(
@@ -70,16 +73,16 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
   const performLogin = async (targetCallsign: string, targetPin: string, guest = false) => {
     setLoading(true);
     setErrorText('');
-    setStatusText('Подключаемся…');
+    setStatusText(t.auth.statusConnecting);
     try {
       const chRes = await fetch('/api/auth/challenge');
       const chData = await chRes.json();
       if (!chRes.ok) throw new Error('Challenge unavailable');
 
-      setStatusText('Проверяем вход…');
+      setStatusText(t.auth.statusVerifying);
       const pow = await solvePowChallenge(chData.prefix, chData.difficulty || 3);
 
-      setStatusText('Завершаем вход…');
+      setStatusText(t.auth.statusFinishing);
       const loginRes = await fetch(guest ? '/api/auth/guest' : '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -95,7 +98,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
 
       const loginData = await loginRes.json();
       if (!loginRes.ok || loginData.error) {
-        setErrorText(loginData.error || 'Не удалось пройти авторизацию');
+        setErrorText(translateApiError(loginData.error, locale) || t.auth.authFailed);
         setStatusText('');
         return;
       }
@@ -104,7 +107,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
       onClose();
     } catch {
       setStatusText('');
-      setErrorText('Не удалось войти. Проверьте соединение и попробуйте ещё раз.');
+      setErrorText(t.auth.networkFailed);
     } finally {
       setLoading(false);
     }
@@ -114,7 +117,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
     e.preventDefault();
     const cleaned = callsign.trim();
     if (cleaned.length < 2) {
-      setErrorText('Введите имя от 2 символов');
+      setErrorText(t.auth.shortCallsign);
       return;
     }
     await performLogin(cleaned, pin.trim());
@@ -154,22 +157,20 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Вход в ToniVecherRadio"
+      aria-label={t.auth.dialogAria}
     >
       <FloatPanel className="auth-modal" depth={0.6}>
         <div className="auth-modal__top">
           <div>
-            <span className="auth-modal__code">Вагон 4:20</span>
-            <h2 className="auth-modal__title">Кто в эфире?</h2>
+            <span className="auth-modal__code">{t.carTag}</span>
+            <h2 className="auth-modal__title">{t.auth.title}</h2>
           </div>
-          <button type="button" className="auth-modal__close" aria-label="Закрыть окно входа" onClick={onClose}>
+          <button type="button" className="auth-modal__close" aria-label={t.auth.closeAria} onClick={onClose}>
             ×
           </button>
         </div>
 
-        <p className="auth-modal__desc">
-          Придумай позывной и PIN (6–16 цифр), чтобы закрепить его за собой. Или просто заходи гостем.
-        </p>
+        <p className="auth-modal__desc">{t.auth.desc}</p>
 
         <form className="auth-modal__form" onSubmit={handleSubmit}>
           {/* Honeypot field hidden from humans */}
@@ -185,11 +186,11 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
           />
 
           <label className="auth-field">
-            <span className="auth-field__label">Позывной</span>
+            <span className="auth-field__label">{t.auth.callsignLabel}</span>
             <input
               type="text"
               className="auth-field__input"
-              placeholder="Позывной"
+              placeholder={t.auth.callsignPlaceholder}
               maxLength={20}
               value={callsign}
               onChange={(e) => setCallsign(e.target.value)}
@@ -198,11 +199,11 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
           </label>
 
           <label className="auth-field">
-            <span className="auth-field__label">PIN-код · 6–16 цифр</span>
+            <span className="auth-field__label">{t.auth.pinLabel}</span>
             <input
               type="password"
               className="auth-field__input"
-              placeholder="PIN-код для повторного входа"
+              placeholder={t.auth.pinPlaceholder}
               required
               minLength={6}
               maxLength={16}
@@ -214,7 +215,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
           </label>
 
           <div className="auth-field">
-            <span className="auth-field__label">Цвет отметок</span>
+            <span className="auth-field__label">{t.auth.colorLabel}</span>
             <div className="auth-swatches">
               {AVATAR_SWATCHES.map((hex) => (
                 <button
@@ -223,7 +224,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
                   className={`auth-swatch ${avatarColor === hex ? 'is-selected' : ''}`}
                   style={{ backgroundColor: hex }}
                   onClick={() => setAvatarColor(hex)}
-                  aria-label={`Цвет ${hex}`}
+                  aria-label={t.auth.colorAria(hex)}
                 />
               ))}
             </div>
@@ -234,7 +235,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
 
           <div className="auth-modal__actions">
             <button type="submit" className="auth-submit-btn" disabled={loading}>
-              {loading ? 'Входим…' : 'Войти'}
+              {loading ? t.auth.signingIn : t.auth.submit}
             </button>
             <button
               type="button"
@@ -242,7 +243,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
               disabled={loading}
               onClick={handleQuickSelector}
             >
-              Продолжить гостем
+              {t.auth.guestBtn}
             </button>
           </div>
         </form>

@@ -15,6 +15,7 @@ import {
   useTransform,
   type MotionValue,
 } from 'framer-motion';
+import { useI18n } from '../i18n/I18nContext';
 import { safeStorage } from '../utils/storage';
 
 type SensorStatus =
@@ -343,17 +344,8 @@ export function SpatialMotionProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const SENSOR_COPY: Record<SensorStatus, string> = {
-  gesture: 'Нажмите «Войти», чтобы разрешить движение фона',
-  off: 'Наклон выключен',
-  requesting: 'Запрашиваем доступ к движению',
-  waiting: 'Ждём данные датчиков',
-  on: 'Фон реагирует на наклон',
-  denied: 'Доступ к движению запрещён. Проверьте настройки браузера.',
-  unavailable: 'Датчики движения недоступны. Параллакс при прокрутке работает.',
-};
-
 export function BackgroundMotionControl() {
+  const { t } = useI18n();
   const { sensorStatus, sensorWanted, motionPaused, toggleSensor } = useSpatialMotion();
   const [hintVisible, setHintVisible] = useState(false);
   const hintTimerRef = useRef<number | undefined>(undefined);
@@ -374,8 +366,8 @@ export function BackgroundMotionControl() {
   };
 
   const status = motionPaused
-    ? 'Движение фона приостановлено'
-    : SENSOR_COPY[sensorStatus];
+    ? t.motion.paused
+    : t.motion.sensor[sensorStatus];
   const showStatus =
     hintVisible &&
     !motionPaused &&
@@ -388,7 +380,7 @@ export function BackgroundMotionControl() {
         className="background-toggle background-motion-toggle"
         onClick={handleToggle}
         aria-pressed={sensorWanted}
-        aria-label={sensorWanted ? 'Выключить наклон фона' : 'Включить наклон фона'}
+        aria-label={sensorWanted ? t.motion.toggleOffAria : t.motion.toggleOnAria}
         title={status}
         disabled={motionPaused && !sensorWanted}
         aria-busy={sensorStatus === 'requesting'}
@@ -406,7 +398,7 @@ export function BackgroundMotionControl() {
           <rect x="7" y="3" width="10" height="18" rx="3" transform="rotate(-14 12 12)" />
           <path d="m3 9-1 3 2 2m17-5 1 3-2 2M11 17h2" />
         </svg>
-        <span>Наклон</span>
+        <span>{t.motion.btnTilt}</span>
       </button>
       <span
         className={showStatus ? 'background-motion-status' : 'visually-hidden'}

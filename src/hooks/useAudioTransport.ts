@@ -2,6 +2,7 @@ import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { DspMacroState, radioDsp } from '../audio/dspEngine';
 import { LiveClock, LivePhaseLock, SyncSnapshot } from '../audio/liveSync';
 import { IDLE_SYNC } from '../constants/radio';
+import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
 import { StreamEdgeCandidate } from '../types/radio';
 
 const STALL_FAILOVER_MS = 12000;
@@ -961,7 +962,7 @@ export function useAudioTransport({
       }
 
       setIsAudioReady(false);
-      setAudioError('Не удалось загрузить звук. Проверьте соединение и повторите.');
+      setAudioError(UI_STRINGS[getCurrentLocale()].errors.audioLoadFailed);
       loadingRef.current = false;
       resumeAfterLoadRef.current = false;
       if (playIntentRef.current) {

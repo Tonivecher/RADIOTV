@@ -38,7 +38,9 @@ const DEFAULT_SIGNATURE = {
   url: 'https://radio.tonivecher.online',
 };
 const SANS =
-  'var(--font-display, "Aeonik", "Aeonik-Fallback", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif)';
+  'var(--font-sans, "Lay Grotesk Trial", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif)';
+const EDITORIAL =
+  'var(--font-editorial, "PP Editorial Old", Georgia, serif)';
 
 const COL_BG = '#120e0b';
 const COL_TEXT = '#efe3d2';
@@ -121,10 +123,10 @@ export default function MetroHero({
   desktopFrameCount = DEFAULT_DESKTOP_COUNT,
   mobileFrameCount = DEFAULT_MOBILE_COUNT,
   posterSrc = DEFAULT_POSTER,
-  title = 'ВАГОН 4:20',
-  scrollHint = 'ПРОКРУТИ ВНИЗ',
-  scrollSubHint = 'Листай вниз, чтобы открыть двери',
-  tagline = 'Твоя остановка. Двери открыты.',
+  title = 'CAR 4:20',
+  scrollHint = 'SCROLL DOWN',
+  scrollSubHint = 'Scroll down to open the doors',
+  tagline = 'Your stop. Doors open.',
   signature = DEFAULT_SIGNATURE,
   scrubDistance = 1700,
   touchScrubDistance = 360,
@@ -561,34 +563,50 @@ export default function MetroHero({
           pointerEvents: 'none',
         }}
       >
-        <h1
-          id="moscow-intro-title"
-          className="moscow-intro__title-text num-tabular"
-          style={{
-            margin: 0,
-            fontFamily: SANS,
-            fontWeight: 800,
-            fontSize: 'clamp(30px, 7vw, 96px)',
-            lineHeight: 1,
-            letterSpacing: '-0.02em',
-            color: COL_TEXT,
-            display: 'inline-block',
-            willChange: 'transform, opacity',
-          }}
-        >
-          {title.includes(':')
-            ? title.split(':').map((part, idx, arr) => (
-                <React.Fragment key={idx}>
-                  {part}
-                  {idx < arr.length - 1 && (
-                    <span className="moscow-intro__title-colon" aria-hidden="true">
-                      :
-                    </span>
-                  )}
-                </React.Fragment>
-              ))
-            : title}
-        </h1>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+          <span
+            data-preloader-logo
+            className="moscow-intro__station-mark"
+            style={{
+              fontFamily: EDITORIAL,
+              fontWeight: 200,
+              fontSize: 'clamp(18px, 2.2vw, 28px)',
+              letterSpacing: '-0.02em',
+              color: 'rgba(239, 227, 210, 0.92)',
+              textShadow: '0 2px 18px rgba(0, 0, 0, 0.72)',
+            }}
+          >
+            ToniVecherRadio
+          </span>
+          <h1
+            id="moscow-intro-title"
+            className="moscow-intro__title-text num-tabular"
+            style={{
+              margin: 0,
+              fontFamily: EDITORIAL,
+              fontWeight: 300,
+              fontSize: 'clamp(36px, 7.6vw, 108px)',
+              lineHeight: 0.98,
+              letterSpacing: '-0.03em',
+              color: COL_TEXT,
+              display: 'inline-block',
+              willChange: 'transform, opacity',
+            }}
+          >
+            {title.includes(':')
+              ? title.split(':').map((part, idx, arr) => (
+                  <React.Fragment key={idx}>
+                    {part}
+                    {idx < arr.length - 1 && (
+                      <span className="moscow-intro__title-colon" aria-hidden="true">
+                        :
+                      </span>
+                    )}
+                  </React.Fragment>
+                ))
+              : title}
+          </h1>
+        </div>
       </div>
 
       {tagline && (
@@ -609,11 +627,12 @@ export default function MetroHero({
           <span
             className="moscow-intro__tagline-text"
             style={{
-              fontFamily: SANS,
-              fontWeight: 700,
-              fontSize: 'clamp(20px, 3.4vw, 40px)',
-              lineHeight: 1.2,
-              letterSpacing: '-0.01em',
+              fontFamily: EDITORIAL,
+              fontWeight: 300,
+              fontStyle: 'italic',
+              fontSize: 'clamp(22px, 3.6vw, 44px)',
+              lineHeight: 1.18,
+              letterSpacing: '-0.015em',
               color: COL_TEXT,
             }}
           >

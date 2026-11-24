@@ -1,5 +1,7 @@
 import { FloatPanel } from './SpatialMotion';
 import React, { useRef, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
+import { localizeSetCode } from '../i18n/translations';
 import {
   ChatMessageItem,
   REACTION_CATALOG,
@@ -7,6 +9,7 @@ import {
   UserSession,
 } from '../types/radio';
 import { formatTimecode } from '../utils/pow';
+import { AtollSplitHeading } from './living/AtollSplitHeading';
 import { RollingNumber } from './living/RollingNumber';
 
 interface LiveEtherChatProps {
@@ -32,6 +35,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
   onOpenAuthModal,
   renderReactionIcon,
 }) => {
+  const { locale, t, reactionLabels } = useI18n();
   const [errorText, setErrorText] = useState('');
   const [draft, setDraft] = useState<string>('');
   const [sending, setSending] = useState<boolean>(false);
@@ -53,7 +57,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
         feedRef.current.scrollTop = feedRef.current.scrollHeight;
       }
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : 'Не удалось отправить сообщение.');
+      setErrorText(error instanceof Error ? error.message : t.chat.sendFailed);
     } finally {
       setSending(false);
     }
@@ -65,19 +69,21 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
       await onReactToMessage(id, kind);
     } catch (error) {
       setErrorText(
-        error instanceof Error ? error.message : 'Не удалось сохранить отклик.'
+        error instanceof Error ? error.message : t.chat.reactFailed
       );
     }
   };
 
   return (
-    <FloatPanel className="glass-double-shell chat-shell" aria-label="Живой чат радиоэфира">
+    <FloatPanel className="glass-double-shell chat-shell" aria-label={t.chat.panelAria}>
       <div className="glass-double-core chat-core">
         {/* Top Header */}
         <div className="chat-header">
           <div className="chat-header__left">
-            <span className="section-eyebrow">В вагоне</span>
-            <h2 className="section-heading">Чат</h2>
+            <span className="section-eyebrow">
+              <span className="editorial-index num-tabular">04</span> · {t.chat.eyebrow}
+            </span>
+            <AtollSplitHeading as="h2" text={t.chat.heading} className="section-heading" />
           </div>
 
           <div className="chat-header__right">
@@ -86,7 +92,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                 <span className="pulse-beacon__core" />
                 <span className="pulse-beacon__ring" />
               </span>
-              <span>Подключения: {listenersCount}</span>
+              <span>{t.chat.connections(listenersCount)}</span>
             </span>
 
             {session ? (
@@ -94,7 +100,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                 type="button"
                 className="glass-pill-btn"
                 onClick={onOpenAuthModal}
-                title="Изменить профиль"
+                title={t.chat.editProfileTitle}
               >
                 <span>@{session.callsign}</span>
               </button>
@@ -104,18 +110,18 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                 className="glass-pill-btn"
                 onClick={onOpenAuthModal}
               >
-                <span>Войти</span>
+                <span>{t.chat.signIn}</span>
               </button>
             )}
           </div>
         </div>
 
+        <div className="atoll-arch-line" data-line-width-anim="" aria-hidden="true" />
+
         {/* Open Airy Messages Stream (hairline separators, no nested boxes) */}
-        <div ref={feedRef} className="chat-stream">
+        <div ref={feedRef} className="chat-stream" data-lenis-prevent="">
           {visibleMessages.length === 0 && (
-            <p className="chat-empty">
-              В чате тихо. Напиши что-нибудь или просто слушай.
-            </p>
+            <p className="chat-empty">{t.chat.empty}</p>
           )}
           {visibleMessages.map((msg) => {
             const reactionEntries = Object.entries(msg.reactions || {}).filter(
@@ -127,7 +133,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                 <div className="chat-entry__meta">
                   <strong className="chat-entry__author">@{msg.callsign}</strong>
                   <span className="chat-entry__stamp num-tabular">
-                    {msg.setCode.replace('TRANSMISSION // ', '')} ·{' '}
+                    {localizeSetCode(msg.setCode, locale)} ·{' '}
                     {formatTimecode(msg.setTimestampSec)}
                   </span>
                 </div>
@@ -155,7 +161,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                         setOpenPickerForId((prev) => (prev === msg.id ? null : msg.id))
                       }
                     >
-                      + Реакция
+                      {t.chat.addReaction}
                     </button>
 
                     {openPickerForId === msg.id && (
@@ -165,7 +171,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                             key={r.kind}
                             type="button"
                             className="chat-react-popover__item"
-                            title={r.label}
+                            title={reactionLabels[r.kind]?.label || r.label}
                             onClick={() => {
                               void react(msg.id, r.kind);
                               setOpenPickerForId(null);
@@ -191,17 +197,20 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
         {/* Message Composer */}
         <form className="chat-composer" onSubmit={handleSubmit}>
           <div className="chat-composer__status num-tabular">
-            <span>Сет: {activeSetCode.replace('TRANSMISSION // ', '')}</span>
             <span>
-              Сейчас: <RollingNumber value={formatTimecode(currentPositionSec)} />
+              {t.chat.setPrefix}{' '}
+              {localizeSetCode(activeSetCode, locale).replace(/^(Set|Эфир)\s+/i, '')}
+            </span>
+            <span>
+              {t.chat.nowPrefix} <RollingNumber value={formatTimecode(currentPositionSec)} />
             </span>
           </div>
           <div className="chat-composer__row">
             <input
               type="text"
               className="chat-composer__input"
-              aria-label="Сообщение в чат"
-              placeholder="Написать в чат…"
+              aria-label={t.chat.inputAria}
+              placeholder={t.chat.inputPlaceholder}
               maxLength={280}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -211,7 +220,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
               className="magnetic-cta magnetic-cta--compact button-circle button-circle--hero"
               disabled={sending}
             >
-              <span>{sending ? 'Отправляем…' : 'Отправить'}</span>
+              <span>{sending ? t.chat.sending : t.chat.send}</span>
               <span className="magnetic-cta__pod button-circle__icon-wrap" aria-hidden="true">
                 <span className="button-circle__base-icon">↗</span>
                 <span className="button-circle__mask-icon">↗</span>

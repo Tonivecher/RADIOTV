@@ -1,6 +1,7 @@
 import { RefObject, useEffect, useRef } from 'react';
 import { LiveClock } from '../audio/liveSync';
-import { CHANNEL_COPY, CHANNEL_ORDER } from '../constants/radio';
+import { CHANNEL_ORDER } from '../constants/radio';
+import { useI18n } from '../i18n/I18nContext';
 import { RadioStatePayload } from '../types/radio';
 import { buildMediaArtwork } from '../utils/radioState';
 
@@ -31,6 +32,7 @@ export function useMediaSession({
   onSelectChannel,
   onForceResync,
 }: UseMediaSessionParams): void {
+  const { channelsCopy, t } = useI18n();
   const mediaHandlersRef = useRef({
     play: () => {},
     pause: () => {},
@@ -97,18 +99,20 @@ export function useMediaSession({
     const sonicTag = 'Deep-tech · tech · deep · downtempo';
     navigator.mediaSession.metadata = new MediaMetadata({
       title: 'ToniVecherRadio',
-      artist: channel ? (CHANNEL_COPY[channel.id]?.name || channel.name) : 'Прямой эфир',
+      artist: channel ? (channelsCopy[channel.id]?.name || channel.name) : t.errors.mediaArtistFallback,
       album: sonicTag,
       artwork: buildMediaArtwork(),
     });
   }, [
     channelId,
+    channelsCopy,
     isPlaying,
     radioState.channelId,
     radioState.channels,
     radioState.broadcast.code,
     radioState.broadcast.frequency,
     radioState.broadcast.sonicTag,
+    t.errors.mediaArtistFallback,
   ]);
 
   useEffect(() => {

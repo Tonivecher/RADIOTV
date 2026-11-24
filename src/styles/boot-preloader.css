@@ -1,11 +1,11 @@
 .moscow-intro {
   isolation: isolate;
   color: #efe3d2;
-  font-family: var(--font-sans, "Aeonik", "Aeonik-Fallback", "Inter", sans-serif);
+  font-family: var(--font-sans, "Lay Grotesk Trial", "Manrope", "Inter", sans-serif);
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  transition: opacity 0.92s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.92s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.92s var(--power4-in-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 0.92s var(--power4-in-out, cubic-bezier(0.22, 1, 0.36, 1));
   will-change: opacity, transform;
 }
 
@@ -242,13 +242,13 @@
   border-radius: 999px;
   background: transparent;
   color: rgba(239, 227, 210, 0.78);
-  font-family: var(--font-display, "Aeonik", "Aeonik-Fallback", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif);
+  font-family: var(--font-sans, "Lay Grotesk Trial", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif);
   font-size: clamp(12px, 1.5vw, 13px) !important;
   font-weight: 500;
   letter-spacing: 0.01em;
   cursor: pointer;
   touch-action: manipulation;
-  transition: color 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+  transition: color 0.28s var(--power3-out, ease), opacity 0.28s var(--power3-out, ease), background-color 0.28s var(--power3-out, ease), border-color 0.28s var(--power3-out, ease);
   -webkit-appearance: none;
 }
 
@@ -341,4 +341,48 @@
   text-underline-offset: 4px;
   font-size: 11px;
   cursor: pointer;
+}
+
+.lang-switcher--preloader {
+  position: absolute;
+  top: calc(clamp(14px, 2.4vh, 22px) + env(safe-area-inset-top, 0px));
+  right: clamp(14px, 2.5vw, 24px);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid rgba(239, 227, 210, 0.24);
+  background: rgba(16, 11, 8, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
+
+.lang-switcher--preloader .lang-switcher__btn {
+  border: 0;
+  border-radius: 999px;
+  height: 26px;
+  min-width: 32px;
+  padding: 0 9px;
+  background: transparent;
+  color: rgba(239, 227, 210, 0.72);
+  font-family: var(--font-sans, "Lay Grotesk Trial", "Manrope", sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.22s var(--power3-out, ease), color 0.22s var(--power3-out, ease);
+}
+
+.lang-switcher--preloader .lang-switcher__btn:hover {
+  color: #efe3d2;
+}
+
+.lang-switcher--preloader .lang-switcher__btn.is-active {
+  background: rgba(239, 227, 210, 0.92);
+  color: #1c1612;
+  text-shadow: none;
 }

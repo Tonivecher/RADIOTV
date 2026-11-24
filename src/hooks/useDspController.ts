@@ -9,6 +9,7 @@ import {
   clampEqGain,
   radioDsp,
 } from '../audio/dspEngine';
+import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
 import { safeStorage } from '../utils/storage';
 
 const CUSTOM_PRESETS_STORAGE_KEY = 'radiotv_custom_presets';
@@ -126,7 +127,7 @@ export function useDspController() {
     const newPreset: AudioPreset = {
       id: `user_${Date.now()}`,
       name,
-      subtitle: 'Пользовательский профиль эквалайзера',
+      subtitle: UI_STRINGS[getCurrentLocale()].dsp.customPresetSubtitle,
       bands: [...currentBands],
       macros: {
         subBass: currentMacros.subBass,

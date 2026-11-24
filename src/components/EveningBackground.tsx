@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { motion, useReducedMotion } from 'framer-motion';
 import { getReactiveAudioEnergy } from '../audio/reactiveTelemetry';
 import { resolveChannelAsciiProfile } from '../constants/ascii';
+import { useI18n } from '../i18n/I18nContext';
+import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
 import { AsciiDotsRenderer } from '../utils/asciiDotsRenderer';
 import { bindBallLightningInteraction } from '../utils/asciiGlobe';
 import { safeStorage } from '../utils/storage';
@@ -58,6 +60,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
     const callbacks = useRef({ onReady, onError, onNeedsGesture, onMediaChange });
     callbacks.current = { onReady, onError, onNeedsGesture, onMediaChange };
 
+    const { t } = useI18n();
     const reducedMotion = useReducedMotion();
     const [source] = useState(() =>
       window.matchMedia('(max-width: 760px)').matches
@@ -157,7 +160,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
             if (posterImgRef.current) {
               ready();
             } else {
-              fail('Видео загружается слишком долго. Попробуйте ещё раз.');
+              fail(UI_STRINGS[getCurrentLocale()].background.videoSlow);
             }
           }
         }, 25000);
@@ -241,7 +244,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
             if (posterImgRef.current) {
               ready();
             } else {
-              fail('Не удалось загрузить фон. Попробуйте ещё раз.');
+              fail(UI_STRINGS[getCurrentLocale()].background.bgFailed);
             }
           }
         } finally {
@@ -471,7 +474,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
                     loop
                     playsInline
                     preload="auto"
-                    onError={() => fail('Не удалось открыть видео. Попробуйте ещё раз.')}
+                    onError={() => fail(t.background.videoFailed)}
                   />
                 )}
                 <canvas ref={canvasRef} className="evening-background__canvas" />
@@ -499,22 +502,22 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
                 aria-pressed={paused || Boolean(reducedMotion)}
                 aria-label={
                   error
-                    ? 'Повторить загрузку видео'
+                    ? t.background.retryVideo
                     : reducedMotion
-                      ? 'Статичный фон'
+                      ? t.background.staticBg
                       : paused
-                        ? 'Включить видео'
+                        ? t.background.playVideo
                         : preparing
-                          ? 'Загружаем видео'
-                          : 'Остановить видео'
+                          ? t.background.loadingVideo
+                          : t.background.pauseVideo
                 }
                 title={
                   error ||
                   (reducedMotion
-                    ? 'Статичный фон'
+                    ? t.background.staticBg
                     : paused
-                      ? 'Включить видео'
-                      : 'Остановить видео')
+                      ? t.background.playVideo
+                      : t.background.pauseVideo)
                 }
                 onClick={
                   error
@@ -547,7 +550,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
                     <path d="M10 8v8m4-8v8" />
                   )}
                 </svg>
-                <span>{error ? 'Повторить' : 'Фон'}</span>
+                <span>{error ? t.background.btnRetry : t.background.btnBg}</span>
               </button>
               {error && (
                 <span className="visually-hidden" role="alert">

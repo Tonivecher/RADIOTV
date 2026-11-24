@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LiveClock } from '../audio/liveSync';
 import { EMPTY_STATE } from '../constants/radio';
+import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
 import { ChatMessageItem, RadioStatePayload, WaveformMoment } from '../types/radio';
 import {
   applyMessageToRadioState,
@@ -68,9 +69,10 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           const controller = new AbortController();
           const cancel = () => controller.abort();
           operation.signal.addEventListener('abort', cancel, { once: true });
+          const errCopy = UI_STRINGS[getCurrentLocale()].errors;
           let timedOut = false;
           let retryable = true;
-          let failureMessage = 'Не удалось связаться с эфиром. Проверьте соединение и повторите.';
+          let failureMessage: string = errCopy.stateUnreachable;
           const timeout = window.setTimeout(() => {
             timedOut = true;
             controller.abort();
@@ -84,20 +86,20 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
             );
             if (!res.ok) {
               retryable = res.status >= 500 || res.status === 408 || res.status === 429;
-              failureMessage = `Не удалось получить эфир (HTTP ${res.status}). Повторите попытку.`;
+              failureMessage = errCopy.stateHttp(res.status);
               throw new Error(failureMessage);
             }
 
             const raw: unknown = await res.json().catch((error: unknown) => {
               if (error instanceof SyntaxError) {
                 retryable = false;
-                failureMessage = 'Сервер вернул некорректные данные эфира. Повторите попытку.';
+                failureMessage = errCopy.invalidPayload;
               }
               throw error;
             });
 
             retryable = false;
-            failureMessage = 'Сервер вернул некорректные данные эфира. Повторите попытку.';
+            failureMessage = errCopy.invalidPayload;
             const receivedAt = Date.now();
 
             // User switched channel while this request was in flight: drop the stale answer.
@@ -147,7 +149,7 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
                 setIsStateLoaded(false);
               }
               setStateError(
-                timedOut ? 'Эфир не ответил вовремя. Повторите попытку.' : failureMessage
+                timedOut ? UI_STRINGS[getCurrentLocale()].errors.stateTimeout : failureMessage
               );
               return;
             }

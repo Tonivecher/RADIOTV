@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'framer-motion';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface HoldResetButtonProps {
   onConfirm: () => void;
@@ -16,12 +17,16 @@ interface HoldResetButtonProps {
  */
 export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
   onConfirm,
-  label = 'Сбросить',
-  holdingLabel = 'Держите…',
-  completeLabel = 'Сброшено',
+  label,
+  holdingLabel,
+  completeLabel,
   holdDurationMs = 560,
   className = '',
 }) => {
+  const { t } = useI18n();
+  const resolvedLabel = label ?? t.dsp.resetIdle;
+  const resolvedHolding = holdingLabel ?? t.dsp.resetHolding;
+  const resolvedComplete = completeLabel ?? t.dsp.resetDone;
   const reducedMotion = Boolean(useReducedMotion());
   const [phase, setPhase] = useState<'idle' | 'holding' | 'complete'>('idle');
   const phaseRef = useRef<'idle' | 'holding' | 'complete'>('idle');
@@ -83,7 +88,7 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
     <button
       type="button"
       className={`glass-pill-btn hold-reset-btn ${phase === 'complete' ? 'is-complete' : ''} ${className}`.trim()}
-      title="Зажмите или нажмите дважды для сброса настроек эквалайзера"
+      title={t.dsp.resetTitle}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         startHold();
@@ -114,7 +119,11 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
         style={{ clipPath }}
       />
       <span className="hold-reset-btn__label">
-        {phase === 'holding' ? holdingLabel : phase === 'complete' ? completeLabel : label}
+        {phase === 'holding'
+          ? resolvedHolding
+          : phase === 'complete'
+            ? resolvedComplete
+            : resolvedLabel}
       </span>
     </button>
   );

@@ -2,6 +2,7 @@ import { FloatPanel } from './SpatialMotion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MeterBallistics, levelToUnit } from '../audio/meterBallistics';
 import { getReactiveAudioEnergy } from '../audio/reactiveTelemetry';
+import { useI18n } from '../i18n/I18nContext';
 import { REACTION_CATALOG, ReactionKind, WaveformMoment } from '../types/radio';
 import { useHiDpiCanvas } from '../utils/hiDpiCanvas';
 import { formatTimecode } from '../utils/pow';
@@ -260,6 +261,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
   onLikeMoment,
   renderReactionIcon,
 }) => {
+  const { t, reactionLabels } = useI18n();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasMetrics = useHiDpiCanvas(canvasRef);
@@ -541,7 +543,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
       triggerBurst(Math.max(4, Math.min(96, (sec / safeDuration) * 100)), kind);
       setSelectedKind(kind);
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : 'Не удалось сохранить отметку.');
+      setErrorText(error instanceof Error ? error.message : t.waveform.saveFailed);
     } finally {
       setIsSubmitting(false);
     }
@@ -560,7 +562,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
       setCommentText((current) => current === commentText ? '' : current);
       setPinnedSec(null);
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : 'Не удалось сохранить отметку.');
+      setErrorText(error instanceof Error ? error.message : t.waveform.saveFailed);
     } finally {
       setIsSubmitting(false);
     }
@@ -585,7 +587,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
 
 
   return (
-    <FloatPanel className="glass-double-shell waveform-shell" aria-label="Аудиоволна эфира и реакции на моменты">
+    <FloatPanel className="glass-double-shell waveform-shell" aria-label={t.waveform.sectionAria}>
       <div className="glass-double-core waveform-core">
         {/* Top Ambient Telemetry Row */}
         <div className="waveform-topline">
@@ -594,10 +596,10 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
               <span className="pulse-beacon__core" />
               <span className="pulse-beacon__ring" />
             </span>
-            <span className="waveform-eyebrow">Волна эфира</span>
+            <span className="waveform-eyebrow">{t.waveform.eyebrow}</span>
             <span className="waveform-divider-dot">·</span>
             <span className="waveform-subnote">
-              {moments.length} отметок
+              {t.waveform.marksCount(moments.length)}
             </span>
           </div>
 
@@ -608,7 +610,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
                 className="waveform-unpin-chip num-tabular"
                 onClick={() => setPinnedSec(null)}
               >
-                Выбрано {formatTimecode(pinnedSec)} ×
+                {t.waveform.pinnedLabel(formatTimecode(pinnedSec))}
               </button>
             )}
             <div className="waveform-time-readout num-tabular">
@@ -629,7 +631,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
           onMouseLeave={() => setHoverRatio(null)}
           onClick={handleTrackClick}
           role="slider"
-          aria-label="Таймлайн аудиоволны для размещения реакций"
+          aria-label={t.waveform.sliderAria}
           aria-valuemin={0}
           aria-valuemax={safeDuration}
           aria-valuenow={targetSec}
@@ -674,7 +676,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
 
           {/* Canvas waveform: 96 bars + mirror reflection, moment halos, particles */}
           <canvas ref={canvasRef} className="waveform-canvas" aria-hidden="true" />
-          {bars.length === 0 && <p className="waveform-empty">Волна пока недоступна</p>}
+          {bars.length === 0 && <p className="waveform-empty">{t.waveform.empty}</p>}
 
           {/* Sleek Optical Laser Moment Stems (No Discord circles!) */}
           <div className="waveform-stems-layer">
@@ -687,8 +689,9 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
                   type="button"
                   className={`waveform-stem-btn ${isSelected ? 'is-active' : ''}`}
                   style={{ left: `${pct}%` }}
-                  title={`${formatTimecode(m.timestampSec)} · @${m.callsign}: ${m.comment || m.reactionType
-                    }`}
+                  title={`${formatTimecode(m.timestampSec)} · @${m.callsign}: ${
+                    m.comment || reactionLabels[m.reactionType]?.label || m.reactionType
+                  }`}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedMomentId(m.id);
@@ -721,7 +724,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
                         : 'translateX(-50%)',
                 }}
               >
-                Сейчас {formatTimecode(displayPosition)}
+                {t.waveform.playheadNow(formatTimecode(displayPosition))}
               </span>
             </div>
           )}
@@ -766,7 +769,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
                 </span>
                 <strong className="waveform-whisper__author">@{activeMoment.callsign}</strong>
                 <span className="waveform-whisper__comment">
-                  {activeMoment.comment || 'Оставил реакцию'}
+                  {activeMoment.comment || t.waveform.whisperFallback}
                 </span>
               </div>
               <button
@@ -778,41 +781,40 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
                     setErrorText(
                       error instanceof Error
                         ? error.message
-                        : 'Не удалось сохранить отметку.'
+                        : t.waveform.saveFailed
                     );
                   });
                 }}
               >
-                <span>Нравится</span>
+                <span>{t.waveform.likeLabel}</span>
                 <strong>+{activeMoment.likesCount}</strong>
               </button>
             </div>
           ) : (
             <div className="waveform-whisper waveform-whisper--idle">
-              <span>
-                Ткни в любое место волны, чтобы поставить метку.
-              </span>
+              <span>{t.waveform.idleHint}</span>
             </div>
           )}
         </div>
 
         {/* Living Glass Reaction Triggers + Inline Moment Stamp Input */}
         <div className="waveform-controls-deck">
-          <div className="waveform-reactions-strip" role="group" aria-label="Быстрые реакции на момент сета">
+          <div className="waveform-reactions-strip" role="group" aria-label={t.waveform.reactionsGroupAria}>
             {REACTION_CATALOG.map((item) => {
               const isSelected = selectedKind === item.kind;
+              const copy = reactionLabels[item.kind] || item;
               return (
                 <button
                   key={item.kind}
                   type="button"
                   className={`living-reaction-btn ${isSelected ? 'is-selected' : ''}`}
                   onClick={() => handleQuickReaction(item.kind)}
-                  title={`${item.label} на ${formatTimecode(targetSec)}`}
+                  title={t.waveform.reactionAtTitle(copy.label, formatTimecode(targetSec))}
                 >
                   <span className="living-reaction-btn__icon">
                     {renderReactionIcon(item.kind, 16)}
                   </span>
-                  <span className="living-reaction-btn__label">{item.shortLabel}</span>
+                  <span className="living-reaction-btn__label">{copy.shortLabel}</span>
                 </button>
               );
             })}
@@ -824,8 +826,8 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
             <input
               type="text"
               className="waveform-stamp-form__input"
-              aria-label="Комментарий к моменту"
-              placeholder="Комментарий к моменту…"
+              aria-label={t.waveform.commentAria}
+              placeholder={t.waveform.commentPlaceholder}
               maxLength={140}
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
@@ -835,7 +837,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
               className="magnetic-cta magnetic-cta--compact"
               disabled={isSubmitting}
             >
-              <span>Отметить</span>
+              <span>{t.waveform.submitMark}</span>
               <span className="magnetic-cta__pod" aria-hidden="true">↗</span>
             </button>
           </form>

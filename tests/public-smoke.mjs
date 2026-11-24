@@ -107,6 +107,8 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
 
   await page.goto(`${origin}/`);
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+  await page.locator('.lang-switcher--preloader [data-lang="en"][aria-pressed="true"]').waitFor();
   const enterQuietBtn = page.locator('.moscow-intro__secondary');
   await enterQuietBtn.waitFor({ state: 'visible', timeout: 30000 });
   await enterQuietBtn.click();
@@ -114,7 +116,14 @@ try {
 
   await page.locator('.chat-online-pill').waitFor();
   const label = await page.locator('.chat-online-pill').innerText();
-  assert(label.includes('Подключения:'), `Unexpected audience label: ${label}`);
+  assert(label.includes('Connections:'), `Unexpected audience label: ${label}`);
+
+  await page.locator('.lang-switcher--header [data-lang="ru"]').click();
+  await page.waitForFunction(() => document.documentElement.lang === 'ru');
+  assert((await page.locator('.chat-online-pill').innerText()).includes('Подключения:'));
+  await page.locator('.lang-switcher--header [data-lang="en"]').click();
+  await page.waitForFunction(() => document.documentElement.lang === 'en');
+  assert((await page.locator('.chat-online-pill').innerText()).includes('Connections:'));
 
   if (fs.existsSync('dist/index.html')) {
     const scripts = await page

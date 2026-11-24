@@ -12,12 +12,12 @@ export const REACTION_CATALOG: Array<{
   shortLabel: string;
   color: string;
 }> = [
-  { kind: 'fire', label: 'Огонь', shortLabel: 'Огонь', color: '#F97316' },
-  { kind: 'hypnotic', label: 'Гипноз', shortLabel: 'Гипноз', color: '#38BDF8' },
-  { kind: 'subbass', label: 'Бас', shortLabel: 'Бас', color: '#10B981' },
-  { kind: 'goosebumps', label: 'Мурашки', shortLabel: 'Мурашки', color: '#C084FC' },
-  { kind: 'acid', label: 'Эйсид', shortLabel: 'Эйсид', color: '#84CC16' },
-  { kind: 'heart', label: 'Нравится', shortLabel: 'Нравится', color: '#F43F5E' },
+  { kind: 'fire', label: 'Fire', shortLabel: 'Fire', color: '#F97316' },
+  { kind: 'hypnotic', label: 'Hypnotic', shortLabel: 'Hypnotic', color: '#38BDF8' },
+  { kind: 'subbass', label: 'Bass', shortLabel: 'Bass', color: '#10B981' },
+  { kind: 'goosebumps', label: 'Chills', shortLabel: 'Chills', color: '#C084FC' },
+  { kind: 'acid', label: 'Acid', shortLabel: 'Acid', color: '#84CC16' },
+  { kind: 'heart', label: 'Love', shortLabel: 'Love', color: '#F43F5E' },
 ];
 
 export interface RadioChannelInfo {

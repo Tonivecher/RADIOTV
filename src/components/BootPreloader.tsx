@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useReducedMotion } from 'framer-motion';
+import { useI18n } from '../i18n/I18nContext';
+import { LanguageSwitcher } from './LanguageSwitcher';
 import { useSpatialMotion } from './SpatialMotion';
 import MetroHero from './ui/scroll-locked-video-hero';
 import '../styles/boot-preloader.css';
@@ -49,6 +51,7 @@ export function BootPreloader({
   const readyRef = useRef(false);
 
   const reducedMotion = Boolean(useReducedMotion());
+  const { t } = useI18n();
   const { prepareSensorPermission } = useSpatialMotion();
 
   useEffect(() => {
@@ -108,13 +111,13 @@ export function BootPreloader({
           await document.fonts.ready;
           try {
             const faces = await Promise.all([
-              document.fonts.load('400 16px Aeonik', 'ToniVecherRadio 0123456789'),
-              document.fonts.load('500 24px Aeonik', 'ToniVecherRadio DeepTech'),
-              document.fonts.load('400 24px Manrope', 'Основной'),
-              document.fonts.load('500 24px Manrope', 'Настройте звук'),
+              document.fonts.load('200 28px "PP Editorial Old"', 'ToniVecherRadio 0123456789'),
+              document.fonts.load('300 28px "PP Editorial Old"', 'Вагон Три волны Звук'),
+              document.fonts.load('400 16px "Lay Grotesk Trial"', 'ToniVecherRadio 0123456789'),
+              document.fonts.load('500 20px "Lay Grotesk Trial"', 'DeepTech Live'),
+              document.fonts.load('400 20px Manrope', 'Основной'),
+              document.fonts.load('500 20px Manrope', 'Настройте звук'),
               document.fonts.load('400 16px Inter', 'Музыка на вечер'),
-              document.fonts.load('500 16px Inter', 'Эфир'),
-              document.fonts.load('600 16px Inter', 'Слушать'),
             ]);
             loaded = faces.every(
               (group) =>
@@ -194,9 +197,9 @@ export function BootPreloader({
   }, [posterRetry]);
 
   const resources = [
-    { label: 'Оформление', ready: fontsReady && posterReady && isVideoReady },
-    { label: 'Эфир', ready: isStateLoaded },
-    { label: 'Звук', ready: isAudioReady },
+    { label: t.boot.resVisuals, ready: fontsReady && posterReady && isVideoReady },
+    { label: t.boot.resBroadcast, ready: isStateLoaded },
+    { label: t.boot.resAudio, ready: isAudioReady },
   ];
   const error = errorText || fontError || posterError;
   const ready = resources.every((item) => item.ready) && !error;
@@ -240,7 +243,7 @@ export function BootPreloader({
       window.setTimeout(finishUnmount, reducedMotion ? 80 : 940);
     } catch {
       entering.current = false;
-      setEntryError('Жми «Войти со звуком» или «Войти без звука».');
+      setEntryError(t.boot.entryError);
     } finally {
       setStarting(false);
     }
@@ -278,10 +281,10 @@ export function BootPreloader({
   return createPortal(
     <MetroHero
       className={`moscow-intro moscow-intro--${phase}`}
-      title="ВАГОН 4:20"
-      scrollHint={ready ? 'ОТКРЫТЬ ДВЕРИ' : `ЗАГРУЗКА ${loadPct}%`}
-      scrollSubHint={ready ? 'Нажми сюда или листай вниз' : 'Подтягиваем вагон и эфир'}
-      tagline="Твоя остановка. Двери открыты."
+      title={t.boot.title}
+      scrollHint={ready ? t.boot.openDoors : t.boot.loadingPct(loadPct)}
+      scrollSubHint={ready ? t.boot.subReady : t.boot.subLoading}
+      tagline={t.boot.tagline}
       canUnlock={ready}
       fastForward={phase === 'opening'}
       onCueClick={ready && !busy ? () => void enter(true, false) : undefined}
@@ -289,11 +292,13 @@ export function BootPreloader({
       onKeyDown={handleDialogKeyDown}
       ariaBusy={!ready || busy}
     >
+      <LanguageSwitcher variant="preloader" />
+
       {/* Hidden/accessible progressbar for screen readers & tests */}
       <div
         className="moscow-intro__sr-only"
         role="progressbar"
-        aria-label="Готовность радио"
+        aria-label={t.boot.readinessAria}
         aria-valuemin={0}
         aria-valuemax={3}
         aria-valuenow={completedCount}
@@ -310,7 +315,7 @@ export function BootPreloader({
               disabled={busy}
               onClick={() => void enter(true, false)}
             >
-              Войти со звуком ↗
+              {t.boot.enterSound}
             </button>
             <span className="moscow-intro__corner-sep" aria-hidden="true">
               ·
@@ -321,7 +326,7 @@ export function BootPreloader({
               disabled={busy}
               onClick={() => void enter(false, false)}
             >
-              Войти без звука
+              {t.boot.enterMuted}
             </button>
           </>
         ) : (
@@ -331,7 +336,7 @@ export function BootPreloader({
             disabled={busy}
             onClick={onPrepare}
           >
-            {needsGesture ? 'Нажми, чтобы разбудить звук' : `Готовим вагон · ${loadPct}%`}
+            {needsGesture ? t.boot.wakeAudio : t.boot.preparingPct(loadPct)}
           </button>
         )}
       </div>
@@ -349,7 +354,7 @@ export function BootPreloader({
                 onRetry();
               }}
             >
-              Повторить загрузку
+              {t.retryLoad}
             </button>
           )}
         </div>

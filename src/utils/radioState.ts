@@ -1,6 +1,12 @@
 import { SyncSnapshot } from '../audio/liveSync';
 import { EMPTY_STATE } from '../constants/radio';
 import {
+  RadioLocale,
+  UI_STRINGS,
+  describeLocalizedSync,
+  getCurrentLocale,
+} from '../i18n/translations';
+import {
   ChatMessageItem,
   RadioChannelInfo,
   RadioStatePayload,
@@ -9,7 +15,6 @@ import {
 } from '../types/radio';
 
 const MEDIA_ARTWORK_SIZES = [96, 128, 256, 512] as const;
-const INVALID_PAYLOAD_MESSAGE = 'Сервер вернул некорректные данные эфира. Повторите попытку.';
 
 export interface SyncView {
   label: string;
@@ -42,48 +47,10 @@ export function buildMediaArtwork(): MediaImage[] {
 export function describeSync(
   snap: SyncSnapshot,
   isPlaying: boolean,
-  audioBlocked: boolean
+  audioBlocked: boolean,
+  locale: RadioLocale = getCurrentLocale()
 ): SyncView {
-  if (audioBlocked) {
-    return {
-      label: 'Нажмите «Слушать радио»',
-      announce: 'Для запуска звука нажмите «Слушать радио»',
-      tone: 'blocked',
-    };
-  }
-  if (!isPlaying) {
-    return {
-      label: 'На паузе',
-      announce: 'Ожидание',
-      tone: 'idle',
-    };
-  }
-  switch (snap.state) {
-    case 'in-sync':
-      return {
-        label: 'В прямом эфире',
-        announce: 'Синхронизация с эфиром',
-        tone: 'ok',
-      };
-    case 'compensating':
-      return {
-        label: 'Подстраиваем эфир',
-        announce: 'Подстраиваем воспроизведение',
-        tone: 'drift',
-      };
-    case 'resync':
-      return {
-        label: 'Возвращаемся в эфир',
-        announce: 'Возврат в живой эфир',
-        tone: 'resync',
-      };
-    default:
-      return {
-        label: 'Подключаемся',
-        announce: 'Подключаемся к эфиру',
-        tone: 'idle',
-      };
-  }
+  return describeLocalizedSync(snap, isPlaying, audioBlocked, locale);
 }
 
 function mergeByRevision<T extends { id: number; revision?: number }>(
@@ -111,7 +78,7 @@ function normalizeMoments(
       revision: socialRevision,
       id: Number(m.id ?? idx + 1),
       setId: (m.setId ?? m.set_id ?? fallbackSetId) as string | number,
-      callsign: String(m.callsign ?? 'Гость'),
+      callsign: String(m.callsign ?? UI_STRINGS[getCurrentLocale()].errors.guestFallback),
       avatarColor: String(m.avatarColor ?? m.avatar_color ?? '#38BDF8'),
       timestampSec: Number(m.timestampSec ?? m.timestamp_sec ?? 0),
       reactionType: (m.reactionType ?? m.reaction_type ?? 'fire') as ReactionKind,
@@ -135,7 +102,7 @@ function normalizeMessages(
       revision: socialRevision,
       id: Number(msg.id ?? idx + 1),
       channelId: String(msg.channelId ?? msg.channel_id ?? targetChannel),
-      callsign: String(msg.callsign ?? 'Гость'),
+      callsign: String(msg.callsign ?? UI_STRINGS[getCurrentLocale()].errors.guestFallback),
       avatarColor: String(msg.avatarColor ?? msg.avatar_color ?? '#38BDF8'),
       text: String(msg.text ?? ''),
       setCode: String(msg.setCode ?? msg.set_code ?? fallbackCode),
@@ -153,8 +120,9 @@ export function parseRadioStateResponse(
   targetChannel: string,
   receivedAt: number
 ): ParsedRadioState {
+  const errCopy = UI_STRINGS[getCurrentLocale()].errors;
   if (!raw || typeof raw !== 'object') {
-    throw new Error(INVALID_PAYLOAD_MESSAGE);
+    throw new Error(errCopy.invalidPayload);
   }
   const record = raw as Record<string, unknown>;
   const serverNow = Number(record.serverTimeMs || record.serverTime || receivedAt);
@@ -163,7 +131,7 @@ export function parseRadioStateResponse(
   ) as Record<string, unknown>;
 
   if (b.available === false) {
-    throw new Error('Эфир пока недоступен. Попробуйте ещё раз позже.');
+    throw new Error(errCopy.offAir);
   }
 
   const isValidStreamUrl = (value: unknown): value is string =>
@@ -187,7 +155,7 @@ export function parseRadioStateResponse(
     record.channels.some((c: unknown) => (c as { id?: string } | null)?.id === targetChannel);
 
   if (!hasValidShape) {
-    throw new Error(INVALID_PAYLOAD_MESSAGE);
+    throw new Error(errCopy.invalidPayload);
   }
 
   const durationSec = Number(b.durationSec ?? b.duration_sec ?? 0);

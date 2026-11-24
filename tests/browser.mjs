@@ -86,6 +86,7 @@ async function assertThemeVisualTokens(page, expectedTheme) {
       '.island-channel-btn',
       '.glass-pill-btn',
       '.island-link',
+      '.lang-switcher__btn',
       '.channel-lens-row__name',
     ];
     const whiteElements = [];
@@ -161,8 +162,11 @@ async function assertThemeVisualTokens(page, expectedTheme) {
 
 async function enterEther(page) {
   await page.goto(base + '/');
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+  await page.locator('.lang-switcher--preloader [data-lang="en"][aria-pressed="true"]').waitFor();
   const enterQuietBtn = page.locator('.moscow-intro__secondary');
   await enterQuietBtn.waitFor({ state: 'visible', timeout: 30000 });
+  assert((await enterQuietBtn.innerText()).includes('Enter muted'));
   await enterQuietBtn.click();
   await page.locator('.moscow-intro').waitFor({ state: 'detached', timeout: 15000 });
   await page.waitForSelector('.chat-composer__input');
@@ -281,7 +285,7 @@ try {
     await pageA.route('**/api/radio/chat', (route) => route.abort('failed'));
     await chatInput.fill('draft-offline');
     await sendButton.click();
-    await pageA.getByRole('alert').filter({ hasText: 'Нет связи' }).waitFor();
+    await pageA.getByRole('alert').filter({ hasText: 'Connection lost' }).waitFor();
     assert.equal(await chatInput.inputValue(), 'draft-offline');
     await pageA.unroute('**/api/radio/chat');
   });
@@ -621,9 +625,26 @@ try {
 
   await check('audience label describes connections; no fabricated base count', async () => {
     const label = await pageA.locator('.chat-online-pill').innerText();
-    assert(label.includes('Подключения:'), `Unexpected audience label: ${label}`);
+    assert(label.includes('Connections:'), `Unexpected audience label: ${label}`);
     const state = await (await fetch(`${base}/api/radio/state`)).json();
     assert.equal(state.totalListenersCount, 2);
+  });
+
+  await check('English is default boot language and EN/RU switcher toggles UI copy live', async () => {
+    assert.equal(await pageA.evaluate(() => document.documentElement.lang), 'en');
+    assert((await pageA.locator('.hero-lead-copy').innerText()).includes('Three channels'));
+
+    await stableClick(pageA.locator('.lang-switcher--header [data-lang="ru"]'));
+    await pageA.waitForFunction(() => document.documentElement.lang === 'ru');
+    assert.equal(await pageA.evaluate(() => localStorage.getItem('radiotv_lang')), 'ru');
+    assert((await pageA.locator('.chat-online-pill').innerText()).includes('Подключения:'));
+    assert((await pageA.locator('.hero-lead-copy').innerText()).includes('Три канала'));
+
+    await stableClick(pageA.locator('.lang-switcher--header [data-lang="en"]'));
+    await pageA.waitForFunction(() => document.documentElement.lang === 'en');
+    assert.equal(await pageA.evaluate(() => localStorage.getItem('radiotv_lang')), 'en');
+    assert((await pageA.locator('.chat-online-pill').innerText()).includes('Connections:'));
+    assert((await pageA.locator('.hero-lead-copy').innerText()).includes('Three channels'));
   });
 
   const desktopShot = getEvidenceFilePath('browser-desktop.png');

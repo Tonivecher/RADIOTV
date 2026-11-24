@@ -12,9 +12,11 @@ import {
 } from '../audio/dspEngine';
 import { MeterBallistics, METER_FLOOR_DB, levelToUnit } from '../audio/meterBallistics';
 import { getReactiveAudioEnergy, getReactiveSpectrumBins } from '../audio/reactiveTelemetry';
+import { useI18n } from '../i18n/I18nContext';
 import { useHiDpiCanvas } from '../utils/hiDpiCanvas';
 import { FloatPanel } from './SpatialMotion';
 import { TactileDotMatrix } from './TactileDotMatrix';
+import { AtollSplitHeading } from './living/AtollSplitHeading';
 import { HoldResetButton } from './living/HoldResetButton';
 import { RollingNumber } from './living/RollingNumber';
 
@@ -32,15 +34,6 @@ interface DspEqualizerConsoleProps {
   onSaveCustomPreset: (name: string) => void;
   onResetFlat: () => void;
 }
-
-const PRESET_COPY: Record<string, { name: string; subtitle: string }> = {
-  flat: { name: 'Ровно', subtitle: 'Без правок' },
-  giegling_dub: { name: 'Мягкий низ', subtitle: 'Глубокий бас, спокойный верх' },
-  tresor_bunker: { name: 'Плотнее', subtitle: 'Упор на бочку и перкуссию' },
-  waking_morning: { name: 'Светлее', subtitle: 'Приоткрыть высокие' },
-  nagra_tape: { name: 'Плёнка', subtitle: 'Лёгкий перегруз и плотность' },
-  late_night: { name: 'Ночь', subtitle: 'Потише на пиках' },
-};
 
 const DB_READOUT_INTERVAL_MS = 80;
 const SPECTRUM_INTERVAL_MS = 33;
@@ -65,6 +58,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
   onResetFlat,
 }) => {
   const reducedMotion = Boolean(useReducedMotion());
+  const { t, presetCopy } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasMetrics = useHiDpiCanvas(canvasRef);
   const metricsRef = useRef(canvasMetrics);
@@ -94,7 +88,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
   const allPresets = [
     ...BUILTIN_PRESETS.map((preset) => ({
       ...preset,
-      ...(PRESET_COPY[preset.id] || {}),
+      ...(presetCopy[preset.id] || {}),
     })),
     ...customPresets,
   ];
@@ -341,48 +335,50 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
   }> = [
     {
       key: 'subBass',
-      label: 'Бас',
-      detail: 'Низкие частоты',
+      label: t.dsp.macros.subBass.label,
+      detail: t.dsp.macros.subBass.detail,
       value: safeMacros.subBass,
     },
     {
       key: 'warmthDrive',
-      label: 'Теплота',
-      detail: 'Мягкая сатурация',
+      label: t.dsp.macros.warmthDrive.label,
+      detail: t.dsp.macros.warmthDrive.detail,
       value: safeMacros.warmthDrive,
     },
     {
       key: 'airPresence',
-      label: 'Воздух',
-      detail: 'Высокие частоты',
+      label: t.dsp.macros.airPresence.label,
+      detail: t.dsp.macros.airPresence.detail,
       value: safeMacros.airPresence,
     },
     {
       key: 'compGlue',
-      label: 'Компрессия',
-      detail: 'Ровнее по громкости',
+      label: t.dsp.macros.compGlue.label,
+      detail: t.dsp.macros.compGlue.detail,
       value: safeMacros.compGlue,
     },
   ];
 
   return (
-    <FloatPanel className="glass-double-shell dsp-shell" aria-label="10-полосный эквалайзер и пресеты звучания">
+    <FloatPanel className="glass-double-shell dsp-shell" aria-label={t.dsp.panelAria}>
       <TactileDotMatrix />
       <div className="glass-double-core dsp-core">
         {/* Header Row */}
         <div className="dsp-top-bar">
           <div className="dsp-top-bar__titles">
-            <span className="section-eyebrow">Эквалайзер</span>
-            <h2 className="section-heading">Звук</h2>
+            <span className="section-eyebrow">
+              <span className="editorial-index num-tabular">02</span> · {t.dsp.eyebrow}
+            </span>
+            <AtollSplitHeading as="h2" text={t.dsp.heading} className="section-heading" />
             <p className="dsp-active-preset-caption">
               {isBypassed ? (
-                'Чистый поток, эквалайзер выключен'
+                t.dsp.bypassedCaption
               ) : currentPreset ? (
                 <>
-                  Профиль: <strong>{currentPreset.name}</strong> · {currentPreset.subtitle}
+                  {t.dsp.profilePrefix} <strong>{currentPreset.name}</strong> · {currentPreset.subtitle}
                 </>
               ) : (
-                'Своя кривая · диапазон ±2 дБ'
+                t.dsp.customCurveCaption
               )}
             </p>
           </div>
@@ -419,15 +415,17 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                   }
                 />
               </span>
-              <span>{isBypassed ? 'Без обработки' : 'Обработка включена'}</span>
+              <span>{isBypassed ? t.dsp.bypassOff : t.dsp.bypassOn}</span>
             </button>
             <HoldResetButton onConfirm={onResetFlat} />
           </div>
         </div>
 
+        <div className="atoll-arch-line" data-line-width-anim="" aria-hidden="true" />
+
         {/* Fluid Segmented Glass Preset Bar with spring-gliding active pill */}
-        <div className="dsp-presets-bar-wrap">
-          <div className="dsp-segmented-presets" role="radiogroup" aria-label="Профили звука">
+        <div className="dsp-presets-bar-wrap item_service" data-atoll-slide-card="">
+          <div className="dsp-segmented-presets" role="radiogroup" aria-label={t.dsp.presetsGroupAria}>
             {allPresets.map((preset) => {
               const isSelected = activePresetId === preset.id;
               return (
@@ -464,30 +462,31 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
               className="glass-pill-btn"
               onClick={() => setShowSaveInput(true)}
             >
-              <span>+ Свой профиль</span>
+              <span>{t.dsp.addProfile}</span>
             </button>
           ) : (
             <form className="dsp-save-inline" onSubmit={handleSavePreset}>
               <input
                 type="text"
                 className="dsp-save-inline__input"
-                placeholder="Название профиля"
+                placeholder={t.dsp.profilePlaceholder}
                 maxLength={22}
                 value={newPresetName}
                 onChange={(e) => setNewPresetName(e.target.value)}
               />
               <button type="submit" className="glass-pill-btn is-engaged">
-                <span>Сохранить</span>
+                <span>{t.dsp.save}</span>
               </button>
               <button
                 type="button"
                 className="glass-pill-btn"
                 onClick={() => setShowSaveInput(false)}
               >
-                <span>Отмена</span>
+                <span>{t.dsp.cancel}</span>
               </button>
             </form>
           )}
+          <span className="line_item_serv atoll-arch-line" aria-hidden="true" />
         </div>
 
         {/* Open Two-Column Studio Workspace: 10 Optical Liquid-Glass Tube Faders + Spectrum & Detent Macros */}
@@ -499,7 +498,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
               <span>−2 dB</span>
             </div>
 
-            <div className="dsp-faders-stage" aria-label="10 частотных полос эквалайзера">
+            <div className="dsp-faders-stage" aria-label={t.dsp.fadersAria}>
               {EQ_FREQUENCIES.map((cfg, idx) => {
                 const val = safeBands[idx];
                 const fillPct = ((val + EQ_GAIN_LIMIT_DB) / (EQ_GAIN_LIMIT_DB * 2)) * 100;
@@ -520,16 +519,16 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                     <div
                       role="slider"
                       tabIndex={0}
-                      aria-label={`Частота ${cfg.label} Гц`}
+                      aria-label={t.dsp.bandAria(cfg.label)}
                       aria-valuemin={-EQ_GAIN_LIMIT_DB}
                       aria-valuemax={EQ_GAIN_LIMIT_DB}
                       aria-valuenow={val}
-                      aria-valuetext={`${val > 0 ? '+' : ''}${val.toFixed(1)} дБ`}
+                      aria-valuetext={`${val > 0 ? '+' : ''}${val.toFixed(1)} dB`}
                       aria-orientation="vertical"
                       className={`dsp-glass-fader-track ${
                         isBoost ? 'is-boost' : isCut ? 'is-cut' : ''
                       }`}
-                      title="Перетащите для настройки. Двойной щелчок сбрасывает полосу."
+                      title={t.dsp.bandTitle}
                       onDoubleClick={() => onChangeBand(idx, 0)}
                       onPointerDown={(e) => {
                         e.currentTarget.setPointerCapture(e.pointerId);
@@ -600,9 +599,14 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
 
           {/* Right: Live FFT Spectrum Lens + Stereo Peak Ribbon + 4 Graduated Detent Macro Controls */}
           <div className="dsp-side-rack">
+            <span
+              className="dsp-vertical-arch-line"
+              data-about-vertical-line=""
+              aria-hidden="true"
+            />
             <div className="dsp-spectrum-lens">
               <div className="dsp-spectrum-lens__head num-tabular">
-                <span>Спектр · 32 Гц – 16 кГц</span>
+                <span>{t.dsp.spectrumHead}</span>
                 <span className="dsp-stereo-db num-tabular">
                   L {stereoReadout.left} dB · R {stereoReadout.right} dB
                 </span>
@@ -621,7 +625,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
             </div>
 
             {/* 4 Graduated Optical Detent Macro Scales */}
-            <div className="dsp-macros-list">
+            <div className="dsp-macros-list item_service" data-atoll-slide-card="">
               {macroDefinitions.map((m) => (
                 <div key={m.key} className="dsp-macro-item">
                   <div className="dsp-macro-item__meta">
@@ -691,6 +695,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                   </div>
                 </div>
               ))}
+              <span className="line_item_serv atoll-arch-line dsp-macros-line" aria-hidden="true" />
             </div>
           </div>
         </div>

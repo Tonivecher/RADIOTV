@@ -1,9 +1,12 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { I18nProvider } from './i18n/I18nContext';
+import { UI_STRINGS, getCurrentLocale, resolveInitialLocale } from './i18n/translations';
 import './styles/themes.css';
 
 document.documentElement.classList.add('js');
+resolveInitialLocale();
 
 class StartupBoundary extends React.Component<
   { children: React.ReactNode },
@@ -19,6 +22,7 @@ class StartupBoundary extends React.Component<
     if (!this.state.failed) {
       return this.props.children;
     }
+    const copy = UI_STRINGS[getCurrentLocale()];
     return (
       <div
         role="alert"
@@ -33,9 +37,9 @@ class StartupBoundary extends React.Component<
           background: '#29251f',
         }}
       >
-        <p>Не удалось открыть радио. Попробуйте загрузить страницу ещё раз.</p>
+        <p>{copy.startupCrash}</p>
         <button type="button" onClick={() => window.location.reload()}>
-          Повторить загрузку
+          {copy.retryLoad}
         </button>
       </div>
     );
@@ -44,8 +48,10 @@ class StartupBoundary extends React.Component<
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <StartupBoundary>
-      <App />
-    </StartupBoundary>
+    <I18nProvider>
+      <StartupBoundary>
+        <App />
+      </StartupBoundary>
+    </I18nProvider>
   </React.StrictMode>
 );

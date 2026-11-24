@@ -6,10 +6,12 @@ import {
   useScroll,
   useSpring,
 } from 'framer-motion';
+import { useI18n } from '../i18n/I18nContext';
 import { useSpatialMotion } from './SpatialMotion';
 
 /** Keep the floating spatial header bar centered while gently drifting in 3D depth. */
 export function AmbientHeader({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const { scrollY } = useScroll();
   const reduced = useReducedMotion();
   const { backgroundX, backgroundY, enabled } = useSpatialMotion();
@@ -173,7 +175,7 @@ export function AmbientHeader({ children }: { children: ReactNode }) {
           <button
             type="button"
             className="island-header-expand button-circle button-circle--solo"
-            aria-label="Показать управление радио"
+            aria-label={t.header.expandAria}
             aria-expanded={!collapsed}
             onClick={() => {
               setCollapsed(false);
