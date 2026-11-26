@@ -2,17 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 
 interface UseIdleScreensaverOptions {
   enabled: boolean;
-  /** Inactivity threshold before entering screensaver mode (default: 3 minutes). */
+  /** Inactivity threshold before entering screensaver mode (default: 12 seconds). */
   timeoutMs?: number;
 }
 
-const DEFAULT_IDLE_MS = 3 * 60 * 1000;
+const DEFAULT_IDLE_MS = 12 * 1000;
 const POINTER_MOVE_THRESHOLD_PX = 3;
 
 /**
  * Tracks user inactivity while on the live radio stage.
  * After `timeoutMs` without pointer/touch/keyboard/wheel activity, enters screensaver mode
- * (leaving only the background, radio title, and live waveform). Any real movement wakes UI instantly.
+ * (leaving only the background with globe dancers, station title, 3D turntable, and live waveform).
+ * Any real movement wakes UI instantly.
  */
 export function useIdleScreensaver({
   enabled,
@@ -52,7 +53,7 @@ export function useIdleScreensaver({
           return;
         }
         if (window.scrollY > 48) {
-          ignoreScrollUntil = Date.now() + 1200;
+          ignoreScrollUntil = Date.now() + 2000;
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         setIsIdle(true);
@@ -67,12 +68,18 @@ export function useIdleScreensaver({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (lastPointerX !== null && lastPointerY !== null) {
-        const dx = e.clientX - lastPointerX;
-        const dy = e.clientY - lastPointerY;
-        if (dx * dx + dy * dy < POINTER_MOVE_THRESHOLD_PX * POINTER_MOVE_THRESHOLD_PX) {
-          return;
+      if (lastPointerX === null || lastPointerY === null) {
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        if (!idleRef.current) {
+          scheduleIdle();
         }
+        return;
+      }
+      const dx = e.clientX - lastPointerX;
+      const dy = e.clientY - lastPointerY;
+      if (dx * dx + dy * dy < POINTER_MOVE_THRESHOLD_PX * POINTER_MOVE_THRESHOLD_PX) {
+        return;
       }
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
@@ -80,12 +87,18 @@ export function useIdleScreensaver({
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (lastPointerX !== null && lastPointerY !== null) {
-        const dx = e.clientX - lastPointerX;
-        const dy = e.clientY - lastPointerY;
-        if (dx * dx + dy * dy < POINTER_MOVE_THRESHOLD_PX * POINTER_MOVE_THRESHOLD_PX) {
-          return;
+      if (lastPointerX === null || lastPointerY === null) {
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        if (!idleRef.current) {
+          scheduleIdle();
         }
+        return;
+      }
+      const dx = e.clientX - lastPointerX;
+      const dy = e.clientY - lastPointerY;
+      if (dx * dx + dy * dy < POINTER_MOVE_THRESHOLD_PX * POINTER_MOVE_THRESHOLD_PX) {
+        return;
       }
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;

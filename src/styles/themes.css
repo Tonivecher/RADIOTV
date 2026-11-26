@@ -4369,18 +4369,24 @@ html[data-globe-drag='true'] body {
 }
 
 /* ============================================================
-   IDLE SCREENSAVER MODE (3+ minutes of inactivity)
-   Hides all chrome, forms, controls, EQ, lounge, and chat,
-   leaving only the live background, station title, and waveform.
+   IDLE SCREENSAVER MODE (12s of inactivity)
+   Hides all UI chrome, buttons, text, lines, glass shells, EQ, lounge, and chat,
+   leaving only the live background (globes + dancers), station title, 3D turntable, and waveform.
    ============================================================ */
 .island-header-wrap,
 .hero-eyebrow-line,
 .hero-lead-copy,
 .hero-lamp-spotlight,
 .float-slot--hero-control-region,
+.atoll-arch-line,
 .waveform-topline,
 .waveform-whisper-row,
 .waveform-controls-deck,
+.waveform-playhead__badge,
+.waveform-stems-layer,
+.waveform-hover-line,
+.waveform-pinned-line,
+.waveform-empty,
 #dsp-stage,
 #lounge-stage,
 .radio-footer,
@@ -4389,15 +4395,29 @@ html[data-globe-drag='true'] body {
     filter 0.85s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.waveform-shell,
+.waveform-core {
+  transition: background-color 0.85s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.85s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.85s cubic-bezier(0.22, 1, 0.36, 1),
+    backdrop-filter 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .spatial-root[data-screensaver='true'] .island-header-wrap,
 .spatial-root[data-screensaver='true'] .hero-eyebrow-line,
 .spatial-root[data-screensaver='true'] .hero-lead-copy,
 .spatial-root[data-screensaver='true'] .hero-lamp-spotlight,
 .spatial-root[data-screensaver='true'] .hero-editorial-grid__left .auth-error-box,
 .spatial-root[data-screensaver='true'] .float-slot--hero-control-region,
+.spatial-root[data-screensaver='true'] .atoll-arch-line,
 .spatial-root[data-screensaver='true'] .waveform-topline,
 .spatial-root[data-screensaver='true'] .waveform-whisper-row,
 .spatial-root[data-screensaver='true'] .waveform-controls-deck,
+.spatial-root[data-screensaver='true'] .waveform-playhead__badge,
+.spatial-root[data-screensaver='true'] .waveform-stems-layer,
+.spatial-root[data-screensaver='true'] .waveform-hover-line,
+.spatial-root[data-screensaver='true'] .waveform-pinned-line,
+.spatial-root[data-screensaver='true'] .waveform-empty,
 .spatial-root[data-screensaver='true'] #dsp-stage,
 .spatial-root[data-screensaver='true'] #lounge-stage,
 .spatial-root[data-screensaver='true'] .radio-footer,
@@ -4406,10 +4426,20 @@ html[data-globe-drag='true'] body {
   pointer-events: none !important;
 }
 
-.spatial-root[data-screensaver='true'] .waveform-shell {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
+.spatial-root[data-screensaver='true'] .waveform-shell,
+.spatial-root[data-screensaver='true'] .waveform-core {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.spatial-root[data-screensaver='true'] .waveform-shell::before,
+.spatial-root[data-screensaver='true'] .waveform-shell::after,
+.spatial-root[data-screensaver='true'] .waveform-core::before,
+.spatial-root[data-screensaver='true'] .waveform-core::after {
+  opacity: 0 !important;
 }
 
 .spatial-root[data-screensaver='true'] .waveform-stage {
@@ -4422,9 +4452,15 @@ html[data-globe-drag='true'] body {
   .hero-lead-copy,
   .hero-lamp-spotlight,
   .float-slot--hero-control-region,
+  .atoll-arch-line,
   .waveform-topline,
   .waveform-whisper-row,
   .waveform-controls-deck,
+  .waveform-playhead__badge,
+  .waveform-stems-layer,
+  .waveform-hover-line,
+  .waveform-pinned-line,
+  .waveform-empty,
   #dsp-stage,
   #lounge-stage,
   .radio-footer,
