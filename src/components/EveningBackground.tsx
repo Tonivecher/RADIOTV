@@ -32,7 +32,7 @@ interface EveningBackgroundProps {
   controlsHost: HTMLElement | null;
 }
 
-const TARGET_FPS_MS = 1000 / 24;
+const TARGET_FPS_MS = 1000 / 32;
 
 /** Fetch the small loop completely and render it through the live ASCII-dots pipeline. */
 export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundProps>(

@@ -1,4 +1,9 @@
 import { AsciiChannelProfile } from '../constants/ascii';
+import {
+  GlobeDancerPalette,
+  renderAsciiGlobeDancer,
+  triggerGlobeDancerFlourish,
+} from './asciiGlobeDancer';
 
 const MAP_WIDTH = 96;
 const MAP_HEIGHT = 48;
@@ -401,12 +406,12 @@ function createGlobeBody(id: 0 | 1): GlobeBody {
   const isFirst = id === 0;
   return {
     id,
-    u: isFirst ? 0.76 : 0.24,
-    v: isFirst ? 0.22 : 0.29,
-    vu: isFirst ? -0.012 : 0.013,
-    vv: isFirst ? 0.005 : -0.004,
-    targetU: isFirst ? 0.34 : 0.68,
-    targetV: isFirst ? 0.26 : 0.24,
+    u: isFirst ? 0.8 : 0.2,
+    v: isFirst ? 0.44 : 0.44,
+    vu: isFirst ? -0.008 : 0.009,
+    vv: isFirst ? 0.005 : -0.005,
+    targetU: isFirst ? 0.78 : 0.22,
+    targetV: isFirst ? 0.42 : 0.42,
     curlSign: isFirst ? 1 : -1,
     mode: 'wander',
     nextDecisionSec: 0,
@@ -414,11 +419,11 @@ function createGlobeBody(id: 0 | 1): GlobeBody {
     spinSpeed: isFirst ? 0.32 : -0.28,
     baseSpin: isFirst ? 0.32 : -0.28,
     breathPhase: isFirst ? 0 : Math.PI * 0.85,
-    radiusScale: isFirst ? 1.0 : 0.94,
+    radiusScale: isFirst ? 1.0 : 0.96,
     isDragging: false,
     isHovered: false,
-    dragTargetU: isFirst ? 0.76 : 0.24,
-    dragTargetV: isFirst ? 0.22 : 0.29,
+    dragTargetU: isFirst ? 0.8 : 0.2,
+    dragTargetV: isFirst ? 0.44 : 0.44,
     personalOrbitPauseUntil: 0,
     personalOrbitWeight: 1,
     collisionGlow: 0,
@@ -480,23 +485,62 @@ function isInteractiveUiElement(target: EventTarget | null): boolean {
   );
 }
 
+function getGlobeMinV(ball: GlobeBody, viewportH: number): number {
+  // Both globes carry a full-height ASCII dancer on their north pole -> keep headroom below the header bar
+  return Math.min(0.48, Math.max(0.36, (ball.screenRadius * 3.5 + 88) / Math.max(320, viewportH)));
+}
+
+function deriveDancerPalette(p: GlobePalette, isFemale: boolean): GlobeDancerPalette {
+  if (isFemale) {
+    return {
+      head: lerpRgb(p.clouds, [255, 248, 236], 0.45),
+      arms: lerpRgb(p.shallows, p.clouds, 0.35),
+      body: lerpRgb(p.atmosphere, p.savanna, 0.25),
+      skirt: lerpRgb(p.cityLight, p.shallows, 0.45),
+      legs: lerpRgb(p.shallows, p.highland, 0.45),
+      accent: lerpRgb(p.cityLight, [255, 250, 238], 0.52),
+      hair: lerpRgb(p.forest, p.oceanLit, 0.45),
+    };
+  }
+  return {
+    head: lerpRgb(p.clouds, [255, 246, 232], 0.45),
+    arms: lerpRgb(p.shallows, p.clouds, 0.35),
+    body: lerpRgb(p.atmosphere, p.savanna, 0.3),
+    skirt: p.savanna,
+    legs: lerpRgb(p.oceanLit, p.shallows, 0.5),
+    accent: lerpRgb(p.cityLight, [255, 250, 238], 0.52),
+    hair: p.forest,
+  };
+}
+
+function pickOpenWingU(ball: GlobeBody): number {
+  if (worldState.viewportW <= 760) {
+    return 0.14 + Math.random() * 0.72;
+  }
+  // Keep male mostly in right open sky wing and female mostly in left open sky wing
+  const preferRight = ball.id === 0 ? Math.random() < 0.78 : Math.random() < 0.22;
+  return preferRight ? 0.75 + Math.random() * 0.13 : 0.12 + Math.random() * 0.13;
+}
+
 function pickNewBallTarget(ball: GlobeBody, nowSec: number, gentleGlide = false): void {
+  const minV = getGlobeMinV(ball, worldState.viewportH);
+  const vSpan = Math.max(0.14, 0.56 - minV);
   const r = Math.random();
   if (gentleGlide || r < 0.26) {
     ball.mode = 'glide';
-    ball.targetU = 0.13 + Math.random() * 0.74;
-    ball.targetV = 0.13 + Math.random() * 0.44;
+    ball.targetU = pickOpenWingU(ball);
+    ball.targetV = minV + Math.random() * vSpan;
     ball.curlSign = Math.random() < 0.5 ? -1 : 1;
     ball.nextDecisionSec = nowSec + 4.5 + Math.random() * 3.5;
   } else if (r < 0.52) {
     ball.mode = 'levitate';
-    ball.targetU = Math.max(0.13, Math.min(0.87, ball.u + (Math.random() - 0.5) * 0.08));
-    ball.targetV = Math.max(0.12, Math.min(0.56, ball.v + (Math.random() - 0.5) * 0.06));
+    ball.targetU = Math.max(0.12, Math.min(0.88, ball.u + (Math.random() - 0.5) * 0.08));
+    ball.targetV = Math.max(minV, Math.min(0.56, ball.v + (Math.random() - 0.5) * 0.06));
     ball.nextDecisionSec = nowSec + 3.5 + Math.random() * 3.5;
   } else {
     ball.mode = 'wander';
-    ball.targetU = 0.13 + Math.random() * 0.74;
-    ball.targetV = 0.13 + Math.random() * 0.45;
+    ball.targetU = pickOpenWingU(ball);
+    ball.targetV = minV + Math.random() * vSpan;
     ball.curlSign = Math.random() < 0.5 ? -1 : 1;
     ball.nextDecisionSec = nowSec + 5.5 + Math.random() * 4.5;
   }
@@ -538,8 +582,14 @@ function refreshTitleAnchor(viewportW: number, viewportH: number): void {
   );
 }
 
-function refreshDancerObstacles(_viewportW: number, _viewportH: number): void {
-  worldState.dancerObstacles = [];
+function refreshDancerObstacles(viewportW: number, viewportH: number): void {
+  if (viewportW <= 760) {
+    worldState.dancerObstacles = [];
+    return;
+  }
+  // Softly steer autonomous globes around the center 3D turntable so the globe & dancer stay clearly visible
+  const centerRadiusPx = Math.min(viewportW * 0.175, viewportH * 0.28, 250);
+  worldState.dancerObstacles = [{ u: 0.5, v: 0.46, radiusPx: centerRadiusPx }];
 }
 
 /**
@@ -594,7 +644,10 @@ export function bindBallLightningInteraction(): () => void {
     worldState.downTimeMs = performance.now();
     worldState.lastMoveMs = worldState.downTimeMs;
     hit.dragTargetU = Math.max(0.07, Math.min(0.93, e.clientX / Math.max(1, worldState.viewportW)));
-    hit.dragTargetV = Math.max(0.08, Math.min(0.86, e.clientY / Math.max(1, worldState.viewportH)));
+    hit.dragTargetV = Math.max(
+      getGlobeMinV(hit, worldState.viewportH),
+      Math.min(0.86, e.clientY / Math.max(1, worldState.viewportH))
+    );
     syncDocAttributes();
   };
 
@@ -608,7 +661,7 @@ export function bindBallLightningInteraction(): () => void {
       const vw = Math.max(1, worldState.viewportW);
       const vh = Math.max(1, worldState.viewportH);
       const nextU = Math.max(0.07, Math.min(0.93, e.clientX / vw));
-      const nextV = Math.max(0.08, Math.min(0.86, e.clientY / vh));
+      const nextV = Math.max(getGlobeMinV(dragged, vh), Math.min(0.86, e.clientY / vh));
       const instVu = (nextU - dragged.dragTargetU) / dtSec;
       const instVv = (nextV - dragged.dragTargetV) / dtSec;
       dragged.vu = dragged.vu * 0.52 + Math.max(-0.75, Math.min(0.75, instVu)) * 0.48;
@@ -656,6 +709,7 @@ export function bindBallLightningInteraction(): () => void {
       dragged.nextDecisionSec = nowSec + 4.2;
       dragged.personalOrbitPauseUntil = nowSec + 4.2;
       dragged.spinSpeed = (dragged.baseSpin >= 0 ? 1 : -1) * 1.45;
+      triggerGlobeDancerFlourish(dragged.id);
     } else if (Math.hypot(dragged.vu, dragged.vv) < 0.05) {
       // Held still and released -> stays gently parked where placed
       dragged.vu *= 0.2;
@@ -726,13 +780,14 @@ function stepSingleGlobe(
     ball.vu *= damp;
     ball.vv *= damp;
 
+    const minV = getGlobeMinV(ball, worldState.viewportH);
     if (ball.u < 0.08 || ball.u > 0.92) {
       ball.vu = -ball.vu * 0.78;
       ball.u = Math.max(0.08, Math.min(0.92, ball.u));
     }
-    if (ball.v < 0.09 || ball.v > 0.72) {
+    if (ball.v < minV || ball.v > 0.72) {
       ball.vv = -ball.vv * 0.78;
-      ball.v = Math.max(0.09, Math.min(0.72, ball.v));
+      ball.v = Math.max(minV, Math.min(0.72, ball.v));
     }
     if (timeSec >= ball.nextDecisionSec || Math.hypot(ball.vu, ball.vv) < 0.022) {
       pickNewBallTarget(ball, timeSec, false);
@@ -797,6 +852,8 @@ function stepSingleGlobe(
     ball.v += ball.vv * dt;
 
     // Soft elastic screen boundaries (never hard-clamped jank)
+    const minV = getGlobeMinV(ball, worldState.viewportH);
+    const maxV = 0.57;
     if (ball.u < 0.08) {
       ball.u = 0.08;
       if (ball.vu < 0) ball.vu = -ball.vu * 0.72;
@@ -804,11 +861,11 @@ function stepSingleGlobe(
       ball.u = 0.92;
       if (ball.vu > 0) ball.vu = -ball.vu * 0.72;
     }
-    if (ball.v < 0.09) {
-      ball.v = 0.09;
+    if (ball.v < minV) {
+      ball.v = minV;
       if (ball.vv < 0) ball.vv = -ball.vv * 0.72;
-    } else if (ball.v > 0.7) {
-      ball.v = 0.7;
+    } else if (ball.v > maxV) {
+      ball.v = maxV;
       if (ball.vv > 0) ball.vv = -ball.vv * 0.72;
     }
   }
@@ -864,13 +921,16 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
 
   const pushPx = overlapPx * Math.min(0.45, dt * 11);
 
+  const minVa = getGlobeMinV(a, viewportH);
+  const minVb = getGlobeMinV(b, viewportH);
+
   if (a.isDragging && !b.isDragging) {
     // Player is pushing globe B with globe A
     const deltaV = (impulsePx * 1.45 + springAccelPx * dt) * 1.15;
     b.vu += (nx * deltaV) / viewportW;
     b.vv += (ny * deltaV) / viewportH;
     b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * pushPx) / viewportW));
-    b.v = Math.max(0.09, Math.min(0.74, b.v + (ny * pushPx) / viewportH));
+    b.v = Math.max(minVb, Math.min(0.74, b.v + (ny * pushPx) / viewportH));
     b.mode = 'flung';
     b.nextDecisionSec = Math.max(b.nextDecisionSec, worldState.lastStepSec + 1.8);
     b.personalOrbitPauseUntil = Math.max(b.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
@@ -880,7 +940,7 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
     a.vu -= (nx * deltaV) / viewportW;
     a.vv -= (ny * deltaV) / viewportH;
     a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * pushPx) / viewportW));
-    a.v = Math.max(0.09, Math.min(0.74, a.v - (ny * pushPx) / viewportH));
+    a.v = Math.max(minVa, Math.min(0.74, a.v - (ny * pushPx) / viewportH));
     a.mode = 'flung';
     a.nextDecisionSec = Math.max(a.nextDecisionSec, worldState.lastStepSec + 1.8);
     a.personalOrbitPauseUntil = Math.max(a.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
@@ -893,9 +953,9 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
 
     const halfPush = pushPx * 0.5;
     a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * halfPush) / viewportW));
-    a.v = Math.max(0.09, Math.min(0.74, a.v - (ny * halfPush) / viewportH));
+    a.v = Math.max(minVa, Math.min(0.74, a.v - (ny * halfPush) / viewportH));
     b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * halfPush) / viewportW));
-    b.v = Math.max(0.09, Math.min(0.74, b.v + (ny * halfPush) / viewportH));
+    b.v = Math.max(minVb, Math.min(0.74, b.v + (ny * halfPush) / viewportH));
   }
 
   // Gentle tactile glow + slight spin nudge on contact
@@ -977,8 +1037,10 @@ function resolveDancerAvoidance(dt: number, viewportW: number, viewportH: number
       }
     }
 
+    const minV = getGlobeMinV(ball, viewportH);
+    const maxV = 0.57;
     ball.u = Math.max(0.08, Math.min(0.92, bx / viewportW));
-    ball.v = Math.max(0.09, Math.min(0.72, by / viewportH));
+    ball.v = Math.max(minV, Math.min(maxV, by / viewportH));
     ball.vu = vx / viewportW;
     ball.vv = vy / viewportH;
   }
@@ -1309,10 +1371,10 @@ export function renderAsciiGlobeLayer(
     resolveGlobeCollision(dt, viewportW, viewportH);
     resolveDancerAvoidance(dt, viewportW, viewportH);
   } else {
-    worldState.globes[0].u = 0.76;
-    worldState.globes[0].v = 0.22;
-    worldState.globes[1].u = 0.24;
-    worldState.globes[1].v = 0.29;
+    worldState.globes[0].u = 0.8;
+    worldState.globes[0].v = 0.44;
+    worldState.globes[1].u = 0.2;
+    worldState.globes[1].v = 0.44;
   }
 
   const centers: Array<{ cx: number; cy: number }> = [
@@ -1388,7 +1450,8 @@ export function renderAsciiGlobeLayer(
 
   const drawOrder: [0 | 1, 0 | 1] = worldState.globes[0].isDragging ? [1, 0] : [0, 1];
   for (const idx of drawOrder) {
-    renderSingleGlobe(ctx, worldState.globes[idx], {
+    const globe = worldState.globes[idx];
+    renderSingleGlobe(ctx, globe, {
       cx: centers[idx].cx,
       cy: centers[idx].cy,
       radius: radii[idx],
@@ -1401,6 +1464,28 @@ export function renderAsciiGlobeLayer(
       beatSwell,
       skyHarmRgb,
       sampleSkyMask,
+    });
+
+    renderAsciiGlobeDancer(ctx, {
+      dancerId: idx,
+      gender: idx === 0 ? 'male' : 'female',
+      globeCx: centers[idx].cx,
+      globeCy: centers[idx].cy,
+      globeRadius: radii[idx],
+      canvasWidth: width,
+      canvasHeight: height,
+      dt,
+      timeSec,
+      grooveBpm: profile.grooveBpm,
+      animate,
+      globeVelU: globe.vu,
+      globeVelV: globe.vv,
+      globeSpinSpeed: globe.spinSpeed,
+      collisionGlow: globe.collisionGlow,
+      isDragging: globe.isDragging,
+      glitchStrength,
+      audioLevel,
+      palette: deriveDancerPalette(globe.palette, idx === 1),
     });
   }
 
