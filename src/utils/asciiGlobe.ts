@@ -1,5 +1,7 @@
 import { AsciiChannelProfile } from '../constants/ascii';
 import {
+  DancerArchetype,
+  DancerId,
   GlobeDancerPalette,
   renderAsciiGlobeDancer,
   triggerGlobeDancerFlourish,
@@ -99,15 +101,18 @@ interface GlobePalette {
   shadowTint: Rgb;
 }
 
-interface GlobePalettePair {
-  primary: GlobePalette;
-  secondary: GlobePalette;
+interface GlobePaletteQuad {
+  earthA: GlobePalette;
+  earthB: GlobePalette;
+  saturn: GlobePalette;
+  disco: GlobePalette;
 }
 
-// Channel-native paired palettes: two distinct, harmonious worlds drawn straight from each tab's theme tokens.
-// Main (`dusk`): Warm Amber (#eab98a) + Mist Sage (#c2d2b5)
-const PALETTE_PAIR_MAIN: GlobePalettePair = {
-  primary: {
+// Channel-native 4-world palettes: 2 Earth globes + Ringed Saturn + Mirror Disco Ball,
+// all drawn from each tab's theme harmony so transitions crossfade seamlessly.
+// Main (`dusk`): Warm Amber + Mist Sage + Golden Honey Saturn + Champagne Silver Disco Ball
+const PALETTE_QUAD_MAIN: GlobePaletteQuad = {
+  earthA: {
     oceanDeep: [48, 30, 18],
     oceanLit: [158, 102, 54],
     shallows: [212, 158, 98],
@@ -119,7 +124,7 @@ const PALETTE_PAIR_MAIN: GlobePalettePair = {
     atmosphere: [232, 185, 138],
     shadowTint: [26, 20, 16],
   },
-  secondary: {
+  earthB: {
     oceanDeep: [26, 40, 32],
     oceanLit: [78, 118, 90],
     shallows: [148, 180, 142],
@@ -131,11 +136,35 @@ const PALETTE_PAIR_MAIN: GlobePalettePair = {
     atmosphere: [194, 210, 181],
     shadowTint: [20, 26, 21],
   },
+  saturn: {
+    oceanDeep: [72, 46, 24],
+    oceanLit: [188, 132, 68],
+    shallows: [226, 186, 124],
+    forest: [146, 94, 48],
+    savanna: [216, 162, 96],
+    highland: [232, 206, 152],
+    clouds: [232, 222, 198],
+    cityLight: [232, 216, 146],
+    atmosphere: [232, 196, 126],
+    shadowTint: [34, 22, 14],
+  },
+  disco: {
+    oceanDeep: [42, 46, 54],
+    oceanLit: [146, 158, 174],
+    shallows: [214, 208, 194],
+    forest: [110, 122, 140],
+    savanna: [196, 202, 212],
+    highland: [228, 224, 214],
+    clouds: [232, 232, 228],
+    cityLight: [232, 214, 164],
+    atmosphere: [218, 214, 204],
+    shadowTint: [22, 24, 30],
+  },
 };
 
-// Deep (`deep`): Ruby Coral (#e88980) + Warm Copper Peach (#ecc09e)
-const PALETTE_PAIR_DEEP: GlobePalettePair = {
-  primary: {
+// Deep (`deep`): Ruby Coral + Warm Copper Peach + Rose-Gold Saturn + Pearl-Ruby Disco Ball
+const PALETTE_QUAD_DEEP: GlobePaletteQuad = {
+  earthA: {
     oceanDeep: [56, 16, 24],
     oceanLit: [164, 54, 62],
     shallows: [220, 118, 110],
@@ -147,7 +176,7 @@ const PALETTE_PAIR_DEEP: GlobePalettePair = {
     atmosphere: [232, 137, 128],
     shadowTint: [24, 10, 13],
   },
-  secondary: {
+  earthB: {
     oceanDeep: [56, 30, 18],
     oceanLit: [166, 104, 66],
     shallows: [218, 158, 114],
@@ -159,11 +188,35 @@ const PALETTE_PAIR_DEEP: GlobePalettePair = {
     atmosphere: [232, 190, 154],
     shadowTint: [28, 15, 11],
   },
+  saturn: {
+    oceanDeep: [66, 24, 34],
+    oceanLit: [188, 96, 92],
+    shallows: [230, 168, 146],
+    forest: [148, 68, 72],
+    savanna: [218, 138, 120],
+    highland: [232, 186, 166],
+    clouds: [232, 216, 206],
+    cityLight: [232, 204, 156],
+    atmosphere: [232, 164, 144],
+    shadowTint: [30, 12, 16],
+  },
+  disco: {
+    oceanDeep: [48, 28, 36],
+    oceanLit: [164, 116, 128],
+    shallows: [224, 184, 186],
+    forest: [126, 86, 98],
+    savanna: [208, 166, 174],
+    highland: [232, 206, 208],
+    clouds: [232, 224, 226],
+    cityLight: [232, 162, 148],
+    atmosphere: [228, 184, 186],
+    shadowTint: [26, 14, 18],
+  },
 };
 
-// DeepTech (`afterglow`): Night Amethyst (#bda8f2) + Dusk Sunset Gold (#e8c29e)
-const PALETTE_PAIR_DEEPTECH: GlobePalettePair = {
-  primary: {
+// DeepTech (`afterglow`): Night Amethyst + Dusk Sunset Gold + Cosmic Cyan-Violet Saturn + Chrome-Lavender Disco Ball
+const PALETTE_QUAD_DEEPTECH: GlobePaletteQuad = {
+  earthA: {
     oceanDeep: [32, 22, 64],
     oceanLit: [104, 82, 178],
     shallows: [158, 134, 220],
@@ -175,7 +228,7 @@ const PALETTE_PAIR_DEEPTECH: GlobePalettePair = {
     atmosphere: [189, 168, 232],
     shadowTint: [20, 16, 29],
   },
-  secondary: {
+  earthB: {
     oceanDeep: [48, 28, 34],
     oceanLit: [154, 106, 76],
     shallows: [214, 166, 126],
@@ -186,6 +239,30 @@ const PALETTE_PAIR_DEEPTECH: GlobePalettePair = {
     cityLight: [189, 168, 232],
     atmosphere: [232, 194, 158],
     shadowTint: [24, 18, 24],
+  },
+  saturn: {
+    oceanDeep: [26, 40, 68],
+    oceanLit: [88, 132, 194],
+    shallows: [156, 186, 228],
+    forest: [94, 104, 174],
+    savanna: [164, 156, 224],
+    highland: [198, 206, 232],
+    clouds: [224, 228, 232],
+    cityLight: [228, 196, 232],
+    atmosphere: [154, 188, 232],
+    shadowTint: [16, 20, 34],
+  },
+  disco: {
+    oceanDeep: [38, 34, 62],
+    oceanLit: [142, 134, 192],
+    shallows: [204, 198, 228],
+    forest: [112, 106, 162],
+    savanna: [186, 180, 222],
+    highland: [222, 218, 232],
+    clouds: [232, 230, 232],
+    cityLight: [232, 206, 178],
+    atmosphere: [204, 192, 232],
+    shadowTint: [20, 18, 32],
   },
 };
 
@@ -243,7 +320,7 @@ function interpolatePalette(a: GlobePalette, b: GlobePalette, t: number): GlobeP
   };
 }
 
-function resolveTargetPalettePair(profile: AsciiChannelProfile): GlobePalettePair {
+function resolveTargetPaletteQuad(profile: AsciiChannelProfile): GlobePaletteQuad {
   const [tr, tg, tb] = parseHexRgb(profile.tintHex);
   const distMain = Math.hypot(tr - 231, tg - 187, tb - 148);
   const distDeep = Math.hypot(tr - 200, tg - 72, tb - 82);
@@ -267,15 +344,25 @@ function resolveTargetPalettePair(profile: AsciiChannelProfile): GlobePalettePai
   };
 
   return {
-    primary: blendOne(
-      PALETTE_PAIR_MAIN.primary,
-      PALETTE_PAIR_DEEP.primary,
-      PALETTE_PAIR_DEEPTECH.primary
+    earthA: blendOne(
+      PALETTE_QUAD_MAIN.earthA,
+      PALETTE_QUAD_DEEP.earthA,
+      PALETTE_QUAD_DEEPTECH.earthA
     ),
-    secondary: blendOne(
-      PALETTE_PAIR_MAIN.secondary,
-      PALETTE_PAIR_DEEP.secondary,
-      PALETTE_PAIR_DEEPTECH.secondary
+    earthB: blendOne(
+      PALETTE_QUAD_MAIN.earthB,
+      PALETTE_QUAD_DEEP.earthB,
+      PALETTE_QUAD_DEEPTECH.earthB
+    ),
+    saturn: blendOne(
+      PALETTE_QUAD_MAIN.saturn,
+      PALETTE_QUAD_DEEP.saturn,
+      PALETTE_QUAD_DEEPTECH.saturn
+    ),
+    disco: blendOne(
+      PALETTE_QUAD_MAIN.disco,
+      PALETTE_QUAD_DEEP.disco,
+      PALETTE_QUAD_DEEPTECH.disco
     ),
   };
 }
@@ -369,12 +456,15 @@ function cachedRgba(r: number, g: number, b: number, a = 1): string {
   return str;
 }
 
-// ─────────────── Dual Floating Globes: Spring Collision, Title Orbit & Mouse Control ───────────────
+// ─────────────── 4 Floating Cosmic Party Globes: Earth x2, Ringed Saturn & Mirror Disco Ball ───────────────
 
 type GlobeDriftMode = 'levitate' | 'wander' | 'glide' | 'flung';
+type GlobeKind = 'earth' | 'saturn' | 'disco';
 
 interface GlobeBody {
-  id: 0 | 1;
+  id: DancerId;
+  kind: GlobeKind;
+  archetype: DancerArchetype;
   u: number;
   v: number;
   vu: number;
@@ -402,35 +492,123 @@ interface GlobeBody {
   palette: GlobePalette;
 }
 
-function createGlobeBody(id: 0 | 1): GlobeBody {
-  const isFirst = id === 0;
+const GLOBE_INITIAL_SPECS: readonly {
+  kind: GlobeKind;
+  archetype: DancerArchetype;
+  u: number;
+  v: number;
+  vu: number;
+  vv: number;
+  targetU: number;
+  targetV: number;
+  curlSign: number;
+  spinAngle: number;
+  baseSpin: number;
+  breathPhase: number;
+  radiusScale: number;
+  initialPalette: () => GlobePalette;
+}[] = [
+  // 0: Primary Earth globe (right inner wing) + Male DJ dancer
+  {
+    kind: 'earth',
+    archetype: 'male',
+    u: 0.72,
+    v: 0.53,
+    vu: -0.005,
+    vv: 0.004,
+    targetU: 0.73,
+    targetV: 0.51,
+    curlSign: 1,
+    spinAngle: 1.1,
+    baseSpin: 0.32,
+    breathPhase: 0,
+    radiusScale: 0.96,
+    initialPalette: () => clonePalette(PALETTE_QUAD_MAIN.earthA),
+  },
+  // 1: Secondary Earth globe (left inner wing) + Female skirt/ponytail dancer
+  {
+    kind: 'earth',
+    archetype: 'female',
+    u: 0.28,
+    v: 0.53,
+    vu: 0.005,
+    vv: -0.004,
+    targetU: 0.27,
+    targetV: 0.51,
+    curlSign: -1,
+    spinAngle: 3.9,
+    baseSpin: -0.28,
+    breathPhase: Math.PI * 0.65,
+    radiusScale: 0.95,
+    initialPalette: () => clonePalette(PALETTE_QUAD_MAIN.earthB),
+  },
+  // 2: Ringed Saturn (right outer wing) + Funk Afro & Visor dancer
+  {
+    kind: 'saturn',
+    archetype: 'funk',
+    u: 0.88,
+    v: 0.44,
+    vu: -0.004,
+    vv: 0.005,
+    targetU: 0.88,
+    targetV: 0.45,
+    curlSign: -1,
+    spinAngle: 2.2,
+    baseSpin: 0.24,
+    breathPhase: Math.PI * 1.25,
+    radiusScale: 0.86,
+    initialPalette: () => clonePalette(PALETTE_QUAD_MAIN.saturn),
+  },
+  // 3: Mirror Disco Ball (left outer wing) + Rave Twin-Buns dancer
+  {
+    kind: 'disco',
+    archetype: 'rave',
+    u: 0.12,
+    v: 0.44,
+    vu: 0.004,
+    vv: -0.005,
+    targetU: 0.12,
+    targetV: 0.45,
+    curlSign: 1,
+    spinAngle: 0.4,
+    baseSpin: -0.44,
+    breathPhase: Math.PI * 1.8,
+    radiusScale: 0.86,
+    initialPalette: () => clonePalette(PALETTE_QUAD_MAIN.disco),
+  },
+];
+
+function createGlobeBody(id: DancerId): GlobeBody {
+  const s = GLOBE_INITIAL_SPECS[id];
   return {
     id,
-    u: isFirst ? 0.8 : 0.2,
-    v: isFirst ? 0.44 : 0.44,
-    vu: isFirst ? -0.008 : 0.009,
-    vv: isFirst ? 0.005 : -0.005,
-    targetU: isFirst ? 0.78 : 0.22,
-    targetV: isFirst ? 0.42 : 0.42,
-    curlSign: isFirst ? 1 : -1,
+    kind: s.kind,
+    archetype: s.archetype,
+    u: s.u,
+    v: s.v,
+    vu: s.vu,
+    vv: s.vv,
+    targetU: s.targetU,
+    targetV: s.targetV,
+    curlSign: s.curlSign,
     mode: 'wander',
     nextDecisionSec: 0,
-    spinAngle: isFirst ? 1.1 : 3.9,
-    spinSpeed: isFirst ? 0.32 : -0.28,
-    baseSpin: isFirst ? 0.32 : -0.28,
-    breathPhase: isFirst ? 0 : Math.PI * 0.85,
-    radiusScale: isFirst ? 1.0 : 0.96,
+    spinAngle: s.spinAngle,
+    spinSpeed: s.baseSpin,
+    baseSpin: s.baseSpin,
+    breathPhase: s.breathPhase,
+    radiusScale: s.radiusScale,
     isDragging: false,
     isHovered: false,
-    dragTargetU: isFirst ? 0.8 : 0.2,
-    dragTargetV: isFirst ? 0.44 : 0.44,
+    dragTargetU: s.u,
+    dragTargetV: s.v,
     personalOrbitPauseUntil: 0,
     personalOrbitWeight: 1,
     collisionGlow: 0,
     screenCx: 0,
     screenCy: 0,
-    screenRadius: 62,
-    palette: clonePalette(isFirst ? PALETTE_PAIR_MAIN.primary : PALETTE_PAIR_MAIN.secondary),
+    screenRadius: 56,
+    palette: s.initialPalette(),
   };
 }
 
@@ -440,12 +618,17 @@ const ORBIT_DURATION_SEC = 60;
 const ORBIT_TRANSITION_SEC = 3.8;
 
 const worldState = {
-  globes: [createGlobeBody(0), createGlobeBody(1)] as [GlobeBody, GlobeBody],
+  globes: [
+    createGlobeBody(0),
+    createGlobeBody(1),
+    createGlobeBody(2),
+    createGlobeBody(3),
+  ] as [GlobeBody, GlobeBody, GlobeBody, GlobeBody],
   lastStepSec: 0,
   viewportW: 1440,
   viewportH: 900,
   overscanPx: 44,
-  activeDragId: -1 as -1 | 0 | 1,
+  activeDragId: -1 as -1 | DancerId,
   pointerId: -1,
   downClientX: 0,
   downClientY: 0,
@@ -490,8 +673,8 @@ function getGlobeMinV(ball: GlobeBody, viewportH: number): number {
   return Math.min(0.48, Math.max(0.36, (ball.screenRadius * 3.5 + 88) / Math.max(320, viewportH)));
 }
 
-function deriveDancerPalette(p: GlobePalette, isFemale: boolean): GlobeDancerPalette {
-  if (isFemale) {
+function deriveDancerPalette(p: GlobePalette, archetype: DancerArchetype): GlobeDancerPalette {
+  if (archetype === 'female') {
     return {
       head: lerpRgb(p.clouds, [255, 248, 236], 0.45),
       arms: lerpRgb(p.shallows, p.clouds, 0.35),
@@ -500,6 +683,28 @@ function deriveDancerPalette(p: GlobePalette, isFemale: boolean): GlobeDancerPal
       legs: lerpRgb(p.shallows, p.highland, 0.45),
       accent: lerpRgb(p.cityLight, [255, 250, 238], 0.52),
       hair: lerpRgb(p.forest, p.oceanLit, 0.45),
+    };
+  }
+  if (archetype === 'funk') {
+    return {
+      head: lerpRgb(p.highland, [255, 244, 224], 0.42),
+      arms: lerpRgb(p.savanna, p.clouds, 0.32),
+      body: lerpRgb(p.oceanLit, p.atmosphere, 0.55),
+      skirt: p.savanna,
+      legs: lerpRgb(p.forest, p.shallows, 0.52),
+      accent: lerpRgb(p.cityLight, [255, 252, 220], 0.65), // bright neon visor & kicks
+      hair: lerpRgb(p.oceanDeep, p.forest, 0.55), // rich deep afro crown
+    };
+  }
+  if (archetype === 'rave') {
+    return {
+      head: lerpRgb(p.clouds, [255, 250, 246], 0.5),
+      arms: lerpRgb(p.highland, p.clouds, 0.4),
+      body: lerpRgb(p.atmosphere, p.cityLight, 0.42),
+      skirt: lerpRgb(p.cityLight, p.clouds, 0.38),
+      legs: lerpRgb(p.shallows, p.clouds, 0.35),
+      accent: lerpRgb(p.cityLight, [255, 252, 240], 0.68), // glowing rave leg warmers & headphones
+      hair: lerpRgb(p.oceanLit, p.forest, 0.5), // vivid space buns
     };
   }
   return {
@@ -515,11 +720,15 @@ function deriveDancerPalette(p: GlobePalette, isFemale: boolean): GlobeDancerPal
 
 function pickOpenWingU(ball: GlobeBody): number {
   if (worldState.viewportW <= 760) {
-    return 0.14 + Math.random() * 0.72;
+    return 0.12 + Math.random() * 0.76;
   }
-  // Keep male mostly in right open sky wing and female mostly in left open sky wing
-  const preferRight = ball.id === 0 ? Math.random() < 0.78 : Math.random() < 0.22;
-  return preferRight ? 0.75 + Math.random() * 0.13 : 0.12 + Math.random() * 0.13;
+  // Keep inner & outer lanes cleanly spread across both sky wings so all 4 dancers read side-by-side
+  const isRightSquad = ball.id === 0 || ball.id === 2;
+  const preferRight = isRightSquad ? Math.random() < 0.88 : Math.random() < 0.12;
+  if (preferRight) {
+    return ball.id === 2 ? 0.85 + Math.random() * 0.06 : 0.69 + Math.random() * 0.08;
+  }
+  return ball.id === 3 ? 0.09 + Math.random() * 0.06 : 0.23 + Math.random() * 0.08;
 }
 
 function pickNewBallTarget(ball: GlobeBody, nowSec: number, gentleGlide = false): void {
@@ -618,7 +827,8 @@ export function bindBallLightningInteraction(): () => void {
     let bestDist = Infinity;
     for (const g of worldState.globes) {
       const d = Math.hypot(clientX - g.screenCx, clientY - g.screenCy);
-      if (d <= g.screenRadius * radiusFactor && d < bestDist) {
+      const hitRadius = g.screenRadius * radiusFactor * (g.kind === 'saturn' ? 1.18 : 1);
+      if (d <= hitRadius && d < bestDist) {
         best = g;
         bestDist = d;
       }
@@ -820,7 +1030,7 @@ function stepSingleGlobe(
     let orbitAccelU = 0;
     let orbitAccelV = 0;
     if (orbitBlend > 0.002) {
-      const phase = worldState.orbitAngle + ball.id * Math.PI;
+      const phase = worldState.orbitAngle + ball.id * (Math.PI * 0.5);
       const desiredU = worldState.titleU + Math.cos(phase) * worldState.titleRxU;
       const desiredV = worldState.titleV + Math.sin(phase) * worldState.titleRyV;
       // Tangent velocity of the moving orbital target for silky, lag-free tracking
@@ -880,91 +1090,137 @@ function stepSingleGlobe(
 }
 
 /**
- * Soft elastic spring-bounce collision between the two globes in isotropic pixel space.
+ * Soft elastic spring-bounce collision across all pairs of floating globe+dancer capsules
+ * in isotropic pixel space so neither spheres nor the dancers standing atop them overlap.
  */
 function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number): void {
-  const [a, b] = worldState.globes;
-  const ax = a.u * viewportW;
-  const ay = a.v * viewportH;
-  const bx = b.u * viewportW;
-  const by = b.v * viewportH;
+  const globes = worldState.globes;
+  for (let i = 0; i < globes.length; i++) {
+    for (let j = i + 1; j < globes.length; j++) {
+      const a = globes[i];
+      const b = globes[j];
+      const ax = a.u * viewportW;
+      const ay = a.v * viewportH;
+      const bx = b.u * viewportW;
+      const by = b.v * viewportH;
 
-  let dx = bx - ax;
-  let dy = by - ay;
-  let dist = Math.hypot(dx, dy);
-  const minDist = a.screenRadius + b.screenRadius + 10;
+      const ringPadA = a.kind === 'saturn' ? a.screenRadius * 0.42 : 0;
+      const ringPadB = b.kind === 'saturn' ? b.screenRadius * 0.42 : 0;
 
-  if (dist >= minDist) return;
+      // Each unit is a 2-circle vertical capsule: [sphere at north/center, dancer body above north pole]
+      const aSphereR = a.screenRadius + ringPadA;
+      const aDancerY = ay - a.screenRadius * 1.78;
+      const aDancerR = a.screenRadius * 0.88;
 
-  if (dist < 0.001) {
-    dx = 1;
-    dy = 0;
-    dist = 1;
-  }
+      const bSphereR = b.screenRadius + ringPadB;
+      const bDancerY = by - b.screenRadius * 1.78;
+      const bDancerR = b.screenRadius * 0.88;
 
-  const nx = dx / dist;
-  const ny = dy / dist;
-  const overlapPx = minDist - dist;
-  const overlapRatio = clamp01(overlapPx / minDist);
+      const pairs: readonly [number, number, number, number, number][] = [
+        [ax, ay, bx, by, aSphereR + bSphereR + 18],
+        [ax, ay, bx, bDancerY, aSphereR + bDancerR + 14],
+        [ax, aDancerY, bx, by, aDancerR + bSphereR + 14],
+        [ax, aDancerY, bx, bDancerY, aDancerR + bDancerR + 14],
+      ];
 
-  // Convert velocities to pixels/sec for physically symmetric spring bounce
-  const vax = a.vu * viewportW;
-  const vay = a.vv * viewportH;
-  const vbx = b.vu * viewportW;
-  const vby = b.vv * viewportH;
+      let bestOverlap = 0;
+      let bestDx = 0;
+      let bestDy = 0;
+      let bestDist = 1;
+      let bestMinDist = 1;
 
-  const relVn = (vbx - vax) * nx + (vby - vay) * ny;
+      for (let p = 0; p < pairs.length; p++) {
+        const [x1, y1, x2, y2, minDist] = pairs[p];
+        const pdx = x2 - x1;
+        const pdy = y2 - y1;
+        const pdist = Math.hypot(pdx, pdy);
+        const overlap = minDist - pdist;
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestDx = pdx;
+          bestDy = pdy;
+          bestDist = pdist;
+          bestMinDist = minDist;
+        }
+      }
 
-  // Soft spring cushion acceleration + gentle elastic impulse when approaching
-  const springAccelPx = (140 + overlapRatio * 420) * overlapRatio;
-  const impulsePx = relVn < 0 ? -(1 + 0.84) * relVn * 0.5 : 0;
+      if (bestOverlap <= 0) continue;
 
-  const pushPx = overlapPx * Math.min(0.45, dt * 11);
+      let dx = bestDx;
+      let dy = bestDy;
+      let dist = bestDist;
+      const minDist = bestMinDist;
 
-  const minVa = getGlobeMinV(a, viewportH);
-  const minVb = getGlobeMinV(b, viewportH);
+      // Encourage side-by-side separation rather than vertical stacking when nearly aligned in X
+      if (Math.abs(dx) < 26) {
+        dx += (ax <= bx ? 1 : -1) * 24;
+        dist = Math.hypot(dx, dy);
+      }
 
-  if (a.isDragging && !b.isDragging) {
-    // Player is pushing globe B with globe A
-    const deltaV = (impulsePx * 1.45 + springAccelPx * dt) * 1.15;
-    b.vu += (nx * deltaV) / viewportW;
-    b.vv += (ny * deltaV) / viewportH;
-    b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * pushPx) / viewportW));
-    b.v = Math.max(minVb, Math.min(0.74, b.v + (ny * pushPx) / viewportH));
-    b.mode = 'flung';
-    b.nextDecisionSec = Math.max(b.nextDecisionSec, worldState.lastStepSec + 1.8);
-    b.personalOrbitPauseUntil = Math.max(b.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
-  } else if (b.isDragging && !a.isDragging) {
-    // Player is pushing globe A with globe B
-    const deltaV = (impulsePx * 1.45 + springAccelPx * dt) * 1.15;
-    a.vu -= (nx * deltaV) / viewportW;
-    a.vv -= (ny * deltaV) / viewportH;
-    a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * pushPx) / viewportW));
-    a.v = Math.max(minVa, Math.min(0.74, a.v - (ny * pushPx) / viewportH));
-    a.mode = 'flung';
-    a.nextDecisionSec = Math.max(a.nextDecisionSec, worldState.lastStepSec + 1.8);
-    a.personalOrbitPauseUntil = Math.max(a.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
-  } else if (!a.isDragging && !b.isDragging) {
-    const deltaV = impulsePx + springAccelPx * dt;
-    a.vu -= (nx * deltaV) / viewportW;
-    a.vv -= (ny * deltaV) / viewportH;
-    b.vu += (nx * deltaV) / viewportW;
-    b.vv += (ny * deltaV) / viewportH;
+      if (dist < 0.001) {
+        dx = i < j ? 1 : -1;
+        dy = 0;
+        dist = 1;
+      }
 
-    const halfPush = pushPx * 0.5;
-    a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * halfPush) / viewportW));
-    a.v = Math.max(minVa, Math.min(0.74, a.v - (ny * halfPush) / viewportH));
-    b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * halfPush) / viewportW));
-    b.v = Math.max(minVb, Math.min(0.74, b.v + (ny * halfPush) / viewportH));
-  }
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const overlapPx = bestOverlap;
+      const overlapRatio = clamp01(overlapPx / minDist);
 
-  // Gentle tactile glow + slight spin nudge on contact
-  const impactGlow = Math.min(1, 0.35 + overlapRatio * 0.9);
-  a.collisionGlow = Math.max(a.collisionGlow, impactGlow);
-  b.collisionGlow = Math.max(b.collisionGlow, impactGlow);
-  if (relVn < -18) {
-    a.spinSpeed += (a.baseSpin >= 0 ? 0.14 : -0.14);
-    b.spinSpeed += (b.baseSpin >= 0 ? 0.14 : -0.14);
+      const vax = a.vu * viewportW;
+      const vay = a.vv * viewportH;
+      const vbx = b.vu * viewportW;
+      const vby = b.vv * viewportH;
+
+      const relVn = (vbx - vax) * nx + (vby - vay) * ny;
+      const springAccelPx = (140 + overlapRatio * 420) * overlapRatio;
+      const impulsePx = relVn < 0 ? -(1 + 0.84) * relVn * 0.5 : 0;
+      const pushPx = overlapPx * Math.min(0.45, dt * 11);
+
+      const minVa = getGlobeMinV(a, viewportH);
+      const minVb = getGlobeMinV(b, viewportH);
+
+      if (a.isDragging && !b.isDragging) {
+        const deltaV = (impulsePx * 1.45 + springAccelPx * dt) * 1.15;
+        b.vu += (nx * deltaV) / viewportW;
+        b.vv += (ny * deltaV) / viewportH;
+        b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * pushPx) / viewportW));
+        b.v = Math.max(minVb, Math.min(0.72, b.v + (ny * pushPx) / viewportH));
+        b.mode = 'flung';
+        b.nextDecisionSec = Math.max(b.nextDecisionSec, worldState.lastStepSec + 1.8);
+        b.personalOrbitPauseUntil = Math.max(b.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
+      } else if (b.isDragging && !a.isDragging) {
+        const deltaV = (impulsePx * 1.45 + springAccelPx * dt) * 1.15;
+        a.vu -= (nx * deltaV) / viewportW;
+        a.vv -= (ny * deltaV) / viewportH;
+        a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * pushPx) / viewportW));
+        a.v = Math.max(minVa, Math.min(0.72, a.v - (ny * pushPx) / viewportH));
+        a.mode = 'flung';
+        a.nextDecisionSec = Math.max(a.nextDecisionSec, worldState.lastStepSec + 1.8);
+        a.personalOrbitPauseUntil = Math.max(a.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
+      } else if (!a.isDragging && !b.isDragging) {
+        const deltaV = impulsePx + springAccelPx * dt;
+        a.vu -= (nx * deltaV) / viewportW;
+        a.vv -= (ny * deltaV) / viewportH;
+        b.vu += (nx * deltaV) / viewportW;
+        b.vv += (ny * deltaV) / viewportH;
+
+        const halfPush = pushPx * 0.5;
+        a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * halfPush) / viewportW));
+        a.v = Math.max(minVa, Math.min(0.72, a.v - (ny * halfPush) / viewportH));
+        b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * halfPush) / viewportW));
+        b.v = Math.max(minVb, Math.min(0.72, b.v + (ny * halfPush) / viewportH));
+      }
+
+      const impactGlow = Math.min(1, 0.35 + overlapRatio * 0.9);
+      a.collisionGlow = Math.max(a.collisionGlow, impactGlow);
+      b.collisionGlow = Math.max(b.collisionGlow, impactGlow);
+      if (relVn < -18) {
+        a.spinSpeed += a.baseSpin >= 0 ? 0.14 : -0.14;
+        b.spinSpeed += b.baseSpin >= 0 ? 0.14 : -0.14;
+      }
+    }
   }
 }
 
@@ -996,7 +1252,7 @@ function resolveDancerAvoidance(dt: number, viewportW: number, viewportH: number
       if (dist >= softRadius) continue;
 
       if (dist < 0.001) {
-        dx = ball.id === 0 ? 1 : -1;
+        dx = ball.id % 2 === 0 ? 1 : -1;
         dy = -0.5;
         dist = Math.hypot(dx, dy);
       }
@@ -1046,6 +1302,100 @@ function resolveDancerAvoidance(dt: number, viewportW: number, viewportH: number
   }
 }
 
+const SATURN_RING_TILT = -0.34;
+const COS_RING_TILT = Math.cos(SATURN_RING_TILT);
+const SIN_RING_TILT = Math.sin(SATURN_RING_TILT);
+const SATURN_RING_SQUASH = 0.31;
+
+function renderSaturnRingHalf(
+  ctx: CanvasRenderingContext2D,
+  ball: GlobeBody,
+  opts: {
+    cx: number;
+    cy: number;
+    radius: number;
+    width: number;
+    height: number;
+    cellStep: number;
+    spin: number;
+    beatSwell: number;
+    sampleSkyMask: (px: number, py: number) => number;
+    isFront: boolean;
+  }
+): void {
+  const { cx, cy, radius, width, height, cellStep, spin, beatSwell, sampleSkyMask, isFront } = opts;
+  const palette = ball.palette;
+  const step = Math.max(5, cellStep - 1);
+  const halfStep = step * 0.5;
+  const tile = step + 0.5;
+  const outerExtentX = Math.ceil(radius * 2.08);
+  const outerExtentY = Math.ceil(radius * 1.05);
+  const startX = cx - Math.floor(outerExtentX / step) * step;
+  const endX = cx + outerExtentX;
+  const startY = Math.max(0, cy - Math.floor(outerExtentY / step) * step);
+  const endY = Math.min(height, cy + outerExtentY);
+
+  ctx.globalCompositeOperation = 'source-over';
+
+  for (let py = startY; py <= endY; py += step) {
+    const dy = py - cy;
+    for (let px = startX; px <= endX; px += step) {
+      if (px < 0 || px > width) continue;
+      const dx = px - cx;
+
+      // Rotate into ring plane and un-squash perspective
+      const rx = dx * COS_RING_TILT - dy * SIN_RING_TILT;
+      const ry = (dx * SIN_RING_TILT + dy * COS_RING_TILT) / SATURN_RING_SQUASH;
+
+      if (isFront ? ry < 0 : ry >= 0) continue;
+
+      const rr = Math.hypot(rx, ry) / radius;
+      if (rr < 1.2 || rr > 2.02) continue;
+      // Cassini division dark gap between inner bright B-ring and outer A-ring
+      if (rr > 1.56 && rr < 1.66) continue;
+
+      const skyMask = sampleSkyMask(px, py);
+      if (skyMask < 0.08) continue;
+
+      const isInnerRing = rr <= 1.56;
+      const ringBand = 0.5 + 0.5 * Math.sin(rr * 26 + spin * 0.35);
+      // Soft planet shadow cast on the back-right quadrant of the ring
+      const shadowZone = !isFront && rx > radius * 0.25 && Math.abs(ry) < radius * 1.45 ? 0.52 : 1.0;
+      const lit = (isInnerRing ? 0.84 + ringBand * 0.34 : 0.64 + ringBand * 0.3) * shadowZone * (0.94 + beatSwell * 0.1);
+
+      const baseRgb = isInnerRing
+        ? lerpRgb(lerpRgb(palette.highland, palette.cityLight, 0.3), palette.clouds, ringBand * 0.6)
+        : lerpRgb(palette.shallows, palette.atmosphere, ringBand * 0.55);
+
+      const finalR = baseRgb[0] * lit;
+      const finalG = baseRgb[1] * lit;
+      const finalB = baseRgb[2] * lit;
+
+      const ringAlpha = skyMask * (isInnerRing ? 0.92 : 0.76);
+      ctx.fillStyle = cachedRgba(finalR * 0.62, finalG * 0.62, finalB * 0.62, ringAlpha * 0.88);
+      ctx.fillRect(px - halfStep, py - halfStep, tile, tile);
+
+      const glyph = isInnerRing
+        ? ringBand > 0.68
+          ? '▓'
+          : ringBand > 0.32
+            ? '▒'
+            : '='
+        : ringBand > 0.55
+          ? '░'
+          : '·';
+
+      const glyphR = finalR * 1.25;
+      const glyphG = finalG * 1.25;
+      const glyphB = finalB * 1.25;
+      const peak = Math.max(glyphR, glyphG, glyphB);
+      const cap = peak > MAX_CHANNEL_BRIGHTNESS ? MAX_CHANNEL_BRIGHTNESS / peak : 1;
+      ctx.fillStyle = cachedRgba(glyphR * cap, glyphG * cap, glyphB * cap, Math.min(1, ringAlpha * 1.08));
+      ctx.fillText(glyph, px, py);
+    }
+  }
+}
+
 function renderSingleGlobe(
   ctx: CanvasRenderingContext2D,
   ball: GlobeBody,
@@ -1082,7 +1432,7 @@ function renderSingleGlobe(
   const palette = ball.palette;
   const halfCell = cellStep * 0.5;
   const tileOverlap = cellStep + 0.6;
-  const spin = animate ? ball.spinAngle : ball.id === 0 ? 1.1 : 3.9;
+  const spin = animate ? ball.spinAngle : GLOBE_INITIAL_SPECS[ball.id].spinAngle;
   const cloudSpin = spin * 1.24;
   const cosSpin = Math.cos(spin);
   const sinSpin = Math.sin(spin);
@@ -1090,7 +1440,7 @@ function renderSingleGlobe(
   // Soft celestial atmospheric corona breathing in channel tempo + soft collision bloom
   const [ar, ag, ab] = palette.atmosphere;
   const glowBoost = ball.collisionGlow * 0.18 + (ball.isDragging ? 0.08 : 0);
-  const haloRadius = radius * (1.28 + (animate ? beatSwell * 0.05 : 0) + ball.collisionGlow * 0.08);
+  const haloRadius = radius * (1.28 + (animate ? beatSwell * 0.06 : 0) + ball.collisionGlow * 0.08);
   const halo = ctx.createRadialGradient(cx, cy, radius * 0.72, cx, cy, haloRadius);
   halo.addColorStop(
     0,
@@ -1106,6 +1456,22 @@ function renderSingleGlobe(
   ctx.beginPath();
   ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2);
   ctx.fill();
+
+  // Back half of Saturn's 3D ring sits behind the planet sphere
+  if (ball.kind === 'saturn') {
+    renderSaturnRingHalf(ctx, ball, {
+      cx,
+      cy,
+      radius,
+      width,
+      height,
+      cellStep,
+      spin,
+      beatSwell,
+      sampleSkyMask,
+      isFront: false,
+    });
+  }
 
   // Flush-tiled voxel blocks + crisp illuminated ASCII glyphs on 3D sphere
   ctx.globalCompositeOperation = 'source-over';
@@ -1155,50 +1521,117 @@ function renderSingleGlobe(
       const lat = Math.asin(Math.max(-1, Math.min(1, ty)));
       const lon = Math.atan2(sx, sz);
 
-      const terrain = sampleTerrain(lat, lon);
-      const cloudCurl = sampleCloudSwirl(lat, lon - (cloudSpin - spin));
-      const isCloud = cloudCurl > 0.54;
-
       let baseRgb: Rgb;
       let glyph = '~';
       let litScale = 0.26 + diffuse * 0.9;
 
-      if (isCloud) {
-        baseRgb = palette.clouds;
-        glyph = cloudCurl > 0.72 ? '▓' : cloudCurl > 0.62 ? '▒' : '░';
-        litScale = 0.32 + diffuse * 0.92;
-      } else if (terrain === TerrainCode.Ice) {
-        baseRgb = palette.clouds;
-        glyph = ndotl > 0.35 ? '▓' : ndotl > 0.05 ? '▒' : '░';
-      } else if (terrain === TerrainCode.Highland) {
-        baseRgb = palette.highland;
-        glyph = ndotl > 0.4 ? '▓' : ndotl > 0.1 ? '#' : '▒';
-      } else if (terrain === TerrainCode.Land) {
-        const citySeed = Math.abs(Math.sin(lon * 53.7 + lat * 71.9));
-        if (ndotl < -0.1 && citySeed > 0.94) {
+      if (ball.kind === 'saturn') {
+        // Banded gas-giant atmosphere with flowing zonal streams & storm oval
+        const swirl = Math.sin(lon * 3.0 + Math.sin(lat * 6.0) * 1.4) * 0.08;
+        const bLat = lat + swirl;
+        const bandA = Math.sin(bLat * 10.5);
+        const bandB = Math.cos(bLat * 21.0 + 0.8);
+        const polarCap = Math.abs(lat) > 1.08;
+        const stormDist = Math.hypot((lat + 0.28) * 2.2, Math.sin((lon - 0.7) * 0.5) * 2.0);
+        if (stormDist < 0.36) {
           baseRgb = palette.cityLight;
-          glyph = '*';
-          litScale = 0.96;
+          glyph = '@';
+          litScale = 0.55 + diffuse * 0.82;
+        } else if (polarCap) {
+          baseRgb = palette.forest;
+          glyph = ndotl > 0.2 ? '▒' : '░';
+          litScale = 0.32 + diffuse * 0.75;
+        } else if (bandA > 0.35) {
+          baseRgb = lerpRgb(palette.highland, palette.clouds, Math.max(0, bandB) * 0.5);
+          glyph = ndotl > 0.35 ? '▓' : ndotl > 0.05 ? '=' : '▒';
+          litScale = 0.34 + diffuse * 0.9;
+        } else if (bandA < -0.25) {
+          baseRgb = lerpRgb(palette.oceanLit, palette.forest, Math.max(0, -bandB) * 0.45);
+          glyph = ndotl > 0.3 ? '≈' : '~';
+          litScale = 0.28 + diffuse * 0.85;
         } else {
-          const elevationVar = Math.sin(lon * 11 + lat * 7);
-          baseRgb = elevationVar > 0.22 ? palette.savanna : palette.forest;
-          glyph = ndotl > 0.42 ? '@' : ndotl > 0.14 ? '#' : '▒';
+          baseRgb = palette.savanna;
+          glyph = ndotl > 0.25 ? '#' : '░';
+          litScale = 0.3 + diffuse * 0.88;
         }
-      } else if (terrain === TerrainCode.Shallows) {
-        baseRgb = palette.shallows;
-        glyph = ndotl > 0.26 ? '+' : '≈';
-      } else {
-        baseRgb = lerpRgb(palette.oceanDeep, palette.oceanLit, diffuse);
-        const hx = nx + LIGHT_X;
-        const hy = ny + LIGHT_Y;
-        const hz = nz + LIGHT_Z;
-        const hLen = Math.hypot(hx, hy, hz) || 1;
-        const spec = Math.pow(Math.max(0, hz / hLen), 22);
-        if (spec > 0.34) {
-          baseRgb = lerpRgb(baseRgb, palette.clouds, spec * 0.62);
-          glyph = '*';
+      } else if (ball.kind === 'disco') {
+        // Faceted 3D mirror disco ball with rotating tiled glints synced to the beat
+        const latCell = (lat + Math.PI * 0.5) * 4.2;
+        const lonCell = ((lon + Math.PI) / (Math.PI * 2)) * 16;
+        const rowId = Math.floor(latCell);
+        const colId = Math.floor(lonCell);
+        const tileEdge =
+          Math.min(latCell - rowId, 1 - (latCell - rowId)) < 0.14 ||
+          Math.min(lonCell - colId, 1 - (lonCell - colId)) < 0.14;
+        const facetSeed = Math.sin(rowId * 127.1 + colId * 311.7) * 43758.5453;
+        const facetRand = facetSeed - Math.floor(facetSeed);
+        const sparkleWave =
+          0.5 + 0.5 * Math.sin(facetRand * Math.PI * 2 + spin * 3.4 + beatSwell * 2.2);
+        const glint = clamp01(diffuse * 0.65 + sparkleWave * 0.55 + beatSwell * 0.18 - (tileEdge ? 0.35 : 0));
+
+        if (tileEdge) {
+          baseRgb = palette.oceanDeep;
+          glyph = '·';
+          litScale = 0.32 + diffuse * 0.35;
+        } else if (glint > 0.86) {
+          baseRgb = palette.clouds;
+          glyph = sparkleWave > 0.72 ? '*' : '+';
+          litScale = 1.22;
+        } else if (glint > 0.64) {
+          baseRgb = lerpRgb(palette.highland, palette.cityLight, facetRand * 0.55);
+          glyph = glint > 0.76 ? '@' : '▓';
+          litScale = 0.78 + diffuse * 0.48;
+        } else if (glint > 0.38) {
+          baseRgb = lerpRgb(palette.oceanLit, palette.savanna, facetRand);
+          glyph = '▒';
+          litScale = 0.45 + diffuse * 0.65;
         } else {
-          glyph = ndotl > 0.35 ? '≈' : ndotl > 0.0 ? '~' : '·';
+          baseRgb = palette.forest;
+          glyph = '░';
+          litScale = 0.28 + diffuse * 0.52;
+        }
+      } else {
+        const terrain = sampleTerrain(lat, lon);
+        const cloudCurl = sampleCloudSwirl(lat, lon - (cloudSpin - spin));
+        const isCloud = cloudCurl > 0.54;
+
+        if (isCloud) {
+          baseRgb = palette.clouds;
+          glyph = cloudCurl > 0.72 ? '▓' : cloudCurl > 0.62 ? '▒' : '░';
+          litScale = 0.32 + diffuse * 0.92;
+        } else if (terrain === TerrainCode.Ice) {
+          baseRgb = palette.clouds;
+          glyph = ndotl > 0.35 ? '▓' : ndotl > 0.05 ? '▒' : '░';
+        } else if (terrain === TerrainCode.Highland) {
+          baseRgb = palette.highland;
+          glyph = ndotl > 0.4 ? '▓' : ndotl > 0.1 ? '#' : '▒';
+        } else if (terrain === TerrainCode.Land) {
+          const citySeed = Math.abs(Math.sin(lon * 53.7 + lat * 71.9));
+          if (ndotl < -0.1 && citySeed > 0.94) {
+            baseRgb = palette.cityLight;
+            glyph = '*';
+            litScale = 0.96;
+          } else {
+            const elevationVar = Math.sin(lon * 11 + lat * 7);
+            baseRgb = elevationVar > 0.22 ? palette.savanna : palette.forest;
+            glyph = ndotl > 0.42 ? '@' : ndotl > 0.14 ? '#' : '▒';
+          }
+        } else if (terrain === TerrainCode.Shallows) {
+          baseRgb = palette.shallows;
+          glyph = ndotl > 0.26 ? '+' : '≈';
+        } else {
+          baseRgb = lerpRgb(palette.oceanDeep, palette.oceanLit, diffuse);
+          const hx = nx + LIGHT_X;
+          const hy = ny + LIGHT_Y;
+          const hz = nz + LIGHT_Z;
+          const hLen = Math.hypot(hx, hy, hz) || 1;
+          const spec = Math.pow(Math.max(0, hz / hLen), 22);
+          if (spec > 0.34) {
+            baseRgb = lerpRgb(baseRgb, palette.clouds, spec * 0.62);
+            glyph = '*';
+          } else {
+            glyph = ndotl > 0.35 ? '≈' : ndotl > 0.0 ? '~' : '·';
+          }
         }
       }
 
@@ -1234,6 +1667,38 @@ function renderSingleGlobe(
         Math.min(1, cellAlpha * 1.05)
       );
       ctx.fillText(glyph, drawX, py);
+    }
+  }
+
+  // Front half of Saturn's 3D ring crosses cleanly in front of the planet equator
+  if (ball.kind === 'saturn') {
+    renderSaturnRingHalf(ctx, ball, {
+      cx,
+      cy,
+      radius,
+      width,
+      height,
+      cellStep,
+      spin,
+      beatSwell,
+      sampleSkyMask,
+      isFront: true,
+    });
+  }
+
+  // Subtle orbiting light sparkles radiating off the Mirror Disco Ball
+  if (ball.kind === 'disco') {
+    const glintRgb = palette.cityLight;
+    for (let s = 0; s < 6; s++) {
+      const ang = spin * 1.3 + s * (Math.PI / 3);
+      const dist = radius * (1.22 + 0.24 * Math.sin(timeSec * 2.2 + s * 1.7));
+      const gx = cx + Math.cos(ang) * dist;
+      const gy = cy + Math.sin(ang) * dist * 0.85;
+      // Avoid cluttering right on top of the dancer's legs at the north pole
+      if (gy < cy - radius * 0.65 && Math.abs(gx - cx) < radius * 0.55) continue;
+      const twinkle = animate ? 0.42 + 0.58 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * 4.2 + s * 2.1), 2) : 0.75;
+      ctx.fillStyle = cachedRgba(glintRgb[0], glintRgb[1], glintRgb[2], Math.min(1, twinkle * (0.68 + beatSwell * 0.34)));
+      ctx.fillText(s % 2 === 0 ? '*' : '+', gx, gy);
     }
   }
 }
@@ -1277,19 +1742,22 @@ export function renderAsciiGlobeLayer(
       : 0.016;
   worldState.lastStepSec = timeSec;
 
-  // 1. Smoothly crossfade both globes' palettes into the active channel theme
-  const targetPair = resolveTargetPalettePair(profile);
+  // 1. Smoothly crossfade all 4 globes' palettes into the active channel theme
+  const targetQuad = resolveTargetPaletteQuad(profile);
   const paletteAlpha = animate ? 1 - Math.exp(-dt * 2.8) : 1;
-  worldState.globes[0].palette = interpolatePalette(
-    worldState.globes[0].palette,
-    targetPair.primary,
-    paletteAlpha
-  );
-  worldState.globes[1].palette = interpolatePalette(
-    worldState.globes[1].palette,
-    targetPair.secondary,
-    paletteAlpha
-  );
+  const targetPalettes: readonly GlobePalette[] = [
+    targetQuad.earthA,
+    targetQuad.earthB,
+    targetQuad.saturn,
+    targetQuad.disco,
+  ];
+  for (let i = 0; i < worldState.globes.length; i++) {
+    worldState.globes[i].palette = interpolatePalette(
+      worldState.globes[i].palette,
+      targetPalettes[i],
+      paletteAlpha
+    );
+  }
 
   // 2. Periodic 400–600s -> 60s orbit schedule around "ToniVecherRadio"
   if (!worldState.orbitInitialized) {
@@ -1338,16 +1806,16 @@ export function renderAsciiGlobeLayer(
     }
   }
 
-  // 3. Base responsive radius for both globes
+  // 3. Base responsive radius for all 4 cosmic party globes
   const baseRadius = isMobile
-    ? Math.max(34, Math.min(42, Math.round(viewportW * 0.095)))
+    ? Math.max(28, Math.min(35, Math.round(viewportW * 0.08)))
     : isTablet
-      ? Math.max(48, Math.min(58, Math.round(viewportW * 0.052)))
-      : Math.max(54, Math.min(68, Math.round(Math.min(viewportW * 0.048, viewportH * 0.076))));
+      ? Math.max(42, Math.min(52, Math.round(viewportW * 0.046)))
+      : Math.max(48, Math.min(60, Math.round(Math.min(viewportW * 0.043, viewportH * 0.068))));
 
   const depthPresence = 0.94;
-  const radii: [number, number] = [0, 0];
-  for (let i = 0; i < 2; i++) {
+  const radii: number[] = [0, 0, 0, 0];
+  for (let i = 0; i < worldState.globes.length; i++) {
     const g = worldState.globes[i];
     const breatheScale = animate
       ? 0.95 +
@@ -1356,44 +1824,39 @@ export function renderAsciiGlobeLayer(
         (g.isDragging ? 0.07 : 0)
       : 1;
     const r = Math.max(
-      22,
+      20,
       Math.round(baseRadius * g.radiusScale * breatheScale * (1 + Math.max(0, scale - 1) * 0.3))
     );
     radii[i] = r;
     g.screenRadius = r;
   }
 
-  // 4. Step kinematics + soft elastic ball-to-ball collision + dancer avoidance
+  // 4. Step kinematics + soft elastic ball-to-ball collision + turntable avoidance
   if (animate) {
     refreshDancerObstacles(viewportW, viewportH);
-    stepSingleGlobe(worldState.globes[0], dt, timeSec, audioLevel, globalOrbitSmooth);
-    stepSingleGlobe(worldState.globes[1], dt, timeSec, audioLevel, globalOrbitSmooth);
+    for (let i = 0; i < worldState.globes.length; i++) {
+      stepSingleGlobe(worldState.globes[i], dt, timeSec, audioLevel, globalOrbitSmooth);
+    }
     resolveGlobeCollision(dt, viewportW, viewportH);
     resolveDancerAvoidance(dt, viewportW, viewportH);
   } else {
-    worldState.globes[0].u = 0.8;
-    worldState.globes[0].v = 0.44;
-    worldState.globes[1].u = 0.2;
-    worldState.globes[1].v = 0.44;
+    for (let i = 0; i < worldState.globes.length; i++) {
+      worldState.globes[i].u = GLOBE_INITIAL_SPECS[i].u;
+      worldState.globes[i].v = GLOBE_INITIAL_SPECS[i].v;
+    }
   }
 
-  const centers: Array<{ cx: number; cy: number }> = [
-    {
-      cx: Math.round(overscanTopPx + worldState.globes[0].u * viewportW),
-      cy: Math.round(overscanTopPx + worldState.globes[0].v * viewportH),
-    },
-    {
-      cx: Math.round(overscanTopPx + worldState.globes[1].u * viewportW),
-      cy: Math.round(overscanTopPx + worldState.globes[1].v * viewportH),
-    },
-  ];
+  const centers: Array<{ cx: number; cy: number }> = worldState.globes.map((g) => ({
+    cx: Math.round(overscanTopPx + g.u * viewportW),
+    cy: Math.round(overscanTopPx + g.v * viewportH),
+  }));
 
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < worldState.globes.length; i++) {
     worldState.globes[i].screenCx = centers[i].cx - overscanTopPx;
     worldState.globes[i].screenCy = centers[i].cy - overscanTopPx;
   }
 
-  const cellStep = isMobile ? 6 : 7;
+  const cellStep = isMobile ? 5 : 6;
   const skyHarmRgb = parseHexRgb(profile.tintHex);
   const beatSwell = animate
     ? Math.pow(0.5 + 0.5 * Math.sin(timeSec * (profile.grooveBpm / 120) * Math.PI * 2), 1.6)
@@ -1420,7 +1883,7 @@ export function renderAsciiGlobeLayer(
   ctx.fillStyle = cosmosVeil;
   ctx.fillRect(0, 0, width, cosmosBottom);
 
-  // Subtle distant ASCII stars near either globe
+  // Subtle distant ASCII stars near any of the 4 globes
   ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1429,11 +1892,15 @@ export function renderAsciiGlobeLayer(
     const star = COSMOS_STARS[i];
     const sx = overscanTopPx + star.u * viewportW;
     const sy = overscanTopPx + star.v * viewportH;
-    const d0 = Math.hypot(sx - centers[0].cx, sy - centers[0].cy);
-    const d1 = Math.hypot(sx - centers[1].cx, sy - centers[1].cy);
-    const near0 = d0 >= radii[0] * 1.1 && d0 <= radii[0] * 2.4;
-    const near1 = d1 >= radii[1] * 1.1 && d1 <= radii[1] * 2.4;
-    if (!near0 && !near1) continue;
+    let nearAny = false;
+    for (let gIdx = 0; gIdx < centers.length; gIdx++) {
+      const d = Math.hypot(sx - centers[gIdx].cx, sy - centers[gIdx].cy);
+      if (d >= radii[gIdx] * 1.1 && d <= radii[gIdx] * 2.4) {
+        nearAny = true;
+        break;
+      }
+    }
+    if (!nearAny) continue;
     const skyMask = sampleSkyMask(sx, sy);
     if (skyMask < 0.25) continue;
     const twinkle = animate ? 0.55 + 0.45 * Math.sin(timeSec * 1.8 + star.phase) : 0.75;
@@ -1443,12 +1910,18 @@ export function renderAsciiGlobeLayer(
   }
   ctx.globalAlpha = 1;
 
-  // Render both globes (dragged globe drawn on top for crisp tactile layering)
+  // Render all 4 globes & dancers (back-to-front by vertical depth, dragged globe always on top)
   ctx.font = `700 ${cellStep + 1}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  const drawOrder: [0 | 1, 0 | 1] = worldState.globes[0].isDragging ? [1, 0] : [0, 1];
+  const drawOrder: DancerId[] = ([0, 1, 2, 3] as DancerId[]).sort((a, b) => {
+    const ga = worldState.globes[a];
+    const gb = worldState.globes[b];
+    if (ga.isDragging !== gb.isDragging) return ga.isDragging ? 1 : -1;
+    return ga.v - gb.v;
+  });
+
   for (const idx of drawOrder) {
     const globe = worldState.globes[idx];
     renderSingleGlobe(ctx, globe, {
@@ -1468,7 +1941,7 @@ export function renderAsciiGlobeLayer(
 
     renderAsciiGlobeDancer(ctx, {
       dancerId: idx,
-      gender: idx === 0 ? 'male' : 'female',
+      gender: globe.archetype,
       globeCx: centers[idx].cx,
       globeCy: centers[idx].cy,
       globeRadius: radii[idx],
@@ -1485,7 +1958,7 @@ export function renderAsciiGlobeLayer(
       isDragging: globe.isDragging,
       glitchStrength,
       audioLevel,
-      palette: deriveDancerPalette(globe.palette, idx === 1),
+      palette: deriveDancerPalette(globe.palette, globe.archetype),
     });
   }
 

@@ -1,7 +1,9 @@
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
 
 export type Rgb = [number, number, number];
-export type DancerGender = 'male' | 'female';
+export type DancerId = 0 | 1 | 2 | 3;
+export type DancerArchetype = 'male' | 'female' | 'funk' | 'rave';
+export type DancerGender = DancerArchetype;
 
 export interface GlobeDancerPalette {
   head: Rgb;
@@ -14,10 +16,10 @@ export interface GlobeDancerPalette {
 }
 
 export interface GlobeDancerRenderOptions {
-  /** Stable dancer instance id (0 = male on primary globe, 1 = female on secondary globe). */
-  dancerId: 0 | 1;
-  /** Silhouette & choreography style. */
-  gender: DancerGender;
+  /** Stable dancer instance id (0 = male, 1 = female, 2 = funk on Saturn, 3 = rave on Disco ball). */
+  dancerId: DancerId;
+  /** Silhouette & choreography archetype. */
+  gender: DancerArchetype;
   /** Globe center X on target canvas (px). */
   globeCx: number;
   /** Globe center Y on target canvas (px). */
@@ -115,6 +117,10 @@ interface BodyStyle {
   armThick: number;
   ponytail: boolean;
   skirt: boolean;
+  afro: boolean;
+  visor: boolean;
+  twinBuns: boolean;
+  legWarmers: boolean;
 }
 
 /**
@@ -165,6 +171,10 @@ const MALE_STYLE: BodyStyle = {
   armThick: 1.06,
   ponytail: false,
   skirt: false,
+  afro: false,
+  visor: false,
+  twinBuns: false,
+  legWarmers: false,
 };
 
 const FEMALE_STYLE: BodyStyle = {
@@ -177,6 +187,42 @@ const FEMALE_STYLE: BodyStyle = {
   armThick: 0.92,
   ponytail: true,
   skirt: true,
+  afro: false,
+  visor: false,
+  twinBuns: false,
+  legWarmers: false,
+};
+
+const FUNK_STYLE: BodyStyle = {
+  shoulderW: 3.55,
+  hipW: 1.72,
+  torsoLow: 2.15,
+  torsoHigh: 3.05,
+  headR: 2.25,
+  thigh: 1.54,
+  armThick: 1.1,
+  ponytail: false,
+  skirt: false,
+  afro: true,
+  visor: true,
+  twinBuns: false,
+  legWarmers: false,
+};
+
+const RAVE_STYLE: BodyStyle = {
+  shoulderW: 2.55,
+  hipW: 1.95,
+  torsoLow: 1.85,
+  torsoHigh: 2.1,
+  headR: 2.18,
+  thigh: 1.36,
+  armThick: 0.94,
+  ponytail: false,
+  skirt: true,
+  afro: false,
+  visor: false,
+  twinBuns: true,
+  legWarmers: true,
 };
 
 // ─────────────── Math & Expressive Easing Helpers ───────────────
@@ -1414,24 +1460,694 @@ const FEMALE_MOVES: readonly MoveFn[] = [
   },
 ];
 
+// ─────────────── 16 Smooth Follow-Along Funk Moves (Saturn Dancer) ───────────────
+
+const FUNK_MOVES: readonly MoveFn[] = [
+  // 0. Classic Step-Touch & Chest Clap (super easy & fun to copy!)
+  (r) => {
+    const step = Math.sin(Math.PI * r.beat * 0.5);
+    const clap = r.backbeat;
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 1.1 * r.amp + r.kick * 0.35,
+      hipX: step * 2.1 * r.amp,
+      lean: step * 0.18 * r.amp,
+      shoulderYaw: -step * 0.38,
+      hipYaw: step * 0.44,
+      globalYaw: step * 0.28,
+      headTilt: -step * 0.16,
+      headNod: clap * 0.24,
+      armL: limb(-(1.45 - 0.92 * clap), 0.18 + 0.88 * clap, -(1.68 - 1.52 * clap), 0.24 + 1.12 * clap),
+      armR: limb(1.45 - 0.92 * clap, 0.18 + 0.88 * clap, 1.68 - 1.52 * clap, 0.24 + 1.12 * clap),
+      legL: limb(-0.34 - Math.max(0, -step) * 0.3, 0.38 * r.downbeat, -0.22, -0.45 * r.downbeat),
+      legR: limb(0.34 + Math.max(0, step) * 0.3, 0.38 * r.downbeat, 0.22, -0.45 * r.downbeat),
+    };
+  },
+
+  // 1. Funk Shoulder Roll Groove (alternating shoulder dips with knee bounce)
+  (r) => {
+    const roll = Math.sin(Math.PI * r.beat);
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.36),
+      hipX: sway * 1.45 * r.amp,
+      lean: roll * 0.22 * r.amp,
+      shoulderYaw: roll * 0.72 * r.amp,
+      hipYaw: -sway * 0.42,
+      globalYaw: sway * 0.38,
+      headTilt: -roll * 0.2,
+      headNod: r.downbeat * 0.24,
+      armL: limb(-0.78 - 0.35 * Math.max(0, roll), 0.32 + 0.28 * roll, -1.55 - 0.25 * roll, 0.72),
+      armR: limb(0.78 + 0.35 * Math.max(0, -roll), 0.32 - 0.28 * roll, 1.55 - 0.25 * roll, 0.72),
+    };
+  },
+
+  // 2. Smooth Double-Point Groove (both hands point right -> left in clean 2-beat arcs)
+  (r) => {
+    const dir = Math.sin(Math.PI * r.beat * 0.5);
+    const up = 0.55 + 0.45 * r.upbeat;
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.34),
+      hipX: dir * 1.85 * r.amp,
+      lean: -dir * 0.22 * r.amp,
+      shoulderYaw: dir * 0.62,
+      hipYaw: -dir * 0.52,
+      globalYaw: dir * 0.46,
+      headTilt: dir * 0.2,
+      headNod: r.downbeat * 0.22,
+      armL: limb(-1.45 - dir * 0.85, 0.22, -1.6 - dir * 0.95 * up, 0.3),
+      armR: limb(1.45 - dir * 0.85, 0.22, 1.6 - dir * 0.95 * up, 0.3),
+    };
+  },
+
+  // 3. Festival Sky-Wave (both arms waving smoothly left-right overhead!)
+  (r) => {
+    const wave = Math.sin(Math.PI * r.beat * 0.5);
+    const trail = Math.sin(Math.PI * r.beat * 0.5 - 0.55);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.32),
+      hipX: -wave * 1.35 * r.amp,
+      lean: wave * 0.24 * r.amp,
+      shoulderYaw: wave * 0.38,
+      hipYaw: -wave * 0.36,
+      globalYaw: wave * 0.3,
+      headTilt: wave * 0.22,
+      headNod: r.downbeat * 0.22,
+      armL: limb(-2.65 + wave * 0.58, 0.14, -2.72 + trail * 0.78, 0.18),
+      armR: limb(2.65 + wave * 0.58, 0.14, 2.72 + trail * 0.78, 0.18),
+    };
+  },
+
+  // 4. Funk Swim Groove (smooth alternating breaststroke / crawl arms with bouncy knees)
+  (r) => {
+    const s = Math.sin(Math.PI * r.beat);
+    const c = Math.cos(Math.PI * r.beat);
+    const half = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.38),
+      hipX: half * 1.5 * r.amp,
+      lean: s * 0.18 * r.amp,
+      torsoPitch: 0.18 + r.downbeat * 0.12,
+      shoulderYaw: s * 0.72 * r.amp,
+      hipYaw: -s * 0.45,
+      globalYaw: half * 0.45,
+      headNod: r.downbeat * 0.24,
+      armL: limb(-1.35 - 0.55 * s, 0.55 + 0.55 * c, -1.65 - 0.45 * s, 0.85 + 0.5 * c),
+      armR: limb(1.35 - 0.55 * s, 0.55 - 0.55 * c, 1.65 - 0.45 * s, 0.85 - 0.5 * c),
+    };
+  },
+
+  // 5. Cross Knee-to-Elbow Bounce (super rhythmic, fun follow-along groove!)
+  (r) => {
+    const s = Math.sin(Math.PI * r.beat);
+    const liftL = Math.max(0, s);
+    const liftR = Math.max(0, -s);
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 1.15 * r.amp + r.kick * 0.35,
+      hipX: -s * 1.1 * r.amp,
+      lean: s * 0.22 * r.amp,
+      shoulderYaw: -s * 0.68 * r.amp,
+      hipYaw: s * 0.56 * r.amp,
+      globalYaw: Math.sin(Math.PI * r.beat * 0.25) * 0.38,
+      headTilt: s * 0.18,
+      headNod: r.downbeat * 0.22,
+      armL: lerpLimb(armLeft(0.82, 0.2), limb(-0.62, 0.65, -1.45, 0.95), liftR),
+      armR: lerpLimb(armRight(0.82, -0.2), limb(0.62, 0.65, 1.45, 0.95), liftL),
+      legL: limb(-0.22, 1.22 * liftL * r.amp, -0.14, -1.05 * liftL * r.amp),
+      legR: limb(0.22, 1.22 * liftR * r.amp, 0.14, -1.05 * liftR * r.amp),
+    };
+  },
+
+  // 6. Smooth Roller-Skate Glide (gliding side to side like skating on Saturn's rings!)
+  (r) => {
+    const glide = Math.sin(Math.PI * r.beat * 0.5);
+    const push = Math.cos(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 0.95 * r.amp,
+      hipX: glide * 2.35 * r.amp,
+      lean: -glide * 0.26 * r.amp,
+      bodyRoll: -glide * 0.14,
+      shoulderYaw: glide * 0.58,
+      hipYaw: -glide * 0.5,
+      globalYaw: glide * 0.52,
+      headTilt: -glide * 0.2,
+      armL: limb(-1.15 - glide * 0.62, 0.35 * push, -1.45 - glide * 0.72, 0.45 * push),
+      armR: limb(1.15 - glide * 0.62, -0.35 * push, 1.45 - glide * 0.72, -0.45 * push),
+      legL: limb(-0.24 - Math.max(0, -glide) * 0.52, 0.35 * r.downbeat, -0.18 - Math.max(0, -glide) * 0.4, -0.45 * r.downbeat),
+      legR: limb(0.24 + Math.max(0, glide) * 0.52, 0.35 * r.downbeat, 0.18 + Math.max(0, glide) * 0.4, -0.45 * r.downbeat),
+    };
+  },
+
+  // 7. Chest Pop & Wide Open Arms (gather in on 1&3, open big on 2&4)
+  (r) => {
+    const open = r.backbeat;
+    const hold = 1 - open;
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.34 + open * 0.12),
+      hipX: sway * 1.2 * r.amp,
+      lean: sway * 0.16,
+      torsoPitch: hold * 0.18 - open * 0.12,
+      shoulderYaw: sway * 0.42,
+      hipYaw: -sway * 0.36,
+      globalYaw: sway * 0.36,
+      headNod: hold * 0.24,
+      armL: limb(-(0.48 + open * 1.62), 0.62 * hold, -(1.48 + open * 0.85), 0.92 * hold),
+      armR: limb(0.48 + open * 1.62, 0.62 * hold, 1.48 + open * 0.85, 0.92 * hold),
+    };
+  },
+
+  // 8. Funk Elbow Figure-8 (groovy looping elbows & rolling hips)
+  (r) => {
+    const t = Math.PI * r.beat * 0.75;
+    const s = Math.sin(t);
+    const c = Math.cos(t);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.34),
+      hipX: s * 1.65 * r.amp,
+      lean: -s * 0.2 * r.amp,
+      shoulderYaw: c * 0.62,
+      hipYaw: -c * 0.55,
+      globalYaw: Math.sin(t * 0.5) * 0.5,
+      headTilt: s * 0.2,
+      headNod: r.downbeat * 0.22,
+      armL: limb(-1.25 - 0.55 * s, 0.35 + 0.35 * c, -2.1 - 0.45 * c, 0.65),
+      armR: limb(1.25 - 0.55 * s, 0.35 - 0.35 * c, 2.1 - 0.45 * c, 0.65),
+    };
+  },
+
+  // 9. Smooth Side-Lunge & Sky Reach (deep rhythmic lunges left & right)
+  (r) => {
+    const lunge = Math.sin(Math.PI * r.beat * 0.5);
+    const d = Math.abs(lunge);
+    const rSide = Math.max(0, lunge);
+    const lSide = Math.max(0, -lunge);
+    return {
+      ...neutralPose(),
+      hop: (1 - d) * 1.0 * r.amp - d * 1.2 * r.amp,
+      hipX: lunge * 2.15 * r.amp,
+      lean: -lunge * 0.26 * r.amp,
+      shoulderYaw: lunge * 0.5,
+      hipYaw: -lunge * 0.45,
+      globalYaw: lunge * 0.42,
+      headTilt: lunge * 0.22,
+      armL: armLeft(0.25 + 0.72 * lSide, 0.25 * lunge, 0.16 * lSide),
+      armR: armRight(0.25 + 0.72 * rSide, -0.25 * lunge, 0.16 * rSide),
+      legL: limb(-0.34 - lSide * 0.45, 0.85 * lSide + 0.18, -0.22 - lSide * 0.2, -0.95 * lSide - 0.16),
+      legR: limb(0.34 + rSide * 0.45, 0.85 * rSide + 0.18, 0.22 + rSide * 0.2, -0.95 * rSide - 0.16),
+    };
+  },
+
+  // 10. Smooth Saturn 360° Funk Spin
+  (r) => {
+    const sp = spinWindow(r.u, 0.1, 0.68);
+    const lift = sp.bump;
+    const legs = legsTogetherBounce(r);
+    return {
+      ...neutralPose(),
+      ...legs,
+      hop: legs.hop + lift * 1.75 * r.amp,
+      globalYaw: sp.yaw,
+      shoulderYaw: -lift * 0.28,
+      headNod: r.downbeat * 0.2,
+      armL: limb(-(1.52 + 0.55 * lift), 0.18 * lift, -(1.85 + 0.62 * lift), 0.22),
+      armR: limb(1.52 + 0.55 * lift, 0.18 * lift, 1.85 + 0.62 * lift, 0.22),
+      legR: limb(0.18 + 0.26 * lift, -0.1 * lift, 0.34 * lift, -1.05 * lift),
+    };
+  },
+
+  // 11. Funky Two-Step & Finger-Snap (clean rhythmic diagonal arm swings)
+  (r) => {
+    const s = Math.sin(Math.PI * r.beat);
+    const half = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatMarch(r),
+      hipX: half * 1.65 * r.amp,
+      lean: -half * 0.18 * r.amp,
+      shoulderYaw: s * 0.55,
+      hipYaw: -s * 0.45,
+      globalYaw: half * 0.4,
+      headTilt: s * 0.18,
+      headNod: r.downbeat * 0.24,
+      armL: armLeft(0.5 + 0.45 * s, 0.3 * Math.cos(Math.PI * r.beat), 0.14),
+      armR: armRight(0.5 - 0.45 * s, -0.3 * Math.cos(Math.PI * r.beat), 0.14),
+    };
+  },
+
+  // 12. Groovy Squat-Wave (smooth torso roll rising from knee dip to overhead stretch)
+  (r) => {
+    const rise = 0.5 - 0.5 * Math.cos(Math.PI * r.beat * 0.5);
+    const dip = 1 - rise;
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      hop: rise * 1.45 * r.amp - dip * 1.45 * r.amp,
+      hipX: sway * 1.15 * r.amp,
+      lean: sway * 0.16,
+      torsoPitch: dip * 0.32 - rise * 0.12,
+      shoulderYaw: sway * 0.42,
+      globalYaw: sway * 0.36,
+      headNod: dip * 0.24 - rise * 0.14,
+      armL: armLeft(0.12 + 0.85 * rise, 0.35 * sway, 0.14 * rise),
+      armR: armRight(0.12 + 0.85 * rise, -0.35 * sway, 0.14 * rise),
+      legL: limb(-0.34 - dip * 0.18, 0.92 * dip + 0.12, -0.22, -1.04 * dip - 0.12),
+      legR: limb(0.34 + dip * 0.18, 0.92 * dip + 0.12, 0.22, -1.04 * dip - 0.12),
+    };
+  },
+
+  // 13. Smooth Front-Roll Mill (both forearms rolling smoothly forward like a groove train)
+  (r) => {
+    const roll = Math.sin(Math.PI * r.beat * 1.5);
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.36),
+      hipX: sway * 1.55 * r.amp,
+      lean: sway * 0.18,
+      torsoPitch: 0.14 + r.downbeat * 0.12,
+      shoulderYaw: sway * 0.5,
+      hipYaw: -sway * 0.45,
+      globalYaw: sway * 0.45,
+      headNod: r.downbeat * 0.24,
+      armL: limb(-0.92 + roll * 0.26, 0.68, -1.72 - roll * 0.32, 0.98),
+      armR: limb(0.92 - roll * 0.26, 0.68, 1.72 + roll * 0.32, 0.98),
+    };
+  },
+
+  // 14. Funk Visor-Touch & Smooth Lean (one hand touches glowing visor, other sweeps wide!)
+  (r) => {
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    const wave = Math.sin(Math.PI * r.beat);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.34),
+      hipX: sway * 1.5 * r.amp,
+      lean: -sway * 0.2,
+      shoulderYaw: sway * 0.48,
+      hipYaw: -sway * 0.45,
+      globalYaw: -0.28 + sway * 0.38,
+      headTilt: -0.18 + sway * 0.12,
+      headNod: r.downbeat * 0.26,
+      armL: limb(-1.45, 0.48, -2.62, 0.68),
+      armR: armRight(0.58 + 0.38 * wave, 0.38 * Math.cos(Math.PI * r.beat), 0.2),
+    };
+  },
+
+  // 15. Squad Hands-Up Funk Celebration (big joyful bounce with both hands high!)
+  (r) => {
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    const pump = 0.68 + 0.32 * r.upbeat;
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 2.25 * r.amp + r.kick * 0.75 - r.downbeat * 0.65,
+      hipX: sway * 1.3 * r.amp,
+      lean: sway * 0.2,
+      shoulderYaw: sway * 0.4,
+      hipYaw: -sway * 0.36,
+      globalYaw: sway * 0.38,
+      headTilt: -sway * 0.18,
+      headNod: r.downbeat * 0.28,
+      armL: armLeft(0.8 + 0.2 * pump, 0.28 * sway, 0.16),
+      armR: armRight(0.8 + 0.2 * pump, -0.28 * sway, 0.16),
+      legL: limb(-0.26 - 0.16 * r.upbeat, 0.38 * r.downbeat + 0.24 * r.upbeat, -0.18, -0.68 * r.upbeat),
+      legR: limb(0.26 + 0.16 * r.upbeat, 0.38 * r.downbeat + 0.24 * r.upbeat, 0.18, -0.68 * r.upbeat),
+    };
+  },
+];
+
+// ─────────────── 16 Smooth Follow-Along Rave/Disco Moves (Disco-Ball Dancer) ───────────────
+
+const RAVE_MOVES: readonly MoveFn[] = [
+  // 0. Festival Hands-Up Double Bounce (classic crowd groove!)
+  (r) => {
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    const pump = 0.7 + 0.3 * r.upbeat;
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 2.15 * r.amp + r.kick * 0.7 - r.downbeat * 0.6,
+      hipX: sway * 1.55 * r.amp,
+      lean: -sway * 0.22 * r.amp,
+      shoulderYaw: -sway * 0.44,
+      hipYaw: sway * 0.58,
+      globalYaw: sway * 0.4,
+      headTilt: sway * 0.2,
+      headNod: r.downbeat * 0.24,
+      hairSwing: sway * 1.45 + r.upbeat * 0.55,
+      skirtFlare: 0.65 + r.upbeat * 0.75,
+      armL: armLeft(0.82 + 0.18 * pump, 0.3 * Math.sin(Math.PI * r.beat), 0.16),
+      armR: armRight(0.82 + 0.18 * pump, -0.3 * Math.sin(Math.PI * r.beat), 0.16),
+      legL: limb(-0.24, 0.38 * r.downbeat, -0.14, -0.62 * r.upbeat),
+      legR: limb(0.24, 0.38 * r.downbeat, 0.14, -0.62 * r.upbeat),
+    };
+  },
+
+  // 1. Smooth Cross-Scissor Arms (arms smoothly criss-cross low -> wide -> overhead!)
+  (r) => {
+    const cross = 0.5 + 0.5 * Math.sin(Math.PI * r.beat);
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.3),
+      hipX: sway * 1.65 * r.amp,
+      lean: -sway * 0.2,
+      shoulderYaw: -sway * 0.42,
+      hipYaw: sway * 0.62,
+      globalYaw: sway * 0.38,
+      headTilt: -sway * 0.22,
+      hairSwing: sway * 1.35,
+      skirtFlare: 0.6 + cross * 0.65,
+      armL: lerpLimb(limb(-0.35, 0.65, 0.25, 0.85), limb(-2.25, 0.14, -2.5, 0.18), cross),
+      armR: lerpLimb(limb(0.35, 0.65, -0.25, 0.85), limb(2.25, 0.14, 2.5, 0.18), cross),
+    };
+  },
+
+  // 2. Smooth House Shoulder-Jack (rhythmic upper-body jack with relaxed hands)
+  (r) => {
+    const s = Math.sin(Math.PI * r.beat);
+    const half = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.28),
+      hipX: half * 1.6 * r.amp,
+      lean: s * 0.18 * r.amp,
+      torsoPitch: r.downbeat * 0.22 - r.upbeat * 0.12,
+      shoulderYaw: s * 0.58 * r.amp,
+      hipYaw: -half * 0.62,
+      globalYaw: half * 0.45,
+      headTilt: -s * 0.18,
+      headNod: r.downbeat * 0.26,
+      hairSwing: s * 1.25,
+      skirtFlare: 0.6 + Math.abs(half) * 0.6,
+      armL: limb(-0.95 - 0.45 * Math.max(0, s), 0.32, -1.75 - 0.35 * s, 0.62),
+      armR: limb(0.95 + 0.45 * Math.max(0, -s), 0.32, 1.75 - 0.35 * s, 0.62),
+    };
+  },
+
+  // 3. Synchronized Sky-Wave Sway (mirroring the crowd wave overhead!)
+  (r) => {
+    const wave = Math.sin(Math.PI * r.beat * 0.5);
+    const trail = Math.sin(Math.PI * r.beat * 0.5 - 0.5);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.26),
+      hipX: -wave * 1.65 * r.amp,
+      lean: wave * 0.24 * r.amp,
+      shoulderYaw: wave * 0.42,
+      hipYaw: -wave * 0.58,
+      globalYaw: wave * 0.36,
+      headTilt: wave * 0.24,
+      hairSwing: wave * 1.55,
+      skirtFlare: 0.65 + Math.abs(wave) * 0.7,
+      armL: limb(-2.68 + wave * 0.6, 0.14, -2.75 + trail * 0.8, 0.18),
+      armR: limb(2.68 + wave * 0.6, 0.14, 2.75 + trail * 0.8, 0.18),
+    };
+  },
+
+  // 4. Disco-Ball Shuffle Glide (fluid bouncy footwork right on the mirror ball!)
+  (r) => {
+    const s = Math.sin(Math.PI * r.beat);
+    const c = Math.cos(Math.PI * r.beat);
+    const stride = r.amp * 0.96;
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 1.55 * r.amp + r.kick * 0.45,
+      hipX: Math.sin(Math.PI * r.beat * 0.5) * 1.3 * r.amp,
+      lean: s * 0.14,
+      shoulderYaw: -s * 0.62,
+      hipYaw: s * 0.58,
+      globalYaw: 0.65 * Math.sin(Math.PI * r.beat * 0.25) + 0.35,
+      headTilt: s * 0.18,
+      hairSwing: -s * 1.45,
+      skirtFlare: 0.75 + r.upbeat * 0.7,
+      armL: armLeft(0.45 + 0.42 * Math.max(0, -s), 0.35 * c, 0.2),
+      armR: armRight(0.45 + 0.42 * Math.max(0, s), -0.35 * c, 0.2),
+      legL: limb(-0.18, s * 0.92 * stride, -0.1, s * 0.8 * stride - Math.max(0, c) * 0.95),
+      legR: limb(0.18, -s * 0.92 * stride, 0.1, -s * 0.8 * stride - Math.max(0, -c) * 0.95),
+    };
+  },
+
+  // 5. Playful Side-Step Shoulder Tap (step wide, tap opposite shoulder, open out)
+  (r) => {
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    const tap = r.backbeat;
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.32),
+      hipX: sway * 1.9 * r.amp,
+      lean: -sway * 0.2,
+      shoulderYaw: sway * 0.48,
+      hipYaw: -sway * 0.62,
+      globalYaw: sway * 0.38,
+      headTilt: -sway * 0.24,
+      hairSwing: sway * 1.35,
+      skirtFlare: 0.65 + Math.abs(sway) * 0.65,
+      armL: lerpLimb(limb(-1.55, 0.15, -1.85, 0.2), limb(-0.85, 0.65, -2.15, 0.82), tap),
+      armR: lerpLimb(limb(1.55, 0.15, 1.85, 0.2), limb(0.85, 0.65, 2.15, 0.82), tap),
+    };
+  },
+
+  // 6. Disco Fever Diagonal Sweep (classic mirrored disco point!)
+  (r) => {
+    const m = Math.sin(Math.PI * r.beat * 0.5);
+    const rightUp = smooth(0.5 + m * 1.1);
+    const leftUp = 1 - rightUp;
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.32),
+      hipX: m * 1.95 * r.amp,
+      lean: -m * 0.22 * r.amp,
+      shoulderYaw: m * 0.55,
+      hipYaw: -m * 0.7,
+      globalYaw: m * 0.5,
+      headTilt: m * 0.24,
+      hairSwing: m * 1.3,
+      skirtFlare: 0.65 + Math.abs(m) * 0.65,
+      armL: lerpLimb(limb(-1.12, 0.18, -0.25, 0.36), armLeft(0.96, 0.24 * r.downbeat, 0.22), leftUp),
+      armR: lerpLimb(limb(1.12, 0.18, 0.25, 0.36), armRight(0.96, 0.24 * r.downbeat, 0.22), rightUp),
+    };
+  },
+
+  // 7. Smooth Figure-8 Ribbon Arms (flowing infinity loops with both hands)
+  (r) => {
+    const t = Math.PI * r.beat * 0.75;
+    const s = Math.sin(t);
+    const c = Math.cos(t);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.28),
+      hipX: -s * 1.65 * r.amp,
+      lean: s * 0.22 * r.amp,
+      shoulderYaw: c * 0.55,
+      hipYaw: -s * 0.68,
+      globalYaw: s * 0.46,
+      headTilt: -s * 0.24,
+      hairSwing: -s * 1.5,
+      skirtFlare: 0.65 + Math.abs(s) * 0.75,
+      armL: limb(-1.55 + 0.85 * s, 0.32 * c, -1.75 + 1.05 * c, 0.42 * s),
+      armR: limb(1.55 + 0.85 * s, -0.32 * c, 1.75 + 1.05 * c, -0.42 * s),
+    };
+  },
+
+  // 8. Graceful 360° Disco-Ball Twirl (arms wide, twin buns & skirt flying!)
+  (r) => {
+    const sp = spinWindow(r.u, 0.08, 0.68);
+    const lift = sp.bump;
+    const legs = legsTogetherBounce(r);
+    return {
+      ...neutralPose(),
+      ...legs,
+      hop: legs.hop + lift * 1.85 * r.amp,
+      globalYaw: sp.yaw,
+      hairSwing: 0.55 + lift * 2.0,
+      skirtFlare: 0.6 + lift * 1.55,
+      armL: limb(-(1.65 + 0.82 * lift), 0.14, -(1.95 + 0.88 * lift), 0.18),
+      armR: limb(1.65 + 0.82 * lift, 0.14, 1.95 + 0.88 * lift, 0.18),
+      legL: limb(-0.16 - 0.24 * lift, -0.14 * lift, -0.3 * lift, -1.15 * lift),
+    };
+  },
+
+  // 9. Springy Squat-Pop with Hip Sway
+  (r) => {
+    const rise = 0.5 - 0.5 * Math.cos(Math.PI * r.beat);
+    const dip = 1 - rise;
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      hop: rise * 1.5 * r.amp - dip * 1.35 * r.amp,
+      hipX: sway * 1.55 * r.amp,
+      lean: -sway * 0.18,
+      shoulderYaw: -sway * 0.4,
+      hipYaw: sway * 0.65,
+      globalYaw: sway * 0.36,
+      headTilt: -sway * 0.2,
+      hairSwing: sway * 1.3 + rise * 0.55,
+      skirtFlare: 0.65 + rise * 0.75,
+      armL: armLeft(0.28 + 0.68 * rise, 0.3 * sway, 0.18 * rise),
+      armR: armRight(0.28 + 0.68 * rise, -0.3 * sway, 0.18 * rise),
+      legL: limb(-0.3 - dip * 0.16, 0.86 * dip + 0.12, -0.2, -0.96 * dip - 0.12),
+      legR: limb(0.3 + dip * 0.16, 0.86 * dip + 0.12, 0.2, -0.96 * dip - 0.12),
+    };
+  },
+
+  // 10. Step-Touch & Overhead Clap (synchronizes with squad clap!)
+  (r) => {
+    const clap = r.backbeat;
+    const step = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 1.2 * r.amp + r.kick * 0.4,
+      hipX: step * 2.0 * r.amp,
+      lean: -step * 0.2,
+      shoulderYaw: step * 0.42,
+      hipYaw: -step * 0.62,
+      globalYaw: step * 0.36,
+      headTilt: -step * 0.22,
+      hairSwing: step * 1.35,
+      skirtFlare: 0.65 + Math.abs(step) * 0.65,
+      armL: limb(-(1.65 + 1.12 * clap), 0.14, -(1.85 + 1.22 * clap), 0.2),
+      armR: limb(1.65 + 1.12 * clap, 0.14, 1.85 + 1.22 * clap, 0.2),
+      legL: limb(-0.3 - Math.max(0, -step) * 0.28, 0.38 * r.downbeat, -0.18, -0.48 * r.downbeat),
+      legR: limb(0.3 + Math.max(0, step) * 0.28, 0.38 * r.downbeat, 0.18, -0.48 * r.downbeat),
+    };
+  },
+
+  // 11. High Sky-Lanterns (hands twisting gently overhead with hip sway)
+  (r) => {
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    const twist = Math.sin(Math.PI * r.beat);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.26),
+      hipX: sway * 1.75 * r.amp,
+      lean: -sway * 0.22,
+      shoulderYaw: twist * 0.48,
+      hipYaw: sway * 0.72,
+      globalYaw: sway * 0.38,
+      headTilt: -sway * 0.22,
+      hairSwing: sway * 1.45,
+      skirtFlare: 0.65 + Math.abs(sway) * 0.7,
+      armL: limb(-2.45 - 0.28 * twist, 0.16, -2.15 + 0.45 * twist, 0.25),
+      armR: limb(2.45 - 0.28 * twist, 0.16, 2.15 + 0.45 * twist, 0.25),
+    };
+  },
+
+  // 12. Smooth Kick-Ball-Change (playful light front kicks with alternating arms)
+  (r) => {
+    const s = Math.sin(Math.PI * r.beat);
+    const kL = Math.max(0, s);
+    const kR = Math.max(0, -s);
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 1.45 * r.amp + r.kick * 0.45,
+      hipX: -s * 1.15 * r.amp,
+      lean: -s * 0.18,
+      shoulderYaw: -s * 0.52,
+      hipYaw: s * 0.58,
+      globalYaw: Math.sin(Math.PI * r.beat * 0.25) * 0.45,
+      headTilt: s * 0.22,
+      hairSwing: -s * 1.55,
+      skirtFlare: 0.8 + (kL + kR) * 0.85,
+      armL: armLeft(0.4 + 0.55 * kR, 0.35 * s, 0.18),
+      armR: armRight(0.4 + 0.55 * kL, -0.35 * s, 0.18),
+      legL: limb(-0.2 - 0.22 * kL, 1.25 * kL * r.amp, -0.14 - 0.18 * kL, 0.92 * kL * r.amp - 0.16 * (1 - kL)),
+      legR: limb(0.2 + 0.22 * kR, 1.25 * kR * r.amp, 0.14 + 0.18 * kR, 0.92 * kR * r.amp - 0.16 * (1 - kR)),
+    };
+  },
+
+  // 13. Smooth Rave Twist & Elbow Groove
+  (r) => {
+    const tw = Math.sin(Math.PI * r.beat);
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      hop: r.upbeat * 0.95 * r.amp - r.downbeat * 0.7 * r.amp,
+      hipX: tw * 1.4 * r.amp,
+      lean: -tw * 0.18,
+      shoulderYaw: -tw * 0.72 * r.amp,
+      hipYaw: tw * 0.88 * r.amp,
+      globalYaw: sway * 0.42,
+      headTilt: -tw * 0.2,
+      hairSwing: -tw * 1.6,
+      skirtFlare: 0.8 + Math.abs(tw) * 0.75,
+      armL: limb(-1.2 - tw * 0.32, 0.34, -1.88 - tw * 0.38, 0.65),
+      armR: limb(1.2 - tw * 0.32, 0.34, 1.88 - tw * 0.38, 0.65),
+      legL: limb(-0.22 + tw * 0.2, 0.45 * r.downbeat + 0.18, -0.14 - tw * 0.14, -0.58 * r.downbeat - 0.15),
+      legR: limb(0.22 + tw * 0.2, 0.45 * r.downbeat + 0.18, 0.14 - tw * 0.14, -0.58 * r.downbeat - 0.15),
+    };
+  },
+
+  // 14. Club 3/4 Groove Wave (hand on headphone, smooth body sway in 3/4 angle)
+  (r) => {
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    const wave = Math.sin(Math.PI * r.beat);
+    return {
+      ...neutralPose(),
+      ...legsBeatBounce(r, 0.28),
+      hipX: sway * 1.75 * r.amp,
+      lean: -sway * 0.2,
+      shoulderYaw: -sway * 0.52,
+      hipYaw: sway * 0.72,
+      globalYaw: -0.32 + sway * 0.42,
+      headTilt: -0.22,
+      headNod: r.downbeat * 0.28,
+      hairSwing: sway * 1.45,
+      skirtFlare: 0.65 + Math.abs(sway) * 0.65,
+      armL: limb(-1.54, 0.28, -2.72, 0.42),
+      armR: armRight(0.84 + 0.16 * wave, 0.45 * Math.cos(Math.PI * r.beat), 0.22),
+    };
+  },
+
+  // 15. Star-Jump Squad Finale (joyful airborne V-jump!)
+  (r) => {
+    const jump = Math.pow(r.upbeat, 0.9);
+    const land = r.downbeat;
+    const sway = Math.sin(Math.PI * r.beat * 0.5);
+    return {
+      ...neutralPose(),
+      hop: jump * 2.65 * r.amp - land * 1.2 * r.amp + r.kick * 0.65,
+      hipX: sway * 1.0 * r.amp,
+      lean: sway * 0.16,
+      shoulderYaw: sway * 0.36,
+      hipYaw: -sway * 0.36,
+      globalYaw: sway * 0.38,
+      headTilt: -sway * 0.2,
+      hairSwing: sway * 1.0 + jump * 1.45,
+      skirtFlare: 0.75 + jump * 1.25,
+      armL: limb(-(0.52 + jump * 2.18), 0.24 * land, -(0.42 + jump * 2.45), 0.32 * land),
+      armR: limb(0.52 + jump * 2.18, 0.24 * land, 0.42 + jump * 2.45, 0.32 * land),
+      legL: limb(-0.24 - jump * 0.72, 0.62 * land, -0.16 - jump * 0.78, -0.8 * land),
+      legR: limb(0.24 + jump * 0.72, 0.62 * land, 0.16 + jump * 0.78, -0.8 * land),
+    };
+  },
+];
+
 // Lively idle groove when music is paused
-const idleGroovePose = (r: RhythmCtx, isFemale: boolean): Pose => {
+const idleGroovePose = (r: RhythmCtx, isFeminine: boolean): Pose => {
   const sway = Math.sin(Math.PI * r.beat * 0.5);
   const nod = Math.sin(Math.PI * r.beat);
   const tap = Math.max(0, nod);
   return {
     ...neutralPose(),
     hop: Math.abs(nod) * 0.35 * r.amp,
-    hipX: sway * (isFemale ? 1.15 : 0.85) * r.amp,
-    lean: (isFemale ? -sway : sway) * 0.12 * r.amp,
+    hipX: sway * (isFeminine ? 1.15 : 0.85) * r.amp,
+    lean: (isFeminine ? -sway : sway) * 0.12 * r.amp,
     shoulderYaw: sway * 0.32 * r.amp,
-    hipYaw: -sway * (isFemale ? 0.52 : 0.32) * r.amp,
+    hipYaw: -sway * (isFeminine ? 0.52 : 0.32) * r.amp,
     globalYaw: Math.sin(Math.PI * r.beat * 0.16) * 0.34,
     headTilt: -sway * 0.18,
     headNod: nod * 0.24,
     hairSwing: sway * 0.85,
     skirtFlare: 0.35 + Math.abs(sway) * 0.35,
-    armL: isFemale
+    armL: isFeminine
       ? limb(-0.68 - 0.18 * sway, 0.2, -1.2 - 0.24 * nod, 0.48)
       : limb(-0.6 - 0.16 * sway, 0.18, -1.02 - 0.24 * nod, 0.5),
     armR: limb(0.84 + 0.22 * sway, 0.22, 2.26 + 0.14 * nod, 0.52),
@@ -1440,35 +2156,45 @@ const idleGroovePose = (r: RhythmCtx, isFemale: boolean): Pose => {
   };
 };
 
-// High-contrast 24-move playlists so every bar shifts dramatically into a fresh silhouette
+// High-contrast solo playlists for all 4 party archetypes
 const MALE_ORDER: readonly number[] = [
   0, 17, 3, 16, 2, 19, 12, 18, 6, 4, 22, 13, 1, 20, 7, 11, 10, 21, 8, 9, 23, 14, 5, 15,
 ];
 const FEMALE_ORDER: readonly number[] = [
   0, 16, 1, 18, 3, 19, 2, 20, 6, 21, 7, 17, 4, 22, 12, 23, 5, 8, 10, 14, 9, 11, 13, 15,
 ];
+const FUNK_ORDER: readonly number[] = [
+  0, 3, 6, 1, 5, 10, 2, 7, 4, 14, 9, 8, 12, 11, 13, 15,
+];
+const RAVE_ORDER: readonly number[] = [
+  0, 6, 4, 1, 8, 3, 10, 5, 7, 14, 2, 9, 11, 12, 13, 15,
+];
+
 const MALE_HYPE: readonly number[] = [6, 19, 22, 17, 16, 10, 3, 13, 14, 18, 20];
 const FEMALE_HYPE: readonly number[] = [1, 19, 16, 18, 20, 22, 4, 10, 13, 15, 23];
+const FUNK_HYPE: readonly number[] = [0, 3, 10, 15, 6, 5, 2, 7];
+const RAVE_HYPE: readonly number[] = [0, 8, 15, 3, 10, 4, 6, 12];
 
-// Synchronized duo showcase pairs (every 4th bar both dancers can hit a shared hype move together!)
-const DUO_SHOWCASE_PAIRS: readonly [number, number][] = [
-  [19, 19], // Double airborne star-split jump
-  [16, 18], // Synchronized floss duo
-  [2, 1], // Synchronized 360° spin + pirouette
-  [6, 4], // Synchronized hands-up rave bounce
-  [7, 8], // Synchronized backbeat clap
-  [22, 20], // Double spin freeze + Latin back dip
-  [9, 22], // Double windmill arms
+// Synchronized 4-person "chorus" showcase quads (every 4th bar the whole party syncs up together!)
+// Tuple order: [maleIdx, femaleIdx, funkIdx, raveIdx]
+const SQUAD_SHOWCASE_QUADS: readonly [number, number, number, number][] = [
+  [6, 4, 15, 0], // Whole squad: hands-up festival rave bounce!
+  [7, 8, 0, 10], // Whole squad: step-touch & backbeat clap on 2 and 4!
+  [1, 6, 2, 6], // Whole squad: synchronized disco diagonal point!
+  [2, 1, 10, 8], // Whole squad: synchronized 360° spin & pirouette!
+  [5, 5, 3, 3], // Whole squad: synchronized sky-wave arms!
+  [19, 19, 15, 15], // Whole squad: airborne star-jump celebration!
+  [3, 7, 6, 4], // Whole squad: collective shuffle & skate glide!
 ];
 
 // 8-beat (2-bar) phrases with silky 1.5-beat crossfades so every move flows gracefully
 const MOVE_BEATS = 8;
 const BLEND_BEATS = 1.5;
 
-// ─────────────── Independent Per-Dancer Runtime State ───────────────
+// ─────────────── Independent Per-Dancer Runtime State (4 Squad Members) ───────────────
 
 interface DancerRuntime {
-  id: 0 | 1;
+  id: DancerId;
   playBlend: number;
   currentBar: number;
   currentMoveIdx: number;
@@ -1489,15 +2215,46 @@ interface DancerRuntime {
   loCtx: CanvasRenderingContext2D | null;
 }
 
-function createRuntime(id: 0 | 1): DancerRuntime {
-  const order = id === 0 ? MALE_ORDER : FEMALE_ORDER;
+function getOrderForArchetype(archetype: DancerArchetype): readonly number[] {
+  if (archetype === 'female') return FEMALE_ORDER;
+  if (archetype === 'funk') return FUNK_ORDER;
+  if (archetype === 'rave') return RAVE_ORDER;
+  return MALE_ORDER;
+}
+
+function getHypeForArchetype(archetype: DancerArchetype): readonly number[] {
+  if (archetype === 'female') return FEMALE_HYPE;
+  if (archetype === 'funk') return FUNK_HYPE;
+  if (archetype === 'rave') return RAVE_HYPE;
+  return MALE_HYPE;
+}
+
+function getMovesForArchetype(archetype: DancerArchetype): readonly MoveFn[] {
+  if (archetype === 'female') return FEMALE_MOVES;
+  if (archetype === 'funk') return FUNK_MOVES;
+  if (archetype === 'rave') return RAVE_MOVES;
+  return MALE_MOVES;
+}
+
+function getStyleForArchetype(archetype: DancerArchetype): BodyStyle {
+  if (archetype === 'female') return FEMALE_STYLE;
+  if (archetype === 'funk') return FUNK_STYLE;
+  if (archetype === 'rave') return RAVE_STYLE;
+  return MALE_STYLE;
+}
+
+function createRuntime(id: DancerId): DancerRuntime {
+  const archetype: DancerArchetype =
+    id === 0 ? 'male' : id === 1 ? 'female' : id === 2 ? 'funk' : 'rave';
+  const order = getOrderForArchetype(archetype);
+  const startIdx = id % order.length;
   return {
     id,
     playBlend: 0,
     currentBar: -1,
-    currentMoveIdx: order[0],
-    nextMoveIdx: order[1],
-    seqCursor: 1,
+    currentMoveIdx: order[startIdx],
+    nextMoveIdx: order[(startIdx + 1) % order.length],
+    seqCursor: (startIdx + 1) % order.length,
     bassAvg: 0.25,
     kickPulse: 0,
     smoothMid: 0,
@@ -1505,7 +2262,7 @@ function createRuntime(id: 0 | 1): DancerRuntime {
     smoothStereo: 0,
     smoothInertia: 0,
     flourishBoost: 0,
-    barOffset: 0, // Shared bar clock enables periodic synchronized duo showcases!
+    barOffset: 0, // Shared bar clock aligns periodic 4-dancer chorus syncs
     smoothedPose: null,
     hi: null,
     hiCtx: null,
@@ -1514,7 +2271,12 @@ function createRuntime(id: 0 | 1): DancerRuntime {
   };
 }
 
-const runtimes: [DancerRuntime, DancerRuntime] = [createRuntime(0), createRuntime(1)];
+const runtimes: [DancerRuntime, DancerRuntime, DancerRuntime, DancerRuntime] = [
+  createRuntime(0),
+  createRuntime(1),
+  createRuntime(2),
+  createRuntime(3),
+];
 
 function ensureBuffers(rt: DancerRuntime): boolean {
   if (rt.hiCtx && rt.loCtx) return true;
@@ -1537,18 +2299,19 @@ function ensureBuffers(rt: DancerRuntime): boolean {
 
 function pickNextMove(
   rt: DancerRuntime,
-  gender: DancerGender,
+  archetype: DancerArchetype,
   upcomingBar: number,
   highEnergy: boolean
 ): number {
-  // Every 4th bar, trigger a synchronized duo highlight move together!
+  // Every 4th bar, all 4 dancers hit a synchronized squad chorus together!
   if (upcomingBar > 0 && upcomingBar % 4 === 0) {
-    const pairIdx = Math.floor(upcomingBar / 4) % DUO_SHOWCASE_PAIRS.length;
-    return gender === 'male' ? DUO_SHOWCASE_PAIRS[pairIdx][0] : DUO_SHOWCASE_PAIRS[pairIdx][1];
+    const quadIdx = Math.floor(upcomingBar / 4) % SQUAD_SHOWCASE_QUADS.length;
+    const slot = archetype === 'male' ? 0 : archetype === 'female' ? 1 : archetype === 'funk' ? 2 : 3;
+    return SQUAD_SHOWCASE_QUADS[quadIdx][slot];
   }
 
-  const order = gender === 'male' ? MALE_ORDER : FEMALE_ORDER;
-  const hype = gender === 'male' ? MALE_HYPE : FEMALE_HYPE;
+  const order = getOrderForArchetype(archetype);
+  const hype = getHypeForArchetype(archetype);
   rt.seqCursor = (rt.seqCursor + 1) % order.length;
   let candidate = order[rt.seqCursor];
   if (highEnergy && Math.random() < 0.42) {
@@ -1564,13 +2327,14 @@ function pickNextMove(
 }
 
 /**
- * Triggers an immediate celebratory spin / freeze flourish when the user taps a globe.
+ * Triggers an immediate celebratory spin / flourish when the user taps any of the 4 globes.
  */
-export function triggerGlobeDancerFlourish(dancerId: 0 | 1): void {
+export function triggerGlobeDancerFlourish(dancerId: DancerId): void {
   const rt = runtimes[dancerId];
   rt.flourishBoost = 1;
   rt.kickPulse = Math.max(rt.kickPulse, 0.98);
-  rt.nextMoveIdx = dancerId === 0 ? 22 : 1; // Double-spin b-boy freeze / ballet pirouette
+  // Queue signature spin move for each archetype
+  rt.nextMoveIdx = dancerId === 0 ? 22 : dancerId === 1 ? 1 : dancerId === 2 ? 10 : 8;
 }
 
 // ─────────────── 3D Volumetric Figure Builder (Male & Female) ───────────────
@@ -1792,17 +2556,17 @@ function buildFigure(
     skirtR: proj(W.skirtR),
   };
 
-  // Legs, seamless hip/knee joints & bright sneakers
+  // Legs, seamless hip/knee joints & bright sneakers (plus glowing rave leg-warmers when styled)
   sphere(P.hip, st.torsoLow * 1.06, pal.body);
   sphere(P.hL, st.thigh * 0.96, pal.legs);
   sphere(P.hR, st.thigh * 0.96, pal.legs);
   capsule(P.hL, P.kL, st.thigh, st.thigh * 0.82, pal.legs);
   sphere(P.kL, st.thigh * 0.82, pal.legs);
-  capsule(P.kL, P.aL, st.thigh * 0.82, 0.94, pal.legs);
+  capsule(P.kL, P.aL, st.thigh * 0.82, st.legWarmers ? 1.22 : 0.94, st.legWarmers ? pal.accent : pal.legs);
   capsule(P.aL, P.tL, 1.0, 0.86, pal.accent);
   capsule(P.hR, P.kR, st.thigh, st.thigh * 0.82, pal.legs);
   sphere(P.kR, st.thigh * 0.82, pal.legs);
-  capsule(P.kR, P.aR, st.thigh * 0.82, 0.94, pal.legs);
+  capsule(P.kR, P.aR, st.thigh * 0.82, st.legWarmers ? 1.22 : 0.94, st.legWarmers ? pal.accent : pal.legs);
   capsule(P.aR, P.tR, 1.0, 0.86, pal.accent);
 
   // Torso
@@ -1845,7 +2609,7 @@ function buildFigure(
   capsule(P.eR, P.wR, st.armThick * 0.9, st.armThick * 0.8, pal.arms);
   sphere(P.wR, 1.02, pal.head);
 
-  // Head + Hair/Ponytail + DJ Headphones
+  // Head + Hair (Ponytail / Afro / Twin Space Buns) + Visor or DJ Headphones
   sphere(P.head, st.headR, pal.head);
   if (st.ponytail) {
     sphere(P.hairBack, st.headR + 0.42, pal.hair);
@@ -1854,34 +2618,89 @@ function buildFigure(
   }
 
   const headYaw = pose.globalYaw + pose.shoulderYaw * 0.55;
-  const cupL = proj(
-    world({
-      x: head.x + Math.cos(headYaw) * -(st.headR + 0.1),
-      y: head.y + 0.15,
-      z: head.z + Math.sin(headYaw) * (st.headR + 0.1),
-    })
-  );
-  const cupR = proj(
-    world({
-      x: head.x + Math.cos(headYaw) * (st.headR + 0.1),
-      y: head.y + 0.15,
-      z: head.z - Math.sin(headYaw) * (st.headR + 0.1),
-    })
-  );
-  sphere(cupL, 1.06, pal.accent);
-  sphere(cupR, 1.06, pal.accent);
-  items.push({
-    z: P.head.z + 0.65,
-    draw: (ctx) => {
-      ctx.strokeStyle = tone(pal.accent, 1.22);
-      ctx.lineWidth = 0.96;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cupL.x, cupL.y - 0.3);
-      ctx.bezierCurveTo(cupL.x, P.head.y - 4.0, cupR.x, P.head.y - 4.0, cupR.x, cupR.y - 0.3);
-      ctx.stroke();
-    },
-  });
+
+  if (st.afro) {
+    // Big funky volumetric afro crown with subtle bounce on the beat
+    const afroCenter = proj(world({ x: head.x, y: head.y - 1.35, z: head.z - 0.55 }));
+    const afroL = proj(world({ x: head.x - 1.65, y: head.y - 0.85, z: head.z - 0.4 }));
+    const afroR = proj(world({ x: head.x + 1.65, y: head.y - 0.85, z: head.z - 0.4 }));
+    sphere(afroCenter, st.headR * 1.48, pal.hair);
+    sphere(afroL, st.headR * 0.95, pal.hair);
+    sphere(afroR, st.headR * 0.95, pal.hair);
+  }
+
+  if (st.twinBuns) {
+    // Playful rave twin space buns + bouncy pigtails on both sides of the head
+    const bunLOff = rotY({ x: -2.25, y: -1.75, z: -0.25 }, headYawLocal);
+    const bunROff = rotY({ x: 2.25, y: -1.75, z: -0.25 }, headYawLocal);
+    const bunL = { x: head.x + bunLOff.x, y: head.y + bunLOff.y, z: head.z + bunLOff.z };
+    const bunR = { x: head.x + bunROff.x, y: head.y + bunROff.y, z: head.z + bunROff.z };
+    const tailL = {
+      x: bunL.x - 0.95 + sw * 1.15,
+      y: bunL.y + 2.35 - Math.abs(sw) * 0.45,
+      z: bunL.z - 0.4,
+    };
+    const tailR = {
+      x: bunR.x + 0.95 + sw * 1.15,
+      y: bunR.y + 2.35 - Math.abs(sw) * 0.45,
+      z: bunR.z - 0.4,
+    };
+    const pBunL = proj(world(bunL));
+    const pBunR = proj(world(bunR));
+    sphere(P.hairBack, st.headR + 0.3, pal.hair);
+    sphere(pBunL, 1.42, pal.hair);
+    sphere(pBunR, 1.42, pal.hair);
+    capsule(pBunL, proj(world(tailL)), 1.0, 0.55, pal.hair);
+    capsule(pBunR, proj(world(tailR)), 1.0, 0.55, pal.hair);
+  }
+
+  if (st.visor) {
+    // Glowing retro-futuristic funk visor shades wrapping the front of the head
+    const vL = proj(
+      world({
+        x: head.x + Math.cos(headYaw) * -1.85 + Math.sin(headYaw) * 1.95,
+        y: head.y - 0.15,
+        z: head.z - Math.sin(headYaw) * -1.85 + Math.cos(headYaw) * 1.95,
+      })
+    );
+    const vR = proj(
+      world({
+        x: head.x + Math.cos(headYaw) * 1.85 + Math.sin(headYaw) * 1.95,
+        y: head.y - 0.15,
+        z: head.z - Math.sin(headYaw) * 1.85 + Math.cos(headYaw) * 1.95,
+      })
+    );
+    capsule(vL, vR, 0.72, 0.72, pal.accent);
+  } else {
+    const cupL = proj(
+      world({
+        x: head.x + Math.cos(headYaw) * -(st.headR + 0.1),
+        y: head.y + 0.15,
+        z: head.z + Math.sin(headYaw) * (st.headR + 0.1),
+      })
+    );
+    const cupR = proj(
+      world({
+        x: head.x + Math.cos(headYaw) * (st.headR + 0.1),
+        y: head.y + 0.15,
+        z: head.z - Math.sin(headYaw) * (st.headR + 0.1),
+      })
+    );
+    sphere(cupL, 1.06, pal.accent);
+    sphere(cupR, 1.06, pal.accent);
+    items.push({
+      z: P.head.z + 0.65,
+      draw: (ctx) => {
+        ctx.strokeStyle = tone(pal.accent, 1.22);
+        ctx.lineWidth = 0.96;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cupL.x, cupL.y - 0.3);
+        ctx.bezierCurveTo(cupL.x, P.head.y - 4.0, cupR.x, P.head.y - 4.0, cupR.x, cupR.y - 0.3);
+        ctx.stroke();
+      },
+    });
+  }
 
   items.sort((a, b) => a.z - b.z);
   return { items, shadowX: pose.hipX * 0.9, hop: Math.max(0, pose.hop) };
@@ -1934,9 +2753,9 @@ export function renderAsciiGlobeDancer(
     palette,
   } = opts;
 
-  const isFemale = gender === 'female';
-  const moves = isFemale ? FEMALE_MOVES : MALE_MOVES;
-  const style = isFemale ? FEMALE_STYLE : MALE_STYLE;
+  const isFeminine = gender === 'female' || gender === 'rave';
+  const moves = getMovesForArchetype(gender);
+  const style = getStyleForArchetype(gender);
 
   const audio = getReactiveAudioState(timeSec);
   const liveLevel = audio.isPlaying ? Math.max(audio.level, audioLevel) : audioLevel;
@@ -2024,7 +2843,7 @@ export function renderAsciiGlobeDancer(
     kick: 0,
     high: 0,
   };
-  const idlePose = idleGroovePose(idleCtx, isFemale);
+  const idlePose = idleGroovePose(idleCtx, isFeminine);
   // Keep 55% expressive dance alive even before pressing Play, and unleash 100% full energy with music!
   const effectivePlayMix = animate ? 0.55 + rt.playBlend * 0.45 : 1;
   const targetPose = blendPose(idlePose, musicPose, effectivePlayMix);
