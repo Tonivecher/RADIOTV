@@ -458,7 +458,7 @@ function cachedRgba(r: number, g: number, b: number, a = 1): string {
 
 // ─────────────── 4 Floating Cosmic Party Globes: Earth x2, Ringed Saturn & Mirror Disco Ball ───────────────
 
-type GlobeDriftMode = 'levitate' | 'wander' | 'glide' | 'flung';
+type GlobeDriftMode = 'levitate' | 'wander' | 'glide' | 'flung' | 'rendezvous' | 'orbitLoop';
 type GlobeKind = 'earth' | 'saturn' | 'disco';
 
 interface GlobeBody {
@@ -474,6 +474,12 @@ interface GlobeBody {
   curlSign: number;
   mode: GlobeDriftMode;
   nextDecisionSec: number;
+  partnerId: -1 | DancerId;
+  partnerSide: -1 | 1;
+  rendezvousCooldownUntil: number;
+  rendezvousGreeted: boolean;
+  loopPhase: number;
+  loopDir: -1 | 1;
   spinAngle: number;
   spinSpeed: number;
   baseSpin: number;
@@ -592,7 +598,13 @@ function createGlobeBody(id: DancerId): GlobeBody {
     targetV: s.targetV,
     curlSign: s.curlSign,
     mode: 'wander',
-    nextDecisionSec: 0,
+    nextDecisionSec: 1.8 + id * 0.9,
+    partnerId: -1,
+    partnerSide: id % 2 === 0 ? 1 : -1,
+    rendezvousCooldownUntil: 0,
+    rendezvousGreeted: false,
+    loopPhase: id * (Math.PI * 0.5),
+    loopDir: id % 2 === 0 ? 1 : -1,
     spinAngle: s.spinAngle,
     spinSpeed: s.baseSpin,
     baseSpin: s.baseSpin,
@@ -650,10 +662,54 @@ const worldState = {
   titleV: 0.27,
   titleRxU: 0.2,
   titleRyV: 0.14,
-  // Cached screen-space obstacles for the two ASCII dancers above "T" and "o"
+  // Cached screen-space obstacles for the central 3D turntable
   lastDancerMeasureMs: 0,
   dancerObstacles: [] as Array<{ u: number; v: number; radiusPx: number }>,
+  // Screensaver freedom state (0 = standard UI, 1 = full-screen roam above/below/around turntable)
+  screensaverActive: false,
+  screensaverBlend: 0,
+  lastScreensaverPollMs: 0,
 };
+
+export function setGlobeScreensaverMode(active: boolean): void {
+  if (worldState.screensaverActive === active) return;
+  worldState.screensaverActive = active;
+  if (active) {
+    // Prompt globes to smoothly wake out of stationary levitation and explore the full stage
+    const soon = worldState.lastStepSec + 0.6;
+    for (let i = 0; i < worldState.globes.length; i++) {
+      const g = worldState.globes[i];
+      if (!g.isDragging && g.mode !== 'flung') {
+        g.nextDecisionSec = Math.min(g.nextDecisionSec, soon + i * 0.55);
+      }
+    }
+  }
+}
+
+function syncScreensaverState(): void {
+  const nowMs = performance.now();
+  if (nowMs - worldState.lastScreensaverPollMs < 260) return;
+  worldState.lastScreensaverPollMs = nowMs;
+  if (typeof document !== 'undefined') {
+    const domActive = Boolean(document.querySelector('.spatial-root[data-screensaver="true"]'));
+    if (domActive !== worldState.screensaverActive) {
+      setGlobeScreensaverMode(domActive);
+    }
+  }
+}
+
+function isBoyDancer(ball: GlobeBody): boolean {
+  return ball.archetype === 'male' || ball.archetype === 'funk';
+}
+
+function getOppositeSexGlobes(ball: GlobeBody): GlobeBody[] {
+  const wantBoy = !isBoyDancer(ball);
+  return worldState.globes.filter((g) => g.id !== ball.id && isBoyDancer(g) === wantBoy);
+}
+
+function getRingPadPx(ball: GlobeBody): number {
+  return ball.kind === 'saturn' ? ball.screenRadius * 0.44 : 0;
+}
 
 function randomOrbitWaitSec(): number {
   return ORBIT_INTERVAL_MIN_SEC + Math.random() * (ORBIT_INTERVAL_MAX_SEC - ORBIT_INTERVAL_MIN_SEC);
@@ -669,8 +725,20 @@ function isInteractiveUiElement(target: EventTarget | null): boolean {
 }
 
 function getGlobeMinV(ball: GlobeBody, viewportH: number): number {
-  // Both globes carry a full-height ASCII dancer on their north pole -> keep headroom below the header bar
-  return Math.min(0.48, Math.max(0.36, (ball.screenRadius * 3.5 + 88) / Math.max(320, viewportH)));
+  const vh = Math.max(320, viewportH);
+  // In standard mode, keep full-height ASCII dancers below the top header bar.
+  // In screensaver mode, the header disappears so dancers can soar right across the top above the turntable!
+  const normalMinV = Math.min(0.47, Math.max(0.35, (ball.screenRadius * 3.45 + 86) / vh));
+  const freeMinV = Math.min(0.31, Math.max(0.17, (ball.screenRadius * 2.75 + 16) / vh));
+  return lerp(normalMinV, freeMinV, worldState.screensaverBlend);
+}
+
+function getGlobeMaxV(ball: GlobeBody, viewportH: number): number {
+  const vh = Math.max(320, viewportH);
+  // In screensaver mode, bottom chrome disappears leaving only the slim live waveform near the bottom edge
+  const normalMaxV = 0.58;
+  const freeMaxV = Math.max(0.66, Math.min(0.79, 1 - (ball.screenRadius + 128) / vh));
+  return lerp(normalMaxV, freeMaxV, worldState.screensaverBlend);
 }
 
 function deriveDancerPalette(p: GlobePalette, archetype: DancerArchetype): GlobeDancerPalette {
@@ -718,40 +786,153 @@ function deriveDancerPalette(p: GlobePalette, archetype: DancerArchetype): Globe
   };
 }
 
-function pickOpenWingU(ball: GlobeBody): number {
+function pickOpenWingTarget(ball: GlobeBody, minV: number, maxV: number): { u: number; v: number } {
+  const s = worldState.screensaverBlend;
+  const vSpan = Math.max(0.12, maxV - minV);
+
   if (worldState.viewportW <= 760) {
-    return 0.12 + Math.random() * 0.76;
+    return {
+      u: 0.12 + Math.random() * 0.76,
+      v: minV + Math.random() * vSpan,
+    };
   }
-  // Keep inner & outer lanes cleanly spread across both sky wings so all 4 dancers read side-by-side
+
+  // In screensaver mode: full 360-degree playground around the central turntable (top, bottom, left, right)
+  if (s > 0.35) {
+    const zoneRoll = Math.random();
+    if (zoneRoll < 0.27) {
+      // Swoop high across the sky right above the turntable & title
+      return {
+        u: 0.18 + Math.random() * 0.64,
+        v: minV + Math.random() * Math.min(0.12, vSpan * 0.28),
+      };
+    }
+    if (zoneRoll < 0.54) {
+      // Glide underneath the spinning turntable right above the live waveform
+      return {
+        u: 0.18 + Math.random() * 0.64,
+        v: Math.max(minV, maxV - Math.min(0.13, vSpan * 0.26) + Math.random() * Math.min(0.13, vSpan * 0.26)),
+      };
+    }
+    // Left or right wide wings (any vertical height)
+    const goRight = Math.random() < 0.5;
+    return {
+      u: goRight ? 0.68 + Math.random() * 0.23 : 0.09 + Math.random() * 0.23,
+      v: minV + Math.random() * vSpan,
+    };
+  }
+
+  // Standard UI mode: spread cleanly across left & right wings with occasional cross-wing visits
   const isRightSquad = ball.id === 0 || ball.id === 2;
-  const preferRight = isRightSquad ? Math.random() < 0.88 : Math.random() < 0.12;
-  if (preferRight) {
-    return ball.id === 2 ? 0.85 + Math.random() * 0.06 : 0.69 + Math.random() * 0.08;
+  const preferRight = isRightSquad ? Math.random() < 0.74 : Math.random() < 0.26;
+  const u = preferRight
+    ? ball.id === 2
+      ? 0.8 + Math.random() * 0.11
+      : 0.69 + Math.random() * 0.14
+    : ball.id === 3
+      ? 0.09 + Math.random() * 0.11
+      : 0.17 + Math.random() * 0.14;
+  return {
+    u,
+    v: minV + Math.random() * vSpan,
+  };
+}
+
+function startOppositeSexRendezvous(ball: GlobeBody, nowSec: number): boolean {
+  const candidates = getOppositeSexGlobes(ball).filter((g) => !g.isDragging);
+  if (candidates.length === 0) return false;
+
+  // Prefer a partner not already locked onto someone else (or pick randomly between the two)
+  const freeCandidates = candidates.filter((g) => g.partnerId === -1 || g.partnerId === ball.id);
+  const pool = freeCandidates.length > 0 ? freeCandidates : candidates;
+  const partner = pool[Math.floor(Math.random() * pool.length)];
+
+  // Choose whichever horizontal side of the partner has more breathing room
+  let side: -1 | 1 = ball.u <= partner.u ? -1 : 1;
+  if (partner.u < 0.22) side = 1;
+  else if (partner.u > 0.78) side = -1;
+
+  ball.mode = 'rendezvous';
+  ball.partnerId = partner.id;
+  ball.partnerSide = side;
+  ball.rendezvousGreeted = false;
+  ball.curlSign = Math.random() < 0.5 ? -1 : 1;
+  const duration = 6.2 + Math.random() * 4.2;
+  ball.nextDecisionSec = nowSec + duration;
+
+  // Often the opposite-sex partner happily meets them halfway for a smooth duet!
+  if (
+    !partner.isDragging &&
+    partner.mode !== 'flung' &&
+    partner.partnerId === -1 &&
+    nowSec >= partner.rendezvousCooldownUntil &&
+    Math.random() < 0.58
+  ) {
+    partner.mode = 'rendezvous';
+    partner.partnerId = ball.id;
+    partner.partnerSide = side === 1 ? -1 : 1;
+    partner.rendezvousGreeted = false;
+    partner.nextDecisionSec = nowSec + duration * 0.92;
   }
-  return ball.id === 3 ? 0.09 + Math.random() * 0.06 : 0.23 + Math.random() * 0.08;
+
+  return true;
 }
 
 function pickNewBallTarget(ball: GlobeBody, nowSec: number, gentleGlide = false): void {
   const minV = getGlobeMinV(ball, worldState.viewportH);
-  const vSpan = Math.max(0.14, 0.56 - minV);
+  const maxV = getGlobeMaxV(ball, worldState.viewportH);
+  const s = worldState.screensaverBlend;
+
+  // If leaving a rendezvous, set a brief cooldown so they mingle with other partners too
+  if (ball.mode === 'rendezvous') {
+    ball.partnerId = -1;
+    ball.rendezvousGreeted = false;
+    ball.rendezvousCooldownUntil = nowSec + 4.2 + Math.random() * 3.5;
+  }
+
+  const canRendezvous = !gentleGlide && nowSec >= ball.rendezvousCooldownUntil;
+  const rendezvousChance = lerp(0.42, 0.48, s);
+  const orbitLoopChance = s > 0.35 && worldState.viewportW > 760 ? 0.30 : 0.0;
   const r = Math.random();
-  if (gentleGlide || r < 0.26) {
+
+  if (canRendezvous && r < rendezvousChance) {
+    if (startOppositeSexRendezvous(ball, nowSec)) {
+      return;
+    }
+  }
+
+  if (!gentleGlide && orbitLoopChance > 0 && r < rendezvousChance + orbitLoopChance) {
+    // Graceful free fly-around loop orbiting the central 3D turntable (over top & under bottom)
+    ball.mode = 'orbitLoop';
+    ball.partnerId = -1;
+    ball.loopPhase = Math.atan2(ball.v - 0.5, ball.u - 0.5);
+    ball.loopDir = Math.random() < 0.5 ? 1 : -1;
+    ball.curlSign = ball.loopDir;
+    ball.nextDecisionSec = nowSec + 5.5 + Math.random() * 4.5;
+    return;
+  }
+
+  const pt = pickOpenWingTarget(ball, minV, maxV);
+  if (gentleGlide || r < 0.72) {
     ball.mode = 'glide';
-    ball.targetU = pickOpenWingU(ball);
-    ball.targetV = minV + Math.random() * vSpan;
+    ball.partnerId = -1;
+    ball.targetU = pt.u;
+    ball.targetV = pt.v;
     ball.curlSign = Math.random() < 0.5 ? -1 : 1;
-    ball.nextDecisionSec = nowSec + 4.5 + Math.random() * 3.5;
-  } else if (r < 0.52) {
+    ball.nextDecisionSec = nowSec + 4.8 + Math.random() * 3.8;
+  } else if (r < 0.84 && s < 0.4) {
     ball.mode = 'levitate';
-    ball.targetU = Math.max(0.12, Math.min(0.88, ball.u + (Math.random() - 0.5) * 0.08));
-    ball.targetV = Math.max(minV, Math.min(0.56, ball.v + (Math.random() - 0.5) * 0.06));
-    ball.nextDecisionSec = nowSec + 3.5 + Math.random() * 3.5;
+    ball.partnerId = -1;
+    ball.targetU = Math.max(0.11, Math.min(0.89, ball.u + (Math.random() - 0.5) * 0.09));
+    ball.targetV = Math.max(minV, Math.min(maxV, ball.v + (Math.random() - 0.5) * 0.06));
+    ball.nextDecisionSec = nowSec + 3.2 + Math.random() * 2.8;
   } else {
     ball.mode = 'wander';
-    ball.targetU = pickOpenWingU(ball);
-    ball.targetV = minV + Math.random() * vSpan;
+    ball.partnerId = -1;
+    ball.targetU = pt.u;
+    ball.targetV = pt.v;
     ball.curlSign = Math.random() < 0.5 ? -1 : 1;
-    ball.nextDecisionSec = nowSec + 5.5 + Math.random() * 4.5;
+    ball.nextDecisionSec = nowSec + 5.2 + Math.random() * 4.0;
   }
 }
 
@@ -796,9 +977,15 @@ function refreshDancerObstacles(viewportW: number, viewportH: number): void {
     worldState.dancerObstacles = [];
     return;
   }
-  // Softly steer autonomous globes around the center 3D turntable so the globe & dancer stay clearly visible
-  const centerRadiusPx = Math.min(viewportW * 0.175, viewportH * 0.28, 250);
-  worldState.dancerObstacles = [{ u: 0.5, v: 0.46, radiusPx: centerRadiusPx }];
+  // Softly steer autonomous globes around the center 3D turntable.
+  // In screensaver mode, UI controls disappear so the obstacle tightens neatly around the vinyl platter,
+  // opening smooth fly-over and fly-under corridors above and below the turntable.
+  const s = worldState.screensaverBlend;
+  const normalRadiusPx = Math.min(viewportW * 0.165, viewportH * 0.25, 225);
+  const freeRadiusPx = Math.min(viewportW * 0.135, viewportH * 0.20, 178);
+  const centerRadiusPx = lerp(normalRadiusPx, freeRadiusPx, s);
+  const centerV = lerp(0.47, 0.50, s);
+  worldState.dancerObstacles = [{ u: 0.5, v: centerV, radiusPx: centerRadiusPx }];
 }
 
 /**
@@ -901,6 +1088,7 @@ export function bindBallLightningInteraction(): () => void {
     if (worldState.activeDragId === -1) return;
     const dragged = worldState.globes[worldState.activeDragId];
     dragged.isDragging = false;
+    dragged.partnerId = -1;
     worldState.activeDragId = -1;
     worldState.pointerId = -1;
 
@@ -975,7 +1163,12 @@ function stepSingleGlobe(
 
   const orbitBlend = globalOrbitSmooth * ball.personalOrbitWeight;
 
+  const minV = getGlobeMinV(ball, worldState.viewportH);
+  const maxV = getGlobeMaxV(ball, worldState.viewportH);
+  const s = worldState.screensaverBlend;
+
   if (ball.isDragging) {
+    ball.partnerId = -1;
     const du = ball.dragTargetU - ball.u;
     const dv = ball.dragTargetV - ball.v;
     const follow = 1 - Math.exp(-dt * 18);
@@ -990,39 +1183,130 @@ function stepSingleGlobe(
     ball.vu *= damp;
     ball.vv *= damp;
 
-    const minV = getGlobeMinV(ball, worldState.viewportH);
+    const flungMaxV = Math.max(0.72, maxV);
     if (ball.u < 0.08 || ball.u > 0.92) {
       ball.vu = -ball.vu * 0.78;
       ball.u = Math.max(0.08, Math.min(0.92, ball.u));
     }
-    if (ball.v < minV || ball.v > 0.72) {
+    if (ball.v < minV || ball.v > flungMaxV) {
       ball.vv = -ball.vv * 0.78;
-      ball.v = Math.max(minV, Math.min(0.72, ball.v));
+      ball.v = Math.max(minV, Math.min(flungMaxV, ball.v));
     }
     if (timeSec >= ball.nextDecisionSec || Math.hypot(ball.vu, ball.vv) < 0.022) {
       pickNewBallTarget(ball, timeSec, false);
     }
   } else {
-    // 1. Free autonomous drift acceleration
+    // 1. Free autonomous drift, opposite-sex rendezvous & screensaver turntable fly-around
     if (orbitBlend < 0.85 && timeSec >= ball.nextDecisionSec) {
       pickNewBallTarget(ball, timeSec, false);
+    }
+
+    // Dynamic target tracking when visiting an opposite-sex partner (boys <-> girls)
+    let inCozyDuet = false;
+    if (ball.mode === 'rendezvous') {
+      const partner = ball.partnerId !== -1 ? worldState.globes[ball.partnerId] : null;
+      if (!partner || partner.isDragging) {
+        pickNewBallTarget(ball, timeSec, false);
+      } else {
+        const vw = Math.max(320, worldState.viewportW);
+        const standoffPx =
+          ball.screenRadius + getRingPadPx(ball) + partner.screenRadius + getRingPadPx(partner) + 34;
+        const standoffU = standoffPx / vw;
+        let desiredU = partner.u + ball.partnerSide * standoffU;
+        if (desiredU < 0.09) {
+          ball.partnerSide = 1;
+          desiredU = partner.u + standoffU;
+        } else if (desiredU > 0.91) {
+          ball.partnerSide = -1;
+          desiredU = partner.u - standoffU;
+        }
+        ball.targetU = Math.max(0.09, Math.min(0.91, desiredU));
+        ball.targetV = Math.max(
+          minV,
+          Math.min(maxV, partner.v + Math.sin(timeSec * 1.15 + ball.breathPhase) * 0.022)
+        );
+
+        const distPx = Math.hypot((partner.u - ball.u) * vw, (partner.v - ball.v) * worldState.viewportH);
+        if (distPx <= standoffPx + 42) {
+          inCozyDuet = true;
+          if (!ball.rendezvousGreeted) {
+            ball.rendezvousGreeted = true;
+            ball.collisionGlow = Math.max(ball.collisionGlow, 0.45);
+            ball.spinSpeed += (ball.baseSpin >= 0 ? 1 : -1) * 0.45;
+            triggerGlobeDancerFlourish(ball.id);
+          }
+        }
+      }
+    } else if (ball.mode === 'orbitLoop') {
+      // Graceful free fly-around loop orbiting above, below & around the central 3D turntable
+      if (s < 0.25) {
+        pickNewBallTarget(ball, timeSec, true);
+      } else {
+        ball.loopPhase += ball.loopDir * dt * (0.34 + 0.04 * (ball.id % 2));
+        const rxU = Math.min(0.41, 0.30 + (ball.id % 2) * 0.075);
+        const ryV = Math.max(0.18, (maxV - minV) * (0.44 + ((ball.id + 1) % 2) * 0.06));
+        const centerV = (minV + maxV) * 0.5;
+        ball.targetU = Math.max(0.09, Math.min(0.91, 0.5 + Math.cos(ball.loopPhase) * rxU));
+        ball.targetV = Math.max(minV, Math.min(maxV, centerV + Math.sin(ball.loopPhase) * ryV));
+      }
     }
 
     const duFree = ball.targetU - ball.u;
     const dvFree = ball.targetV - ball.v;
     const distFree = Math.hypot(duFree, dvFree);
-    if (orbitBlend < 0.5 && distFree < 0.032 && ball.mode !== 'levitate') {
+    if (
+      orbitBlend < 0.5 &&
+      distFree < 0.032 &&
+      ball.mode !== 'levitate' &&
+      ball.mode !== 'rendezvous' &&
+      ball.mode !== 'orbitLoop'
+    ) {
       pickNewBallTarget(ball, timeSec, false);
     }
 
-    const pull = ball.mode === 'glide' ? 0.3 : ball.mode === 'levitate' ? 0.1 : 0.19;
-    const maxFreeSpd = ball.mode === 'glide' ? 0.068 : ball.mode === 'levitate' ? 0.018 : 0.04;
+    const freeSpeedScale = lerp(1.0, 1.38, s);
+    const pull =
+      ball.mode === 'orbitLoop'
+        ? 0.46
+        : ball.mode === 'rendezvous'
+          ? inCozyDuet
+            ? 0.16
+            : 0.36
+          : ball.mode === 'glide'
+            ? 0.32
+            : ball.mode === 'levitate'
+              ? 0.1
+              : 0.22;
+    const maxFreeSpd =
+      (ball.mode === 'orbitLoop'
+        ? 0.095
+        : ball.mode === 'rendezvous'
+          ? inCozyDuet
+            ? 0.036
+            : 0.088
+          : ball.mode === 'glide'
+            ? 0.074
+            : ball.mode === 'levitate'
+              ? 0.018
+              : 0.048) * freeSpeedScale;
+
     const dirU = distFree > 0.001 ? duFree / distFree : 0;
     const dirV = distFree > 0.001 ? dvFree / distFree : 0;
     const curlWave =
       Math.sin(timeSec * 0.82 + ball.u * 6 + ball.breathPhase) * 0.65 +
       Math.cos(timeSec * 1.12 - ball.v * 7 - ball.breathPhase) * 0.35;
-    const curlStrength = ball.mode === 'wander' ? 0.07 : ball.mode === 'glide' ? 0.095 : 0.025;
+    const curlStrength =
+      ball.mode === 'orbitLoop'
+        ? 0.03
+        : ball.mode === 'rendezvous'
+          ? inCozyDuet
+            ? 0.02
+            : 0.065
+          : ball.mode === 'wander'
+            ? 0.075
+            : ball.mode === 'glide'
+              ? 0.095
+              : 0.025;
     const freeAccelU = dirU * pull - dirV * curlStrength * ball.curlSign * curlWave;
     const freeAccelV = dirV * pull + dirU * curlStrength * ball.curlSign * curlWave;
 
@@ -1047,7 +1331,7 @@ function stepSingleGlobe(
     const accelU = lerp(freeAccelU, orbitAccelU, orbitBlend);
     const accelV = lerp(freeAccelV, orbitAccelV, orbitBlend);
 
-    const dragPow = lerp(0.32, 0.82, orbitBlend);
+    const dragPow = lerp(0.34, 0.82, orbitBlend);
     ball.vu = (ball.vu + accelU * dt) * Math.pow(dragPow, dt);
     ball.vv = (ball.vv + accelV * dt) * Math.pow(dragPow, dt);
 
@@ -1061,9 +1345,7 @@ function stepSingleGlobe(
     ball.u += ball.vu * dt;
     ball.v += ball.vv * dt;
 
-    // Soft elastic screen boundaries (never hard-clamped jank)
-    const minV = getGlobeMinV(ball, worldState.viewportH);
-    const maxV = 0.57;
+    // Soft elastic screen boundaries (smoothly expanding in screensaver mode)
     if (ball.u < 0.08) {
       ball.u = 0.08;
       if (ball.vu < 0) ball.vu = -ball.vu * 0.72;
@@ -1090,11 +1372,18 @@ function stepSingleGlobe(
 }
 
 /**
- * Soft elastic spring-bounce collision across all pairs of floating globe+dancer capsules
- * in isotropic pixel space so neither spheres nor the dancers standing atop them overlap.
+ * Strict 3-circle vertical capsule collision (sphere + dancer torso + dancer head/arms)
+ * across all pairs of floating globes so neither spheres, Saturn rings, nor dancers ever overlap.
  */
-function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number): void {
+function resolveGlobeCollision(
+  dt: number,
+  viewportW: number,
+  viewportH: number,
+  passIndex = 0
+): void {
   const globes = worldState.globes;
+  const isPositionalPass = passIndex > 0;
+
   for (let i = 0; i < globes.length; i++) {
     for (let j = i + 1; j < globes.length; j++) {
       const a = globes[i];
@@ -1104,23 +1393,27 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
       const bx = b.u * viewportW;
       const by = b.v * viewportH;
 
-      const ringPadA = a.kind === 'saturn' ? a.screenRadius * 0.42 : 0;
-      const ringPadB = b.kind === 'saturn' ? b.screenRadius * 0.42 : 0;
+      const aSphereR = a.screenRadius + getRingPadPx(a);
+      const aTorsoY = ay - a.screenRadius * 1.42;
+      const aTorsoR = a.screenRadius * 0.86;
+      const aHeadY = ay - a.screenRadius * 2.28;
+      const aHeadR = a.screenRadius * 0.82;
 
-      // Each unit is a 2-circle vertical capsule: [sphere at north/center, dancer body above north pole]
-      const aSphereR = a.screenRadius + ringPadA;
-      const aDancerY = ay - a.screenRadius * 1.78;
-      const aDancerR = a.screenRadius * 0.88;
+      const bSphereR = b.screenRadius + getRingPadPx(b);
+      const bTorsoY = by - b.screenRadius * 1.42;
+      const bTorsoR = b.screenRadius * 0.86;
+      const bHeadY = by - b.screenRadius * 2.28;
+      const bHeadR = b.screenRadius * 0.82;
 
-      const bSphereR = b.screenRadius + ringPadB;
-      const bDancerY = by - b.screenRadius * 1.78;
-      const bDancerR = b.screenRadius * 0.88;
-
-      const pairs: readonly [number, number, number, number, number][] = [
-        [ax, ay, bx, by, aSphereR + bSphereR + 18],
-        [ax, ay, bx, bDancerY, aSphereR + bDancerR + 14],
-        [ax, aDancerY, bx, by, aDancerR + bSphereR + 14],
-        [ax, aDancerY, bx, bDancerY, aDancerR + bDancerR + 14],
+      const aNodes: readonly [number, number, number][] = [
+        [ax, ay, aSphereR],
+        [ax, aTorsoY, aTorsoR],
+        [ax, aHeadY, aHeadR],
+      ];
+      const bNodes: readonly [number, number, number][] = [
+        [bx, by, bSphereR],
+        [bx, bTorsoY, bTorsoR],
+        [bx, bHeadY, bHeadR],
       ];
 
       let bestOverlap = 0;
@@ -1129,18 +1422,23 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
       let bestDist = 1;
       let bestMinDist = 1;
 
-      for (let p = 0; p < pairs.length; p++) {
-        const [x1, y1, x2, y2, minDist] = pairs[p];
-        const pdx = x2 - x1;
-        const pdy = y2 - y1;
-        const pdist = Math.hypot(pdx, pdy);
-        const overlap = minDist - pdist;
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap;
-          bestDx = pdx;
-          bestDy = pdy;
-          bestDist = pdist;
-          bestMinDist = minDist;
+      for (let na = 0; na < 3; na++) {
+        const [x1, y1, r1] = aNodes[na];
+        for (let nb = 0; nb < 3; nb++) {
+          const [x2, y2, r2] = bNodes[nb];
+          const pad = na === 0 && nb === 0 ? 18 : 15;
+          const minDist = r1 + r2 + pad;
+          const pdx = x2 - x1;
+          const pdy = y2 - y1;
+          const pdist = Math.hypot(pdx, pdy);
+          const overlap = minDist - pdist;
+          if (overlap > bestOverlap) {
+            bestOverlap = overlap;
+            bestDx = pdx;
+            bestDy = pdy;
+            bestDist = pdist;
+            bestMinDist = minDist;
+          }
         }
       }
 
@@ -1151,9 +1449,9 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
       let dist = bestDist;
       const minDist = bestMinDist;
 
-      // Encourage side-by-side separation rather than vertical stacking when nearly aligned in X
-      if (Math.abs(dx) < 26) {
-        dx += (ax <= bx ? 1 : -1) * 24;
+      // Encourage clean side-by-side separation rather than vertical stacking when nearly aligned in X
+      if (Math.abs(dx) < 28) {
+        dx += (ax <= bx ? 1 : -1) * 28;
         dist = Math.hypot(dx, dy);
       }
 
@@ -1168,26 +1466,48 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
       const overlapPx = bestOverlap;
       const overlapRatio = clamp01(overlapPx / minDist);
 
+      const minVa = getGlobeMinV(a, viewportH);
+      const maxVa = Math.max(0.72, getGlobeMaxV(a, viewportH));
+      const minVb = getGlobeMinV(b, viewportH);
+      const maxVb = Math.max(0.72, getGlobeMaxV(b, viewportH));
+
+      if (isPositionalPass) {
+        // Hard residual separation pass so no two dancers/globes ever stay overlapped
+        const pushPx = overlapPx * 0.88;
+        if (a.isDragging && !b.isDragging) {
+          b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * pushPx) / viewportW));
+          b.v = Math.max(minVb, Math.min(maxVb, b.v + (ny * pushPx) / viewportH));
+        } else if (b.isDragging && !a.isDragging) {
+          a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * pushPx) / viewportW));
+          a.v = Math.max(minVa, Math.min(maxVa, a.v - (ny * pushPx) / viewportH));
+        } else if (!a.isDragging && !b.isDragging) {
+          const halfPush = pushPx * 0.5;
+          a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * halfPush) / viewportW));
+          a.v = Math.max(minVa, Math.min(maxVa, a.v - (ny * halfPush) / viewportH));
+          b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * halfPush) / viewportW));
+          b.v = Math.max(minVb, Math.min(maxVb, b.v + (ny * halfPush) / viewportH));
+        }
+        continue;
+      }
+
       const vax = a.vu * viewportW;
       const vay = a.vv * viewportH;
       const vbx = b.vu * viewportW;
       const vby = b.vv * viewportH;
 
       const relVn = (vbx - vax) * nx + (vby - vay) * ny;
-      const springAccelPx = (140 + overlapRatio * 420) * overlapRatio;
+      const springAccelPx = (160 + overlapRatio * 460) * overlapRatio;
       const impulsePx = relVn < 0 ? -(1 + 0.84) * relVn * 0.5 : 0;
-      const pushPx = overlapPx * Math.min(0.45, dt * 11);
-
-      const minVa = getGlobeMinV(a, viewportH);
-      const minVb = getGlobeMinV(b, viewportH);
+      const pushPx = overlapPx * Math.min(0.75, Math.max(0.55, dt * 15));
 
       if (a.isDragging && !b.isDragging) {
         const deltaV = (impulsePx * 1.45 + springAccelPx * dt) * 1.15;
         b.vu += (nx * deltaV) / viewportW;
         b.vv += (ny * deltaV) / viewportH;
         b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * pushPx) / viewportW));
-        b.v = Math.max(minVb, Math.min(0.72, b.v + (ny * pushPx) / viewportH));
+        b.v = Math.max(minVb, Math.min(maxVb, b.v + (ny * pushPx) / viewportH));
         b.mode = 'flung';
+        b.partnerId = -1;
         b.nextDecisionSec = Math.max(b.nextDecisionSec, worldState.lastStepSec + 1.8);
         b.personalOrbitPauseUntil = Math.max(b.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
       } else if (b.isDragging && !a.isDragging) {
@@ -1195,8 +1515,9 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
         a.vu -= (nx * deltaV) / viewportW;
         a.vv -= (ny * deltaV) / viewportH;
         a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * pushPx) / viewportW));
-        a.v = Math.max(minVa, Math.min(0.72, a.v - (ny * pushPx) / viewportH));
+        a.v = Math.max(minVa, Math.min(maxVa, a.v - (ny * pushPx) / viewportH));
         a.mode = 'flung';
+        a.partnerId = -1;
         a.nextDecisionSec = Math.max(a.nextDecisionSec, worldState.lastStepSec + 1.8);
         a.personalOrbitPauseUntil = Math.max(a.personalOrbitPauseUntil, worldState.lastStepSec + 2.4);
       } else if (!a.isDragging && !b.isDragging) {
@@ -1208,9 +1529,9 @@ function resolveGlobeCollision(dt: number, viewportW: number, viewportH: number)
 
         const halfPush = pushPx * 0.5;
         a.u = Math.max(0.08, Math.min(0.92, a.u - (nx * halfPush) / viewportW));
-        a.v = Math.max(minVa, Math.min(0.72, a.v - (ny * halfPush) / viewportH));
+        a.v = Math.max(minVa, Math.min(maxVa, a.v - (ny * halfPush) / viewportH));
         b.u = Math.max(0.08, Math.min(0.92, b.u + (nx * halfPush) / viewportW));
-        b.v = Math.max(minVb, Math.min(0.72, b.v + (ny * halfPush) / viewportH));
+        b.v = Math.max(minVb, Math.min(maxVb, b.v + (ny * halfPush) / viewportH));
       }
 
       const impactGlow = Math.min(1, 0.35 + overlapRatio * 0.9);
@@ -1261,17 +1582,21 @@ function resolveDancerAvoidance(dt: number, viewportW: number, viewportH: number
       const ny = dy / dist;
       const proximity = clamp01((softRadius - dist) / (softRadius - hardRadius));
 
-      // Gentle radial cushion + tangential glide so the globe arcs gracefully around the dancer
+      // Stronger tangential glide so globes smoothly curve OVER or UNDER the vinyl turntable
       const tx = -ny;
       const ty = nx;
-      const tangentSign = vx * tx + vy * ty >= 0 ? 1 : -1;
-      const steerAccelPx = (75 + proximity * 240) * proximity;
-      const glideAccelPx = (48 + proximity * 95) * proximity * tangentSign;
+      const targetDx = ball.targetU * viewportW - bx;
+      const targetDy = ball.targetV * viewportH - by;
+      const aimDot = targetDx * tx + targetDy * ty;
+      const velDot = vx * tx + vy * ty;
+      const tangentSign = Math.abs(aimDot) > 12 ? (aimDot >= 0 ? 1 : -1) : velDot >= 0 ? 1 : -1;
+      const steerAccelPx = (78 + proximity * 240) * proximity;
+      const glideAccelPx = (68 + proximity * 125) * proximity * tangentSign;
 
       vx += (nx * steerAccelPx + tx * glideAccelPx) * dt;
       vy += (ny * steerAccelPx + ty * glideAccelPx) * dt;
 
-      // Hard clearance guard: never let the globe overlap a dancer's body
+      // Hard clearance guard: keep globes cleanly outside the central turntable platter
       if (dist < hardRadius) {
         const overlap = hardRadius - dist;
         const vn = vx * nx + vy * ny;
@@ -1279,22 +1604,26 @@ function resolveDancerAvoidance(dt: number, viewportW: number, viewportH: number
           vx -= nx * vn * 1.25;
           vy -= ny * vn * 1.25;
         }
-        const push = overlap * Math.min(0.55, dt * 14);
+        const push = overlap * Math.min(0.58, dt * 14);
         bx += nx * push;
         by += ny * push;
 
-        // If the globe's autonomous target sits inside the dancer's zone, nudge it clear
-        const tdx = ball.targetU * viewportW - ox;
-        const tdy = ball.targetV * viewportH - oy;
-        if (Math.hypot(tdx, tdy) < softRadius) {
-          ball.targetU = Math.max(0.1, Math.min(0.9, (ox + nx * (softRadius + 40)) / viewportW));
-          ball.targetV = Math.max(0.1, Math.min(0.66, (oy + ny * (softRadius + 40)) / viewportH));
+        // If the globe's autonomous target sits inside the turntable zone (not during rendezvous/orbit), nudge it clear
+        if (ball.mode !== 'rendezvous' && ball.mode !== 'orbitLoop') {
+          const tdx = ball.targetU * viewportW - ox;
+          const tdy = ball.targetV * viewportH - oy;
+          if (Math.hypot(tdx, tdy) < softRadius) {
+            const maxVTgt = getGlobeMaxV(ball, viewportH);
+            const minVTgt = getGlobeMinV(ball, viewportH);
+            ball.targetU = Math.max(0.09, Math.min(0.91, (ox + nx * (softRadius + 40)) / viewportW));
+            ball.targetV = Math.max(minVTgt, Math.min(maxVTgt, (oy + ny * (softRadius + 40)) / viewportH));
+          }
         }
       }
     }
 
     const minV = getGlobeMinV(ball, viewportH);
-    const maxV = 0.57;
+    const maxV = getGlobeMaxV(ball, viewportH);
     ball.u = Math.max(0.08, Math.min(0.92, bx / viewportW));
     ball.v = Math.max(minV, Math.min(maxV, by / viewportH));
     ball.vu = vx / viewportW;
@@ -1831,14 +2160,20 @@ export function renderAsciiGlobeLayer(
     g.screenRadius = r;
   }
 
-  // 4. Step kinematics + soft elastic ball-to-ball collision + turntable avoidance
+  // 4. Sync screensaver freedom blend + step kinematics + turntable avoidance + 2-pass strict zero-overlap collision
+  syncScreensaverState();
+  const targetScreensaver = worldState.screensaverActive ? 1 : 0;
+  worldState.screensaverBlend +=
+    (targetScreensaver - worldState.screensaverBlend) * (1 - Math.exp(-dt * 1.45));
+
   if (animate) {
     refreshDancerObstacles(viewportW, viewportH);
     for (let i = 0; i < worldState.globes.length; i++) {
       stepSingleGlobe(worldState.globes[i], dt, timeSec, audioLevel, globalOrbitSmooth);
     }
-    resolveGlobeCollision(dt, viewportW, viewportH);
     resolveDancerAvoidance(dt, viewportW, viewportH);
+    resolveGlobeCollision(dt, viewportW, viewportH, 0);
+    resolveGlobeCollision(dt, viewportW, viewportH, 1);
   } else {
     for (let i = 0; i < worldState.globes.length; i++) {
       worldState.globes[i].u = GLOBE_INITIAL_SPECS[i].u;

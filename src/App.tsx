@@ -42,6 +42,7 @@ import { useMediaSession } from './hooks/useMediaSession';
 import { useRadioSession } from './hooks/useRadioSession';
 import { useI18n } from './i18n/I18nContext';
 import { ChatMessageItem, ReactionKind, WaveformMoment } from './types/radio';
+import { setGlobeScreensaverMode } from './utils/asciiGlobe';
 import { describeSync } from './utils/radioState';
 import { safeStorage } from './utils/storage';
 
@@ -102,6 +103,10 @@ export const App: React.FC = () => {
   const isScreensaver = useIdleScreensaver({
     enabled: !showBootloader && !radioSession.authModalOpen,
   });
+
+  useEffect(() => {
+    setGlobeScreensaverMode(isScreensaver);
+  }, [isScreensaver]);
 
   // Atoll Digital Lenis + GSAP Ticker + ScrollTrigger + Smart Bottom Dock
   const atollScroll = useAtollScroll({
