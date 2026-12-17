@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { shotStart, trackingTime } from './travelling.js';
+import { trackingTime } from './travelling.js';
 import { wheelbase, axleOffset } from './coach.js';
 
 // A brief spray at a joint. World-space trajectories stay behind as the
@@ -91,7 +91,7 @@ export function wheelSparks(group, pitch) {
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const events = [];
   return {
-    update({ age, number, speed, cameraSpeed }, rate) {
+    update({ age, number, speed, cameraSpeed, shots }, rate) {
       sparks.visible = false;
       if (rate < 0.85) return;
       if (pass !== number) {
@@ -102,14 +102,16 @@ export function wheelSparks(group, pitch) {
         const inset = (pitch - wheelbase) / 2;
         events.length = 0;
         events.push([trackingTime(8.05 + random() * 1.24), inset - axleOffset, 1]);
-        if (random() > 0.52)
-          events.push([shotStart(2) - 1.95 + random() * 0.47, 2 * pitch - inset + axleOffset, 1]);
-        const car = random() > 0.5 ? 2 : 3;
-        events.push([
-          shotStart(3) - (car === 2 ? 3.84 : 2.35) + 0.42 * random(),
-          car * pitch + inset + axleOffset,
-          -1,
-        ]);
+        // A short transfer exposes the wheels on the camera side of
+        // the train. Full turns can leave us on the same bank twice.
+        function rail(side) {
+          const i = shots.findIndex((shot, k) => !shot.reveal && shots[k + 1]?.bank === side);
+          const shot = shots[i];
+          const axle = (i + 1) * pitch + (random() < 0.5 ? inset : -inset) + axleOffset;
+          events.push([shot.end + shot.transfer * (0.35 + 0.14 * random()), axle, side]);
+        }
+        if (random() > 0.52) rail(1);
+        rail(-1);
       }
       for (let i = 0; i < events.length; i++) {
         const [start, axle, side] = events[i];

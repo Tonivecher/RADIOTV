@@ -68,15 +68,18 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     slow = Math.min(v, slow);
     fast = Math.max(v, fast);
     assert(
-      v > 2.5 && v < now.speed + 3.6,
+      v > 2.5 && v < (now.reveal || prior.reveal ? 88 : now.speed + 3.6),
       'tracking speed must remain positive and close to line speed on the forward arcs'
     );
     if (lastSpeed !== undefined)
-      assert(Math.abs(v - lastSpeed) * fps < 13, 'sudden change of camera velocity');
+      assert(
+        Math.abs(v - lastSpeed) * fps < (now.reveal || prior.reveal ? 22 : 13),
+        'sudden change of camera velocity'
+      );
     lastSpeed = v;
     peakYaw = Math.max(peakYaw, Math.abs(now.angle - prior.angle) * fps);
     const yaw = (now.angle - prior.angle) * fps;
-    if (previousYaw !== undefined) assert(Math.abs(yaw - previousYaw) * fps < 0.64, 'abrupt pan');
+    if (previousYaw !== undefined) assert(Math.abs(yaw - previousYaw) * fps < 0.88, 'abrupt pan');
     previousYaw = yaw;
     assert(Math.abs(now.roll) < 0.008);
     assert(Math.abs(now.pitch - prior.pitch) * fps < 0.145);
@@ -121,7 +124,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     }
     prior = now;
   }
-  assert(peakYaw < 0.53 && passages === 10 && crossings === 70 && low === 10);
+  assert(peakYaw < 0.61 && passages === 10 && crossings === 90 && low === 10);
   console.log(
     '10 laps',
     aspect,
@@ -512,8 +515,58 @@ console.log(
   'Roof portraits: seven looks, seven independent motion loops, shoe contact and shared mesh verified'
 );
 
-// Exercise the full shots, including the hand-off between carriages. Each
-// performer gets a half-circle on every pass, including the mirrored coach.
+// Project the entire train on each wide shot, including its height and width.
+// Test different starting itineraries as well as a few consecutive arrivals.
+const featured = new Set();
+const combinations = new Set();
+for (let take = 0; take < 12; take++) {
+  const run = sequence(take);
+  const start = run(0, 1.6);
+  const wide = start.shots.filter((shot) => shot.reveal);
+  const circles = start.shots.flatMap((shot, i) => (shot.sweep === 2 ? [i] : []));
+  combinations.add(circles.join(','));
+  for (const i of circles) featured.add((take + i) % 7);
+  assert.deepEqual(wide.map((shot) => shot.reveal).sort(), ['high', 'low']);
+  assert.deepEqual(run(LAP, 1.6).shots, sequence(take + 1)(0, 1.6).shots);
+  for (const aspect of [0.39, 0.462, 0.84, 1, 1.2, 1.6, 1.78, 2.38]) {
+    const banks = [];
+    for (const shot of wide) {
+      const midpoint = shot.end + shot.transfer / 2 - start.age;
+      const view = run(midpoint, aspect);
+      banks.push(Math.sign(view.cameraZ));
+      assert(view.reveal === 1 && (shot.reveal === 'high' ? view.eye > 36 : view.eye < 78));
+      assert.deepEqual(run(midpoint, aspect), view);
+      for (let j = -15; j <= 15; j++) {
+        const s = run(midpoint + j / 10, aspect);
+        assert(s.reveal > 0.98 && s.visible && !s.focus);
+        for (const end of [0, 7 * 20.25])
+          for (const y of [0, 7.6])
+            for (const side of [-1.6, 1.6]) {
+              const dx = s.cameraX - s.trainX + end,
+                dz = s.cameraZ - side;
+              const forward = dx * Math.sin(s.angle) + dz * Math.cos(s.angle);
+              const depth = forward * Math.cos(s.pitch) + (y - s.eye) * Math.sin(s.pitch);
+              const span = 2 * Math.tan((s.fov * Math.PI) / 360) * depth;
+              const x = 0.5 + (dz * Math.sin(s.angle) - dx * Math.cos(s.angle)) / (span * aspect);
+              const screenY =
+                s.horizon - ((y - s.eye) * Math.cos(s.pitch) - forward * Math.sin(s.pitch)) / span;
+              assert(
+                depth > 0 && x > 0.06 && x < 0.94 && screenY > 0.22 && screenY < 0.8,
+                'both ends in the panorama'
+              );
+            }
+      }
+    }
+    assert.equal(banks[0], -banks[1], 'opposite shores');
+  }
+}
+assert.equal(featured.size, 7);
+assert.equal(combinations.size, 6);
+console.log(
+  'Panoramas: both shores, both ends of all seven coaches, 12 itineraries at eight aspect ratios'
+);
+
+// Measure the actual camera sweep rather than trusting its itinerary.
 const leads = new Map();
 for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
   const run = sequence();
@@ -530,10 +583,10 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
       target.set(-carDistance(s.soloist), floorHeight + 1.08, 0);
       const { yaw, pitch } = followBooth(s, target, aspect, aspect < 1 ? 1 : 0, 0);
       if (priorYaw !== undefined)
-        assert(Math.abs(yaw - priorYaw) * 60 < 0.56, 'sudden correction on hand-off');
+        assert(Math.abs(yaw - priorYaw) * 60 < 0.63, 'sudden correction on hand-off');
       priorYaw = yaw;
-      assert(s.fov > 6 && s.fov < 49);
-      assert(Math.abs(s.fov - oldZoom) < 0.15, 'abrupt lens change');
+      assert(s.fov > 6 && s.fov < (s.reveal ? 75 : 49));
+      assert(Math.abs(s.fov - oldZoom) < (s.reveal ? 0.18 : 0.15), 'abrupt lens change');
       oldZoom = s.fov;
       if (s.arcProgress >= 0 && !active) {
         firstPan = yaw;
@@ -555,19 +608,22 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
       assert(span > 2.9 && span < 4.2 && s.visible && s.arrival === 1);
     }
     assert.deepEqual(picks, [0, 1, 2, 3, 4, 5, 6]);
+    const arcs = sweeps.map((a) => Math.round(Math.abs(a) / Math.PI));
+    assert.deepEqual([...arcs].sort(), [1, 1, 1, 1, 1, 2, 2]);
+    assert(arcs[0] === 1 && arcs[6] === 1 && sweeps[0] > 0 && sweeps[6] < 0);
     assert(
-      sweeps.every((a, i) => Math.abs(a - (i === 6 ? -Math.PI : Math.PI)) < 0.1),
-      'each turn covers half a circle'
+      sweeps.every((a, i) => Math.abs(Math.abs(a) - arcs[i] * Math.PI) < 0.1),
+      'complete half or full turns'
     );
     assert(
-      holds.every((duration) => duration >= 7.6 && duration < 7.85),
+      holds.every((duration, i) => duration >= 6 * arcs[i] && duration < 8 * arcs[i]),
       'full-length tracking time'
     );
   }
 }
 assert.equal(leads.size, 7);
 assert([...leads.values()].every((count) => count === 7));
-console.log('Tracking shots: seven continuous half-orbits per lap at four aspect ratios');
+console.log('Tracking shots: two full and five half-orbits per lap at four aspect ratios');
 
 const port = new Group();
 const traffic = harbourTraffic(port, u);

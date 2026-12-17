@@ -1,9 +1,6 @@
 import * as T from 'three';
-import { STRIDE, trackingTime } from './travelling.js';
 import { Batch } from './coach.js';
 
-const crossingCue = 16.59;
-const crossingTime = trackingTime(crossingCue);
 const dark = 0x18202d,
   enamel = 0xe7ded0,
   red = 0xb83c24,
@@ -229,7 +226,8 @@ export function harbourTraffic(scene, light) {
   ships[1].name = 'Launch';
   group.add(...ships);
   const wakes = ships.map(() => new T.Vector4());
-  let take = -1,
+  let flybyX = 0,
+    take = -1,
     crossing = 0;
   function sail(i, centre, speed, lane, period, half, x, origin, t) {
     const ship = ships[i];
@@ -258,11 +256,12 @@ export function harbourTraffic(scene, light) {
       if (
         s.number % 2 === 0 &&
         s.number !== take &&
-        s.age >= crossingTime - 8 &&
-        s.age < crossingTime + 6.4
+        s.age >= s.flyby - 8 &&
+        s.age < s.flyby + 6.4
       ) {
         take = s.number;
-        crossing = t + (crossingTime - s.age);
+        flybyX = s.trainX + s.speed * (s.flyby - s.age) - 70.875;
+        crossing = t + (s.flyby - s.age);
       }
       const dt = t - crossing;
       aircraft.visible = take >= 0 && Math.abs(dt) < 6.4;
@@ -270,7 +269,7 @@ export function harbourTraffic(scene, light) {
       const direction = take % 4 === 0 ? -1 : 1;
       const dx = -11,
         dz = direction * 31;
-      const x = take * STRIDE + 514 + s.speed * (crossingTime - crossingCue) + dx * dt;
+      const x = flybyX + dx * dt;
       const y = 23 + 0.14 * dt * dt + 1.8 * Math.max(0, Math.abs(dt) - 2.4) ** 3;
       aircraft.position.set(x - origin, y, dz * dt);
       aircraft.rotation.set(

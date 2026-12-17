@@ -104,7 +104,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
   const river = createRiver(scene, u, traffic.wakes),
     lights = lamps(fleet),
     post = lens(renderer, u);
-  const run = (clocks.run ??= sequence());
+  const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
   const track = new T.Vector3();
   let trackedCar = -1;
   let w = 0,
@@ -173,6 +173,13 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     traffic.update(s);
     orb.visible = ui.showForm;
     const pos = fx.position(fx.time, w, h);
+    // Give the skyline room on a wide shot. Keep the pointer target
+    // registered to the projected sculpture as the camera pulls away.
+    const scale = 1 - (0.32 + 0.1 * portrait) * s.reveal;
+    pos.y -= h * 0.06 * portrait * s.reveal;
+    fx.area.y = pos.y / h;
+    fx.area.rx *= scale;
+    fx.area.ry *= scale;
     fx.animate(dt);
     // Pull the sculpture nearer as the camera tilts down. Keep its silhouette
     // above the water plane without changing its apparent size or hit area.
@@ -186,7 +193,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     u.strength.value = ui.showForm ? fx.energy : -3.2;
     orb.position.add(camera.position);
     orb.quaternion.copy(camera.quaternion);
-    orb.scale.setScalar(((frustum * fx.diameter) / (h * 4.85)) * (332 / drift));
+    orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     river.reflect(renderer, camera, w, h);
     post.render(scene, camera, s.focus);
