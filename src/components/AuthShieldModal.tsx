@@ -9,7 +9,7 @@ interface AuthShieldModalProps {
   isOpen: boolean;
   currentSession: UserSession | null;
   onClose: () => void;
-  onAuthenticated: (session: UserSession) => void;
+  onAuthenticated: (session: UserSession, isGuest?: boolean) => void;
 }
 
 const AVATAR_SWATCHES = [
@@ -103,7 +103,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
         return;
       }
 
-      onAuthenticated(loginData.session);
+      onAuthenticated(loginData.session, Boolean(loginData.isGuest ?? guest));
       onClose();
     } catch {
       setStatusText('');

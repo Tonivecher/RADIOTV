@@ -25,6 +25,7 @@ import {
 import { StationWordmark } from './components/StationWordmark';
 import { LinkLadder } from './components/living/LinkLadder';
 import { SlideLabel } from './components/living/SlideLabel';
+import type { AudioPreset } from './audio/dspEngine';
 import { updateReactiveAudioState } from './audio/reactiveTelemetry';
 import { resolveThemeForChannel } from './constants/ascii';
 import { REACTION_TO_ICON } from './constants/radio';
@@ -36,7 +37,8 @@ import { useLiveRadioState } from './hooks/useLiveRadioState';
 import { useMediaSession } from './hooks/useMediaSession';
 import { useRadioSession } from './hooks/useRadioSession';
 import { useI18n } from './i18n/I18nContext';
-import { ChatMessageItem, ReactionKind, WaveformMoment } from './types/radio';
+import { ChatMessageItem, ReactionKind, UserSession, WaveformMoment } from './types/radio';
+import { trackEvent, trackPageView } from './utils/analytics';
 import { describeSync } from './utils/radioState';
 import { safeStorage } from './utils/storage';
 
@@ -154,6 +156,28 @@ export const App: React.FC = () => {
   const { switchChannelState } = radioLive;
   const { prepareForChannelSwitch } = transport;
 
+  const viewRef = useRef<PlayerView>(view);
+  viewRef.current = view;
+  const dspBypassedRef = useRef<boolean>(dsp.isDspBypassed);
+  dspBypassedRef.current = dsp.isDspBypassed;
+  const prevPlayingRef = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    if (prevPlayingRef.current === null) {
+      prevPlayingRef.current = transport.isPlaying;
+      return;
+    }
+    if (prevPlayingRef.current === transport.isPlaying) {
+      return;
+    }
+    prevPlayingRef.current = transport.isPlaying;
+    trackEvent(transport.isPlaying ? 'radio_play' : 'radio_pause', {
+      channel_id: radioLive.channelIdRef.current,
+      view: viewRef.current,
+      dsp_enabled: !dspBypassedRef.current,
+    });
+  }, [transport.isPlaying, radioLive.channelIdRef]);
+
   // Every channel switch updates transport flags before React swaps <audio src>
   const selectChannel = useCallback(
     (next: string) => {
@@ -161,6 +185,11 @@ export const App: React.FC = () => {
       if (next === previous) {
         return;
       }
+      trackEvent('channel_switch', {
+        from_channel: previous,
+        to_channel: next,
+        view,
+      });
       if (view === 'studio' && ambient && !showBootloader && !reducedMotion) {
         portalNonceRef.current += 1;
         setPortalTransition({
@@ -259,9 +288,24 @@ export const App: React.FC = () => {
     if (next === 'waves' && view !== 'waves') wavesFrom.current = view;
     if (next === 'panorama') setWavesAvailable(null);
     else setVisited(true);
+    if (next !== view) {
+      trackEvent('view_change', {
+        view: next,
+        channel_id: radioLive.channelIdRef.current,
+      });
+      const virtualPath = next === 'panorama' ? '/' : `/#${next}`;
+      const pageLocation = `${window.location.origin}${window.location.pathname}${window.location.search}${next === 'panorama' ? '' : `#${next}`}`;
+      trackPageView({
+        page_path: virtualPath,
+        page_title: document.title,
+        page_location: pageLocation,
+        locale,
+        view: next,
+      });
+    }
     setView(next);
     if (!target) window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [view]);
+  }, [view, locale, radioLive.channelIdRef]);
 
   const enterWaves = useCallback(() => selectView('waves'), [selectView]);
   const exitWaves = useCallback(() => selectView(wavesFrom.current), [selectView]);
@@ -341,6 +385,10 @@ export const App: React.FC = () => {
       comment,
     });
     radioLive.applyMoment(data);
+    trackEvent('waveform_moment_drop', {
+      channel_id: radioLive.channelId,
+      reaction_type: reactionType,
+    });
   };
 
   const handleLikeMoment = async (momentId: number) => {
@@ -361,6 +409,9 @@ export const App: React.FC = () => {
       }
     );
     radioLive.applyMessage(data.message);
+    trackEvent('chat_message_send', {
+      channel_id: radioLive.channelId,
+    });
   };
 
   const handleReactToMessage = async (messageId: number, kind: ReactionKind) => {
@@ -398,6 +449,30 @@ export const App: React.FC = () => {
 
   const bootStateError = transport.audioSource ? '' : radioLive.stateError;
 
+  const handleDspBypass = useCallback(
+    (bypassed: boolean) => {
+      dsp.handleDspBypass(bypassed);
+      trackEvent('dsp_toggle', { enabled: !bypassed });
+    },
+    [dsp.handleDspBypass]
+  );
+
+  const handleSelectPreset = useCallback(
+    (preset: AudioPreset) => {
+      dsp.handleSelectPreset(preset);
+      trackEvent('dsp_preset_select', { preset_id: preset.id });
+    },
+    [dsp.handleSelectPreset]
+  );
+
+  const handleAuthenticated = useCallback(
+    (newSession: UserSession, isGuest = false) => {
+      radioSession.handleAuthenticated(newSession);
+      trackEvent('auth_complete', { is_guest: isGuest });
+    },
+    [radioSession.handleAuthenticated]
+  );
+
   const handleEnterEther = async (autoPlay: boolean): Promise<boolean> => {
     if (
       !transport.audioSource ||
@@ -422,6 +497,10 @@ export const App: React.FC = () => {
       bootVisibleRef.current = !previouslyEntered;
       return false;
     }
+    trackEvent('enter_ether', {
+      auto_play: autoPlay,
+      channel_id: radioLive.channelIdRef.current,
+    });
     return true;
   };
 
@@ -706,12 +785,12 @@ export const App: React.FC = () => {
                     <DspEqualizerConsole
                       isPlaying={transport.isPlaying}
                       isBypassed={dsp.isDspBypassed}
-                      onChangeBypass={dsp.handleDspBypass}
+                      onChangeBypass={handleDspBypass}
                       bands={dsp.bands}
                       macros={dsp.macros}
                       activePresetId={dsp.activePresetId}
                       customPresets={dsp.customPresets}
-                      onSelectPreset={dsp.handleSelectPreset}
+                      onSelectPreset={handleSelectPreset}
                       onChangeBand={dsp.handleBandChange}
                       onChangeMacro={dsp.handleMacroChange}
                       onSaveCustomPreset={dsp.handleSaveCustomPreset}
@@ -778,7 +857,7 @@ export const App: React.FC = () => {
               isOpen={radioSession.authModalOpen}
               currentSession={radioSession.session}
               onClose={() => radioSession.setAuthModalOpen(false)}
-              onAuthenticated={radioSession.handleAuthenticated}
+              onAuthenticated={handleAuthenticated}
             />
 
             {needsStudioFilm && ambient && <ambient.ChannelTransitionPortal

@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { trackEvent } from '../utils/analytics';
 import { safeStorage } from '../utils/storage';
 import {
   CHANNEL_TRANSLATIONS,
@@ -10,6 +11,27 @@ import {
   resolveInitialLocale,
   setCurrentLocaleModuleValue,
 } from './translations';
+
+const SITE_ORIGIN = 'https://radio.tonivecher.online';
+
+function syncDocumentSeoMetadata(locale: RadioLocale): void {
+  if (typeof document === 'undefined') {
+    return;
+  }
+  const strings = UI_STRINGS[locale];
+  document.documentElement.lang = locale;
+  document.title = strings.pageTitle;
+
+  const descriptionMeta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
+  if (descriptionMeta) {
+    descriptionMeta.content = strings.metaDescription;
+  }
+
+  const canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (canonicalLink) {
+    canonicalLink.href = locale === 'ru' ? `${SITE_ORIGIN}/?lang=ru` : `${SITE_ORIGIN}/`;
+  }
+}
 
 export interface I18nContextValue {
   locale: RadioLocale;
@@ -38,22 +60,25 @@ export function useI18n(): I18nContextValue {
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [locale, setLocaleState] = useState<RadioLocale>(() => {
     const initial = resolveInitialLocale();
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = initial;
-      document.title = UI_STRINGS[initial].pageTitle;
-    }
+    syncDocumentSeoMetadata(initial);
     return initial;
   });
 
   const setLocale = useCallback((next: RadioLocale) => {
-    setCurrentLocaleModuleValue(next);
-    setLocaleState(next);
-    safeStorage.setItem(LOCALE_STORAGE_KEY, next);
+    setLocaleState((prev) => {
+      if (prev !== next) {
+        trackEvent('language_switch', { from_locale: prev, to_locale: next });
+      }
+      setCurrentLocaleModuleValue(next);
+      safeStorage.setItem(LOCALE_STORAGE_KEY, next);
+      return next;
+    });
   }, []);
 
   const toggleLocale = useCallback(() => {
     setLocaleState((prev) => {
       const next: RadioLocale = prev === 'en' ? 'ru' : 'en';
+      trackEvent('language_switch', { from_locale: prev, to_locale: next });
       setCurrentLocaleModuleValue(next);
       safeStorage.setItem(LOCALE_STORAGE_KEY, next);
       return next;
@@ -62,8 +87,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     setCurrentLocaleModuleValue(locale);
-    document.documentElement.lang = locale;
-    document.title = UI_STRINGS[locale].pageTitle;
+    syncDocumentSeoMetadata(locale);
   }, [locale]);
 
   const value = useMemo<I18nContextValue>(

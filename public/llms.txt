@@ -1,0 +1,23 @@
+# ToniVecherRadio
+
+> ToniVecherRadio (Car 4:20) is a free, 24/7 live electronic music internet radio broadcasting three synchronized channels of deep-tech, tech, and deep house without tracklists.
+
+## URLs
+
+- English (default): https://radio.tonivecher.online/
+- Russian: https://radio.tonivecher.online/?lang=ru
+- Publisher: https://tonivecher.online
+
+## Live 24/7 Channels
+
+- **Main** (`ch-main`): Deep-tech and tech with a steady groove.
+- **Deep** (`ch-deep`): Deep house and warm low end, unhurried.
+- **DeepTech** (`ch-afterglow`): Late-night deep tech, darker and heavier.
+
+## Core Features
+
+- **Blind listening without tracklists**: Every broadcast set is anonymized so listeners experience mixes purely by sound without track ID spoilers.
+- **Synchronized 24/7 live clock**: All listeners hear the exact same timestamp in each channel's active set, with live drift resynchronization.
+- **10-band Web Audio DSP equalizer**: Client-side 10-band EQ, macro controls (sub-bass, warmth, air, glue), built-in and custom presets, and instant bypass.
+- **Live waveform markers & SSE chat**: Interactive waveform timeline where listeners drop timestamped reactions and comments, paired with real-time Server-Sent Events (SSE) chat.
+- **Interactive visual views**: Switch between Panorama, Studio, and audio-reactive 3D Waves without interrupting playback.

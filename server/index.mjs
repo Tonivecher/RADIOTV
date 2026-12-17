@@ -37,6 +37,7 @@ import {
   stopEdgeHealthMonitor,
 } from './mediaEdge.mjs';
 import { resolvePublicFile } from './static.mjs';
+import { serveSeoHtml } from './seo.mjs';
 import {
   REACTION_META,
   AVATAR_PALETTE,
@@ -91,6 +92,8 @@ const STATIC_MIME_TYPES = {
   '.otf': 'font/otf',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
 };
 
 const sseClients = new Set();
@@ -195,6 +198,7 @@ function sendJson(res, statusCode, data) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
+    'X-Robots-Tag': 'noindex, nofollow',
   });
   res.end(body);
 }
@@ -331,6 +335,7 @@ async function streamAudioFile(req, res, setRow) {
         Location: primary.url,
         'Cache-Control': 'no-store',
         'X-Radio-Transmission': setRow.short_code,
+        'X-Robots-Tag': 'noindex, nofollow',
       });
       return res.end();
     }
@@ -373,6 +378,7 @@ async function streamAudioFile(req, res, setRow) {
     isImmutable ? 'public, max-age=86400, immutable' : 'no-cache, no-transform'
   );
   res.setHeader('X-Radio-Transmission', setRow.short_code); // ASCII station id; localized copy belongs in JSON.
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('ETag', etag);
 
   const rangeHeader =
@@ -726,6 +732,7 @@ function handleRadioEvents(req, res, urlObj, ip) {
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
+    'X-Robots-Tag': 'noindex, nofollow',
   });
 
   const client = {
@@ -810,6 +817,7 @@ async function handleSpectrum(res, [, channel, setId, part]) {
       'Content-Type': 'application/octet-stream',
       'Content-Length': data.length,
       'Cache-Control': 'private, max-age=60',
+      'X-Robots-Tag': 'noindex, nofollow',
     });
     res.end(data);
   } catch {
@@ -1168,6 +1176,12 @@ async function dispatchRequest(req, res) {
     const streamSetMatch = /^\/api\/radio\/stream-set\/([^/]+)$/.exec(pathname);
     if (streamSetMatch) {
       return handleRadioStreamBySet(req, res, streamSetMatch);
+    }
+
+    if (pathname === '/' || pathname === '/index.html') {
+      if (await serveSeoHtml(req, res, PROJECT_ROOT, urlObj, setCorsHeaders)) {
+        return;
+      }
     }
 
     if (await handleStaticFile(req, res, pathname)) {

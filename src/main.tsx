@@ -3,11 +3,13 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { I18nProvider } from './i18n/I18nContext';
 import { UI_STRINGS, getCurrentLocale, resolveInitialLocale } from './i18n/translations';
+import { initAnalytics } from './utils/analytics';
 import './styles/themes.css';
 import './styles/player.css';
 
 document.documentElement.classList.add('js');
 resolveInitialLocale();
+initAnalytics();
 
 class StartupBoundary extends React.Component<
   { children: React.ReactNode },

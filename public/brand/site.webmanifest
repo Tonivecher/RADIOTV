@@ -1,5 +1,15 @@
 {
+  "id": "/",
   "name": "ToniVecherRadio",
+  "short_name": "ToniVecherRadio",
+  "description": "Three channels of deep-tech, tech, and deep house. Live broadcast and chat.",
+  "lang": "en",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#29251f",
+  "background_color": "#29251f",
+  "categories": ["music", "entertainment"],
   "icons": [
     {
       "src": "/brand/icon-192.png",
@@ -17,10 +27,5 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ],
-  "theme_color": "#29251f",
-  "background_color": "#29251f",
-  "display": "standalone",
-  "short_name": "ToniVecherRadio",
-  "description": "Three channels of deep-tech, tech, and deep house. Live broadcast and chat."
+  ]
 }

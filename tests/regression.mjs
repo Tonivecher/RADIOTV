@@ -38,6 +38,7 @@ const {
   sanitizeSetRow,
 } = await import('../server/db.mjs');
 const { resolvePublicFile } = await import('../server/static.mjs');
+const { renderSeoHtml } = await import('../server/seo.mjs');
 const {
   sanitizedAudioPath,
   hasFaststartMoovBeforeMdat,
@@ -656,4 +657,216 @@ test('changing forged XFF does not reset HTTP login limit', async () => {
     }
   }
   assert(limited);
+});
+
+test('SEO static crawlability assets and OG image are served with proper MIME types', async () => {
+  const robots = await fetch(`${base}/robots.txt`);
+  assert.equal(robots.status, 200);
+  assert(robots.headers.get('content-type')?.startsWith('text/plain'));
+  const robotsText = await robots.text();
+  assert(robotsText.includes('Disallow: /api/'));
+  assert(robotsText.includes('Sitemap: https://radio.tonivecher.online/sitemap.xml'));
+
+  const sitemap = await fetch(`${base}/sitemap.xml`);
+  assert.equal(sitemap.status, 200);
+  assert(sitemap.headers.get('content-type')?.startsWith('application/xml'));
+  const sitemapXml = await sitemap.text();
+  assert(sitemapXml.includes('<loc>https://radio.tonivecher.online/</loc>'));
+  assert(sitemapXml.includes('<loc>https://radio.tonivecher.online/?lang=ru</loc>'));
+  assert(sitemapXml.includes('hreflang="en"'));
+  assert(sitemapXml.includes('hreflang="ru"'));
+  assert(sitemapXml.includes('hreflang="x-default"'));
+
+  const llms = await fetch(`${base}/llms.txt`);
+  assert.equal(llms.status, 200);
+  assert(llms.headers.get('content-type')?.startsWith('text/plain'));
+  const llmsText = await llms.text();
+  assert(llmsText.includes('ToniVecherRadio'));
+  assert(llmsText.includes('Main'));
+  assert(llmsText.includes('Deep'));
+  assert(llmsText.includes('DeepTech'));
+
+  const og = await fetch(`${base}/brand/og-cover.jpg`);
+  assert.equal(og.status, 200);
+  assert.equal(og.headers.get('content-type'), 'image/jpeg');
+  const ogBytes = new Uint8Array(await og.arrayBuffer());
+  assert(ogBytes.length > 10_000, `Expected og-cover.jpg > 10KB, got ${ogBytes.length}`);
+  // JPEG SOI marker check (0xFF 0xD8)
+  assert.equal(ogBytes[0], 0xff);
+  assert.equal(ogBytes[1], 0xd8);
+
+  const indexNow = await fetch(`${base}/e84f9b2c71a04d6f8b3e5c1a9d7f204b.txt`);
+  assert.equal(indexNow.status, 200);
+  assert(indexNow.headers.get('content-type')?.startsWith('text/plain'));
+  const indexNowBody = await indexNow.text();
+  assert.equal(indexNowBody, 'e84f9b2c71a04d6f8b3e5c1a9d7f204b');
+});
+
+test('SSR SEO metadata serves EN default, RU localized HTML, valid JSON-LD, and noindex API headers', async () => {
+  const enRes = await fetch(`${base}/`);
+  assert.equal(enRes.status, 200);
+  assert(enRes.headers.get('content-type')?.startsWith('text/html'));
+  assert.equal(enRes.headers.get('x-robots-tag'), null);
+  const enHtml = await enRes.text();
+  assert(enHtml.includes('<html lang="en"'));
+  assert(enHtml.includes('<link rel="canonical" href="https://radio.tonivecher.online/"'));
+  assert(enHtml.includes('hreflang="en"'));
+  assert(enHtml.includes('hreflang="ru"'));
+  assert(enHtml.includes('hreflang="x-default"'));
+  assert(enHtml.includes('property="og:image" content="https://radio.tonivecher.online/brand/og-cover.jpg"'));
+  assert(enHtml.includes('name="twitter:card" content="summary_large_image"'));
+
+  const ldMatch = enHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  assert(ldMatch, 'Expected JSON-LD script tag in / HTML');
+  const ldJson = JSON.parse(ldMatch[1]);
+  assert.equal(ldJson['@context'], 'https://schema.org');
+  assert(Array.isArray(ldJson['@graph']) && ldJson['@graph'].length >= 4);
+
+  const ruRes = await fetch(`${base}/?lang=ru`);
+  assert.equal(ruRes.status, 200);
+  assert(ruRes.headers.get('content-type')?.startsWith('text/html'));
+  const ruHtml = await ruRes.text();
+  assert(ruHtml.includes('<html lang="ru"'));
+  assert(ruHtml.includes('<link rel="canonical" href="https://radio.tonivecher.online/?lang=ru"'));
+  assert(ruHtml.includes('property="og:locale" content="ru_RU"'));
+  assert(ruHtml.includes('Вагон 4:20'));
+  assert(ruHtml.includes('Слушай ToniVecherRadio 24/7'));
+
+  const healthRes = await fetch(`${base}/api/health`);
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+});
+
+test('renderSeoHtml injects validated GA4 + verification tags and rejects malicious IDs', () => {
+  const sampleHtml = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
+
+  const withGaAndVerify = renderSeoHtml(sampleHtml, {
+    locale: 'en',
+    env: {
+      RADIOTV_GA_MEASUREMENT_ID: 'G-TEST12345',
+      RADIOTV_GOOGLE_SITE_VERIFICATION: 'google-token-abc_123',
+      RADIOTV_YANDEX_VERIFICATION: 'yandex-token-456',
+    },
+  });
+  assert(
+    withGaAndVerify.includes('https://www.googletagmanager.com/gtag/js?id=G-TEST12345'),
+    'Expected gtag.js script with G-TEST12345'
+  );
+  assert(
+    withGaAndVerify.includes('window.__RADIOTV_CONFIG__={gaMeasurementId:"G-TEST12345"}'),
+    'Expected runtime __RADIOTV_CONFIG__ injection'
+  );
+  assert(
+    withGaAndVerify.includes('<meta name="google-site-verification" content="google-token-abc_123" />')
+  );
+  assert(
+    withGaAndVerify.includes('<meta name="yandex-verification" content="yandex-token-456" />')
+  );
+
+  const withMalicious = renderSeoHtml(sampleHtml, {
+    locale: 'en',
+    env: {
+      RADIOTV_GTM_ID: 'GTM-123"><script>alert(1)</script>',
+      RADIOTV_GA_MEASUREMENT_ID: 'G-123"><script>alert(1)</script>',
+      RADIOTV_YANDEX_METRIKA_ID: '12345;alert(1)',
+      RADIOTV_CLARITY_ID: 'abc"><script>alert(1)</script>',
+      RADIOTV_GOOGLE_SITE_VERIFICATION: 'bad"token><script>',
+      RADIOTV_YANDEX_VERIFICATION: 'bad token with spaces',
+      RADIOTV_BING_VERIFICATION: 'bad"bing><script>',
+    },
+  });
+  assert(!withMalicious.includes('googletagmanager.com/gtag/js'));
+  assert(!withMalicious.includes('googletagmanager.com/gtm.js'));
+  assert(!withMalicious.includes('googletagmanager.com/ns.html'));
+  assert(!withMalicious.includes('mc.yandex.ru'));
+  assert(!withMalicious.includes('clarity.ms/tag'));
+  assert(!withMalicious.includes('window.__RADIOTV_CONFIG__'));
+  assert(!withMalicious.includes('alert(1)'));
+  assert(!withMalicious.includes('google-site-verification'));
+  assert(!withMalicious.includes('yandex-verification'));
+  assert(!withMalicious.includes('msvalidate.01'));
+  assert(!withMalicious.includes('<!--RADIOTV_ANALYTICS_HEAD-->'));
+  assert(!withMalicious.includes('<!--RADIOTV_ANALYTICS_BODY-->'));
+});
+
+test('renderSeoHtml deduplicates GA4 when GTM is active and injects Metrika, Clarity, and Bing verification', () => {
+  const sampleHtml = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
+
+  const withGtmAndGa = renderSeoHtml(sampleHtml, {
+    locale: 'en',
+    env: {
+      RADIOTV_GTM_ID: 'GTM-TEST123',
+      RADIOTV_GA_MEASUREMENT_ID: 'G-TEST12345',
+    },
+  });
+  assert(
+    withGtmAndGa.includes('window.__RADIOTV_CONFIG__={gaMeasurementId:"G-TEST12345",gtmId:"GTM-TEST123"}'),
+    'Expected both gaMeasurementId and gtmId in __RADIOTV_CONFIG__'
+  );
+  assert(
+    withGtmAndGa.includes("https://www.googletagmanager.com/gtm.js?id="),
+    'Expected GTM loader script in head'
+  );
+  assert(
+    withGtmAndGa.includes('"GTM-TEST123"'),
+    'Expected GTM container ID in GTM loader'
+  );
+  assert(
+    withGtmAndGa.includes('function gtag(){dataLayer.push(arguments);}'),
+    'Expected gtag bridge before GTM snippet'
+  );
+  assert(
+    withGtmAndGa.includes(
+      '<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-TEST123" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>'
+    ),
+    'Expected GTM noscript iframe in body'
+  );
+  assert(
+    !withGtmAndGa.includes('googletagmanager.com/gtag/js'),
+    'Must not duplicate gtag/js when GTM is active'
+  );
+  assert(!withGtmAndGa.includes('<!--RADIOTV_ANALYTICS_BODY-->'));
+
+  const withFullExtraStack = renderSeoHtml(sampleHtml, {
+    locale: 'ru',
+    env: {
+      RADIOTV_YANDEX_METRIKA_ID: '12345678',
+      RADIOTV_CLARITY_ID: 'abc123def4',
+      RADIOTV_BING_VERIFICATION: 'BINGTOKEN123',
+    },
+  });
+  assert(
+    withFullExtraStack.includes(
+      'window.__RADIOTV_CONFIG__={yandexMetrikaId:"12345678",clarityId:"abc123def4"}'
+    ),
+    'Expected Metrika and Clarity IDs in __RADIOTV_CONFIG__'
+  );
+  assert(
+    withFullExtraStack.includes('https://mc.yandex.ru/metrika/tag.js'),
+    'Expected Yandex Metrika tag.js script'
+  );
+  assert(
+    withFullExtraStack.includes(
+      'ym(12345678,"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:true})'
+    ),
+    'Expected Yandex Metrika init with webvisor:true'
+  );
+  assert(
+    withFullExtraStack.includes(
+      '<noscript><div><img src="https://mc.yandex.ru/watch/12345678" style="position:absolute;left:-9999px;" alt="" /></div></noscript>'
+    ),
+    'Expected Yandex Metrika noscript watch pixel in body'
+  );
+  assert(
+    withFullExtraStack.includes('https://www.clarity.ms/tag/'),
+    'Expected Microsoft Clarity loader script'
+  );
+  assert(
+    withFullExtraStack.includes('"abc123def4"'),
+    'Expected Clarity project ID in Clarity snippet'
+  );
+  assert(
+    withFullExtraStack.includes('<meta name="msvalidate.01" content="BINGTOKEN123" />'),
+    'Expected Bing msvalidate.01 verification tag'
+  );
 });
