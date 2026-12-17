@@ -16,7 +16,8 @@ const prefilter = `
    gl_FragColor=vec4(a*.25,1.);
  }`;
 const final = `
- uniform sampler2D plate,glow;
+ uniform sampler2D plate,glow,depthMap;
+ uniform float portrait;
  uniform vec2 pitch;
  uniform float night;
  uniform vec4 rail;
@@ -36,6 +37,26 @@ const final = `
      rgb=rgb*.26+.23*(textureLod(plate,coord+.205*dv,0.).rgb+textureLod(plate,coord-.205*dv,0.).rgb)
                +.14*(textureLod(plate,coord+.41*dv,0.).rgb+textureLod(plate,coord-.41*dv,0.).rgb);
    }
+   // Use actual perspective depth to keep the performer, hands and booth in
+   // focus. Only gather distant samples, never bleed the silhouette onto glass.
+   if(portrait>.01){
+     float bg=smoothstep(.935,.982,texture2D(depthMap,coord).x);
+     if(bg>.01){
+       vec2 ray=vec2(1.,0.);
+       float radius=portrait*min(5.3,.0055/pitch.y);
+       vec3 acc=rgb;
+       float total=1.;
+       for(int i=0;i<12;i++){
+         ray=mat2(-.73737,.67549,-.67549,-.73737)*ray;
+         vec2 tap=coord+ray*pitch*radius*sqrt((float(i)+.5)/12.);
+         float w=smoothstep(.925,.983,textureLod(depthMap,tap,0.).x);
+         vec3 sampleColor=textureLod(plate,tap,0.).rgb;
+         w*=1.+dot(sampleColor,sampleColor)*.57;
+         acc+=sampleColor*w;total+=w;
+       }
+       rgb=mix(rgb,acc/total,bg*portrait);
+     }
+   }
    vec2 p=coord-.5;
    vec2 dx=vec2(1.,0.)*pitch,dy=vec2(0.,1.)*pitch;
    vec3 small=textureLod(glow,coord,.4).rgb;
@@ -53,7 +74,10 @@ const final = `
 export function lens(renderer, light) {
   const camera = new T.Camera(),
     geometry = new T.PlaneGeometry(2, 2);
-  const image = new T.WebGLRenderTarget(1, 1, { depthTexture: null, samples: 4 });
+  const image = new T.WebGLRenderTarget(1, 1, {
+    depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType),
+    samples: 4,
+  });
   const glow = new T.WebGLRenderTarget(1, 1, {
     depthBuffer: false,
     generateMipmaps: true,
@@ -62,6 +86,8 @@ export function lens(renderer, light) {
   const pitch = { value: new T.Vector2() };
   const u = {
     plate: { value: image.texture },
+    depthMap: { value: image.depthTexture },
+    portrait: { value: 0 },
     glow: { value: glow.texture },
     pitch,
     rail: { value: new T.Vector4() },
@@ -87,7 +113,8 @@ export function lens(renderer, light) {
       glow.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
       pitch.value.set(1 / w, 1 / h);
     },
-    render(scene, cam) {
+    render(scene, cam, focus) {
+      u.portrait.value = focus;
       const m = cam.matrixWorldInverse.elements,
         p = cam.projectionMatrix.elements;
       const focal = p[5] * image.height * 0.5;

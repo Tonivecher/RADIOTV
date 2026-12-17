@@ -205,16 +205,17 @@ export function createFleet(scene, light, invalidate) {
   scene.add(group);
   return {
     group,
+    subject: studios.subject,
     length,
     headlights,
     headCab: coaches[0],
     tailCab: coaches[count - 1],
     taillights: headlights.map(([x, y, z]) => [-length - x, y, z]),
     update(state, rate, radio = {}) {
-      studios.update(state, radio.beat ?? light.time.value * 2, radio);
       const { index, speed, trainX: distance } = state;
       sparks.update(state, rate);
       for (let i = 0; i < count; i++) pose(coaches[i], i, distance);
+      studios.update(state, radio.beat ?? light.time.value * 2, radio);
       material.visible = arrival.value > 0;
       material.transparent = arrival.value < 1;
       uniforms.route.value = liveries[index] ? index : 0;

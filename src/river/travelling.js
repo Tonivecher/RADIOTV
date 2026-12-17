@@ -50,7 +50,7 @@ function offset(t) {
   return cruise * t + gain * (integral(t, A, B) - integral(t, C, D));
 }
 
-// Two travelling portraits in a continuous orbit. The keys specify the
+// Three travelling portraits in a continuous orbit. The keys specify the
 // along-track distance and relative velocity, so the lens can coast at a
 // dancer's pace, then clear the wire before crossing the roof.
 function spline(keys, t) {
@@ -78,12 +78,14 @@ const track = [
   boundary(8.35),
   [11.1, -13.6, -1.3],
   [12.35, -15.08, -1.43],
-  [16, -41.8, -12.1],
-  [19.25, -85.35, -10.9],
-  [21.3, -96.8, -0.82],
-  [24, -98.4, -0.54],
-  [26, -100, -1.02],
-  boundary(27.5),
+  [16, -42, -13.1],
+  [19.42, -75.15, -3.1],
+  [20.52, -76.92, -0.74],
+  [21.72, -78.15, -2.02],
+  [23.84, -96.55, -15.15],
+  [25.68, -112.08, -0.89],
+  [27.17, -112.89, -0.86],
+  boundary(33),
 ];
 const nearKeys = [
   [7, 23.6, 1.8],
@@ -96,13 +98,17 @@ const nearKeys = [
   [16.1, 0, -6.7],
 ];
 const farKeys = [
-  [18, 9, 3],
-  [19, 10.5, -1],
-  [21.35, 4.91, -0.32],
-  [22.75, 4.79, 0.25],
-  [24.1, 6.42, 2.24],
-  [26, 18.55, 7.8],
-  [28, 30, 1.1],
+  [17.6, 8.15, 3.78],
+  [18.4, 9.18, -0.95],
+  [19.55, 5.79, -2.24],
+  [20.37, 4.65, -0.39],
+  [21.64, 5.29, 1.96],
+  [23.76, 11.84, 0.04],
+  [25.67, 5.5, -2.73],
+  [26.65, 4.68, -0.06],
+  [27.42, 5.31, 2.67],
+  [29.1, 21.63, 9.1],
+  [30.52, 26.4, -0.4],
 ];
 // Independent pan and tilt prevent a whip when the camera crosses a corner.
 const panKeys = [
@@ -116,14 +122,16 @@ const panKeys = [
   [13.2, -0.922, -0.162],
   [14.55, -1.233, -0.26],
   [16, -1.571, -0.172],
-  [18.55, -1.93, -0.15],
-  [21.35, -2.355, -0.044],
-  [23, -2.331, -0.022],
-  [24, -2.399, -0.14],
-  [25, -2.595, -0.205],
-  [26.6, -2.85, -0.179],
-  [28, -3.153, -0.226],
+  [17.55, -1.84, -0.206],
+  [19, -2.155, -0.16],
+  [20.42, -2.309, -0.037],
+  [21.67, -2.328, -0.044],
+  [23.68, -2.608, -0.2],
+  [25.54, -2.968, -0.154],
+  [26.8, -3.117, -0.099],
+  [28, -3.225, -0.119],
   [29, -3.38, -0.228],
+  [30.74, -3.8, -0.224],
 ];
 const tiltKeys = [
   [7, -0.043, -0.021],
@@ -131,12 +139,14 @@ const tiltKeys = [
   [10.65, -0.044, 0.003],
   [12.4, -0.072, -0.037],
   [15.9, -0.205, -0.002],
-  [19.15, -0.098, 0.041],
-  [21.6, 0.01, 0.025],
-  [22.75, 0.023, -0.006],
-  [25, -0.02, -0.015],
-  [27, -0.029, 0.001],
-  [28, -0.028, 0],
+  [19.29, -0.088, 0.041],
+  [20.95, -0.026, 0.023],
+  [22.8, -0.052, -0.043],
+  [24, -0.084, 0.008],
+  [25.9, -0.029, 0.028],
+  [27, -0.018, -0.01],
+  [28, -0.022, 0.001],
+  [30.74, -0.004, 0.012],
 ];
 const blend = (a, b, t) => a + (b - a) * t;
 export function sequence() {
@@ -167,9 +177,18 @@ export function sequence() {
     let eye = 3.55 + 10.1 * top - 9.32 * dive + 0.32 * Math.sin(phase * 2) + hand.y;
 
     const front = smooth((age - 8.38) / 2.15) * (1 - smooth((age - 13.32) / 2.51));
-    const rear = smooth((age - 18.01) / 3.04) * (1 - smooth((age - 24.7) / 2.92));
-    const close = front + rear;
-    if (age > 8.35 && age < 27.5) {
+    const rear = smooth((age - 17.73) / 2.14) * (1 - smooth((age - 21.71) / 2.15));
+    const tail = smooth((age - 23.86) / 1.95) * (1 - smooth((age - 27.53) / 1.94));
+    const close = front + rear + tail;
+    // Frame the waist, then drift to a face, leaving room for hands and the
+    // radio controls on portrait screens. No cuts or resets at the train gaps.
+    const first = smooth((age - 9.53) / 1.58) * (1 - smooth((age - 12.46) / 1.54));
+    const middle = smooth((age - 18.84) / 1.35) * (1 - smooth((age - 21.03) / 1.26));
+    const last = smooth((age - 24.79) / 1.32) * (1 - smooth((age - 27.06) / 1.31));
+    const focus = first + middle + last;
+    const soloist = age < 16 ? 0 : age < 23.8 ? 3 : 5;
+    const centre = 11.2 + soloist * 20.25;
+    if (age > 8.35 && age < 33) {
       const [x, v] = spline(track, age);
       cameraX = trainX + x + hand.x;
       cameraSpeed = speed + v;
@@ -177,7 +196,7 @@ export function sequence() {
     const a = age < 16;
     const pass = a
       ? smooth((age - 7) / 1.52) * (1 - smooth((age - 13.97) / 1.9))
-      : smooth((age - 18) / 1.3) * (1 - smooth((age - 25.75) / 2.04));
+      : smooth((age - 17.61) / 1.03) * (1 - smooth((age - 28.83) / 1.62));
     if (pass) {
       cameraZ = blend(
         cameraZ,
@@ -203,11 +222,11 @@ export function sequence() {
       hand.yaw +
       drag * aspect * 0.44 * Math.tan((field * Math.PI) / 360);
     const distance = Math.hypot(dx + follow * acquire, cameraZ);
-    const key = smooth((age - 7) / 1.32) * (1 - smooth((age - 26.32) / 1.59));
+    const key = smooth((age - 7) / 1.32) * (1 - smooth((age - 28.12) / 2.44));
     const yaw = orbit + delta * acquire;
     const panAt = (t) => {
       const side = 0.113 * smooth((t - 9.61) / 2.16) * (1 - smooth((t - 12.31) / 2.81));
-      const far = -0.11 * smooth((t - 18) / 3.45) * (1 - smooth((t - 24.65) / 3.22));
+      const far = -0.073 * smooth((t - 18) / 2.75) * (1 - smooth((t - 21.65) / 3.68));
       return spline(panKeys, t)[0] + mobile * (side + far);
     };
     const lens =
@@ -224,8 +243,12 @@ export function sequence() {
         spline(tiltKeys, age)[0],
         key
       ) + hand.tilt;
-    const aimDistance = Math.hypot(cameraX - trainX + (a ? 11.2 : 92.2), cameraZ);
-    eye = blend(eye, 5.147 - Math.tan(pitch) * aimDistance + hand.y, close);
+    const aimDistance = Math.hypot(cameraX - trainX + centre, cameraZ);
+    const dolly = first * smooth((age - 10.1) / 1.65) + middle * 0.79 + last * 0.94;
+    const framing =
+      1.29 + mobile * 0.45 - 0.36 * dolly + middle * 0.48 + (number % 3 === 2 ? first * 0.36 : 0);
+    const portraitFov = (360 / Math.PI) * Math.atan(framing / (2 * aimDistance));
+    eye = blend(eye, 5.147 + 0.49 * focus - Math.tan(pitch) * aimDistance + hand.y, close);
     return {
       index: number % 3,
       number,
@@ -243,8 +266,9 @@ export function sequence() {
       horizon: 0.514 + 0.045 * mobile,
       roll: hand.roll + 0.005 * Math.sin(2 * phase),
       arrival: smooth(age / 1.26) * smooth((LAP - GAP - age) / 0.35),
-      // Ease into a longer lens for the two portraits without touching the rail path.
-      fov: field - front * (3.4 - mobile * 1.8) - rear * (6.85 - mobile * 2.5),
+      fov: blend(field - 4.4 * close, portraitFov, focus),
+      focus,
+      soloist,
       close,
       overpass: top,
     };

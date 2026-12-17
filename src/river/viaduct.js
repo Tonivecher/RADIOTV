@@ -15,7 +15,7 @@ const fragment = `
  varying vec3 world,norm,albedo;
  varying float kind;
  uniform vec3 sun,zenith,haze,warm;
- uniform float night,arrival,railSpeed;
+ uniform float night,arrival,railSpeed,closeUp;
  uniform sampler2D patina;
  uniform vec2 consist;
  void main(){
@@ -23,6 +23,9 @@ const fragment = `
    float d=length(V);
    V/=d;
    float x=world.x,h=world.y,z=world.z;
+   // Move the bridge's near clip past the foreground mast on a close pass.
+   // Leave the train, wires, distant spans and reflections intact.
+   if(cameraPosition.y>0. && cameraPosition.z<0. && h>.6 && z< -2. && d<closeUp)discard;
    vec2 panel=abs(N.y)>.6?world.xz:(abs(N.z)>.65?world.xy:world.zy);
    vec3 aging=texture2D(patina,panel*vec2(.17,.18)).rgb;
    float spots=dot(aging,vec3(.31,.53,.16));
@@ -214,7 +217,12 @@ export function createBridge(scene, light, invalidate) {
   const mat = new T.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,
-    uniforms: { ...light, patina: { value: map }, consist: { value: range } },
+    uniforms: {
+      ...light,
+      closeUp: { value: 0 },
+      patina: { value: map },
+      consist: { value: range },
+    },
   });
   const parts = [span(true), span(false)].map((g, i) => {
     const m = new T.InstancedMesh(g, mat, i ? 62 : 10);
@@ -224,7 +232,8 @@ export function createBridge(scene, light, invalidate) {
   });
   const matrix = new T.Matrix4();
   return {
-    update(x, front, length) {
+    update(x, front, length, focus) {
+      mat.uniforms.closeUp.value = 19 * T.MathUtils.smoothstep(focus, 0.012, 0.22);
       range.set(front - length, front);
       const anchor = Math.floor(x / 32);
       for (let i = 0; i < parts.length; i++) {

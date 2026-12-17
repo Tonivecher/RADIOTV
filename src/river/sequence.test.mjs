@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { readCompany, dancer } from './company.js';
 import { Group, Vector3 } from 'three';
+import { harbourTraffic } from './traffic.js';
 import { pulseGrid, beatClock } from './beat.js';
 import { boothX, clearance, floorHeight, roofStudios } from './booth.js';
 import { wheelSparks } from './sparks.js';
@@ -273,13 +274,16 @@ const bytes = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.
 assert.throws(() => readCompany(bytes.slice(0, 100)), /Truncated/);
 const company = readCompany(bytes);
 const { position, surface, joints, weights } = company.mesh.attributes;
+assert.equal(company.mesh.index, company.distant.index);
+assert(company.distant.drawRange.count < company.mesh.index.count * 0.8);
+assert(company.distant.drawRange.count % 3 === 0);
 const soles = [];
 for (let i = 0; i < position.count; i++) {
   const w = weights.getX(i) + weights.getY(i) + weights.getZ(i) + weights.getW(i);
   assert(Math.abs(w - 1) < 1e-6, 'invalid skin weights');
   if (surface.getX(i) === 4) soles.push(i);
 }
-assert(soles.length > 0 && company.tracks.length === 4);
+assert(soles.length > 0 && company.tracks.length === 7);
 const poses = new Set(),
   looks = new Set();
 const probe = new Vector3(),
@@ -290,7 +294,7 @@ for (let id = 0; id < 7; id++) {
   looks.add(actor.mesh.material.uniforms.portrait.value);
   actor.update(0, 0.8, 0.2, 0);
   poses.add(actor.rig[5].elements.join(','));
-  if (id < 4) {
+  {
     // Include fractional sample times and the closure of every individual take.
     const beats = company.tracks[id].size / company.rate;
     for (let i = 0; i <= beats * 3; i++) {
@@ -331,7 +335,7 @@ for (let id = 0; id < 7; id++) {
   }
   actor.dispose();
 }
-assert.equal(looks.size, 6);
+assert.equal(looks.size, 7);
 assert.equal(poses.size, 7);
 let released = 0;
 const ensemble = roofStudios(
@@ -343,6 +347,7 @@ const ensemble = roofStudios(
       dispose() {
         released++;
         company.mesh.dispose();
+        company.distant.dispose();
       },
     },
   }
@@ -358,5 +363,66 @@ ensemble.dispose();
 assert.equal(released, 1);
 assert(cars.every((c) => !c.children.length));
 console.log(
-  'Roof portraits: six looks, seven dancers, four motion loops, shoe contact and shared mesh verified'
+  'Roof portraits: seven looks, seven independent motion loops, shoe contact and shared mesh verified'
 );
+
+// Exercise the full shots, including the hand-off between carriages. Each
+// performer takes the lead once per seven passes from each of three angles.
+const leads = new Map();
+for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
+  const run = sequence();
+  for (let lap = 0; lap < 7; lap++) {
+    let active = false,
+      oldZoom = run(lap * LAP, aspect).fov;
+    const picks = [];
+    for (let frame = 0; frame < 60 * LAP; frame++) {
+      const s = run(lap * LAP + frame / 60, aspect);
+      assert(s.fov > 6 && s.fov < 49);
+      assert(Math.abs(s.fov - oldZoom) < 0.62, 'abrupt lens change');
+      oldZoom = s.fov;
+      if (s.focus === 1 && !active) {
+        picks.push(s.soloist);
+        const actor = (s.number + s.soloist) % 7;
+        if (aspect === 1.6) leads.set(actor, (leads.get(actor) || 0) + 1);
+      }
+      active = s.focus === 1;
+      if (!active) continue;
+      const depth = Math.hypot(s.cameraX - s.trainX + boothX + s.soloist * 20.25, s.cameraZ);
+      const span = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
+      assert(span > 0.9 && span < 2.1 && s.visible && s.arrival === 1);
+    }
+    assert.deepEqual(picks, [0, 3, 5]);
+  }
+}
+assert.equal(leads.size, 7);
+assert([...leads.values()].every((count) => count === 3));
+console.log('Tracking shots: three continuous visits per lap at four aspect ratios');
+
+const port = new Group();
+const traffic = harbourTraffic(port, u);
+const aircraft = port.getObjectByName('River helicopter');
+const ships = ['Night ferry', 'Launch'].map((name) => port.getObjectByName(name));
+const run = sequence();
+let flightCount = 0,
+  airborne = false;
+for (let tick = 0; tick < 6 * LAP * 10; tick++) {
+  const t = tick / 10,
+    s = run(t, 1.6);
+  u.time.value = t;
+  u.origin.value = 3200 * Math.floor((s.cameraX + 1600) / 3200);
+  traffic.update(s);
+  if (!airborne && aircraft.visible) flightCount++;
+  airborne = aircraft.visible;
+  if (airborne) assert(aircraft.position.y > 20);
+  for (const [i, boat] of ships.entries()) {
+    const wake = traffic.wakes[i];
+    assert.equal(wake.x, boat.position.x);
+    assert.equal(wake.y, boat.position.z);
+    assert(Math.abs(boat.position.z) > 34 && Math.abs(boat.position.z) < 150);
+    assert(Math.abs(boat.position.y - u.waterY.value) < 0.09);
+  }
+}
+assert.equal(flightCount, 3);
+traffic.dispose();
+assert(!port.children.length);
+console.log('Traffic: flight intervals, waterline, wake positions, origin shifts and disposal');

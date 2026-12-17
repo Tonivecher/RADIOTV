@@ -1,34 +1,38 @@
 import * as T from 'three';
 import { costumeVertex, costumeFragment } from './costume.js';
 
-// Shared, retargeted female skeleton and four dance takes, adapted from
+// Shared, retargeted female skeleton and seven dance takes, adapted from
 // Microsoft Rocketbox (MIT, see cast/LICENSE.txt). Metres, Y up, +Z forward.
 // Mesh indices in the file refer to a single palette for all seven carriages.
-const joints = 32;
+const joints = 42;
 const stride = 7; // quaternion, then world-space joint origin
 const scale = 1 / 10000;
+// Each performer has one complete take. Positive swing delays the offbeat,
+// negative swing anticipates it. Downbeats remain nailed to the audio clock.
 const programs = [
-  // take, beat offset, costume, stature, hip width
-  [0, 28, 3, 1.03, 1],
-  [1, 21, 1, 0.99, 0.98],
-  [2, 14, 0, 1.01, 1.035],
-  [3, 23, 4, 1.02, 0.96],
-  [1, 5, 5, 1.025, 1.025],
-  [0, 4, 2, 1.015, 0.975],
-  [2, 34, 3, 1, 1.02],
+  // starting beat, height, build, swing, weight, eye centre (px), pupil span, mouth line
+  [9, 1.02, 1.04, 0.045, 0.97, 217, 626, 136, 779],
+  [21, 0.99, 1.015, 0.082, 0.72, 665, 188, 137, 342],
+  [14, 1.01, 1.065, -0.035, 1.17, 222, 199, 139, 354],
+  [23, 1.025, 1, 0.018, 0.62, 667, 623, 144, 776],
+  [5, 1.015, 1.055, 0.055, 0.89, 1111, 621, 141, 772],
+  [4, 1, 1.025, -0.052, 1.05, 1110, 190, 135, 338],
+  [34, 1.025, 1.045, 0.064, 1.1, 1553, 194, 139, 343],
 ];
+const headerWords = 6 + programs.length;
+const headerBytes = Uint32Array.BYTES_PER_ELEMENT * headerWords;
 
 export function readCompany(bytes) {
   // Little-endian header, interleaved vertices, indices, bind origins, tracks.
   const [signature, count, indexCount, bones, takes, rate, ...sizes] = new Uint32Array(
     bytes,
     0,
-    10
+    headerWords
   );
   if (
-    signature !== 0x32445452 ||
+    signature !== 0x33445452 ||
     bones !== joints ||
-    takes !== 4 ||
+    takes !== programs.length ||
     !rate ||
     count > 65535 ||
     !count ||
@@ -38,15 +42,15 @@ export function readCompany(bytes) {
   )
     throw new Error('Bad dance header');
   const end =
-    40 +
+    headerBytes +
     22 * count +
     indexCount * 2 +
     6 * bones +
     sizes.reduce((n, t) => n + t * bones * stride * 2, 0);
   if (end > bytes.byteLength) throw new Error('Truncated dance data');
   const mesh = new T.BufferGeometry();
-  const raw8 = new T.InterleavedBuffer(new Uint8Array(bytes, 40, count * 22), 22);
-  const raw16 = new T.InterleavedBuffer(new Int16Array(bytes, 40, count * 11), 11);
+  const raw8 = new T.InterleavedBuffer(new Uint8Array(bytes, headerBytes, count * 22), 22);
+  const raw16 = new T.InterleavedBuffer(new Int16Array(bytes, headerBytes, count * 11), 11);
   const attr = (name, buffer, length, offset, normalized = false) =>
     mesh.setAttribute(name, new T.InterleavedBufferAttribute(buffer, length, offset, normalized));
   attr('position', raw16, 3, 0);
@@ -55,7 +59,7 @@ export function readCompany(bytes) {
   attr('uv', raw16, 2, 5);
   attr('joints', raw8, 4, 14);
   attr('weights', raw8, 4, 18, true);
-  let o = 40 + count * 22;
+  let o = headerBytes + count * 22;
   mesh.setIndex(new T.BufferAttribute(new Uint16Array(bytes, o, indexCount), 1));
   o += 2 * indexCount;
   const bind = new Int16Array(bytes, o, 3 * bones);
@@ -77,7 +81,18 @@ export function readCompany(bytes) {
     return { size, clip };
   });
   mesh.boundingSphere = new T.Sphere(new T.Vector3(0, 1.08, 0), 1.54);
-  return { mesh, bind, rate, tracks };
+  // Fine flyaways are packed last. Both levels point to the same GPU
+  // attributes and index buffer. A distant actor skips those triangles.
+  let coarseCount = indexCount;
+  while (coarseCount && raw8.array[mesh.index.array[coarseCount - 1] * 22 + 9] === 7)
+    coarseCount -= 3;
+  const distant = new T.BufferGeometry();
+  for (const [name, attribute] of Object.entries(mesh.attributes))
+    distant.setAttribute(name, attribute);
+  distant.setIndex(mesh.index);
+  distant.setDrawRange(0, coarseCount);
+  distant.boundingSphere = mesh.boundingSphere;
+  return { mesh, distant, bind, rate, tracks };
 }
 
 export async function loadCompany(signal) {
@@ -117,20 +132,22 @@ export async function loadCompany(signal) {
     atlas,
     dispose() {
       group.mesh.dispose();
+      group.distant.dispose();
       atlas.dispose();
     },
   };
 }
 
 export function dancer(id, company, light) {
-  const [take, offset, look, height, width] = programs[id];
-  const { size, clip } = company.tracks[take];
+  const [offset, height, width, swing, weight, px, py, span, lip] = programs[id];
+  const { size, clip } = company.tracks[id];
   const { rate, bind } = company;
   const rig = Array.from({ length: joints }, () => new T.Matrix4());
   const uniforms = {
     ...light,
     rig: { value: rig },
-    portrait: { value: look },
+    portrait: { value: id },
+    features: { value: new T.Vector4(px, py, span, lip) },
     atlas: { value: company.atlas },
     trail: { value: new T.Vector2() },
     motion: { value: new T.Vector4() },
@@ -149,8 +166,14 @@ export function dancer(id, company, light) {
     next = new T.Quaternion(),
     bindPoint = new T.Vector3();
   const feet = [new T.Vector3(), new T.Vector3()];
-  function update(beat, energy, accent, heading) {
-    const t = beat + offset;
+  const eyes = new T.Vector3();
+  const gaze = new T.Quaternion(),
+    pivot = new T.Vector3(),
+    delta = new T.Matrix4();
+  const turn = new T.Euler(0, 0, 0, 'YXZ');
+  function update(beat, energy, accent, heading, attention = 0, distance = 0) {
+    mesh.geometry = distance > 21 ? company.distant : company.mesh;
+    const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
     const frame = (t * rate) % size;
     const first = Math.floor(frame),
       fraction = frame - first;
@@ -197,15 +220,35 @@ export function dancer(id, company, light) {
     uniforms.trail.value.set(lag(0), lag(2));
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);
-    uniforms.motion.value.set(phase, energy, accent, breathe);
+    uniforms.motion.value.set(phase, energy, accent * weight, breathe);
     const eye = Math.sin(t * 0.895 + id * 3.1 + 0.44 * Math.sin(0.527 * t));
     uniforms.reaction.value.set(
-      T.MathUtils.smoothstep(eye, 0.991, 1),
+      T.MathUtils.smoothstep(eye, 0.977, 0.998),
       Math.sin(t * 0.62 + id),
       Math.cos(phase * 0.5 - 0.32),
       id * 0.95
     );
     mesh.rotation.y = heading + 0.14 * Math.sin(t * 0.267 + id) + 0.065 * breathe;
+    // Keep a little eye contact during a tracking shot, but let the head
+    // follow the recorded choreography through full turns.
+    if (attention > 0) {
+      const skull = rig[5],
+        m = skull.elements;
+      const yaw = Math.atan2(m[8], m[10]);
+      const pitch = Math.asin(T.MathUtils.clamp(m[9], -1, 1));
+      const follow = attention * (0.66 + 0.15 * breathe);
+      turn.set(pitch * follow, -Math.sin(yaw) * follow, 0.027 * follow * Math.sin(phase / 4));
+      gaze.setFromEuler(turn);
+      pivot.fromArray(bind, 15).multiplyScalar(scale).applyMatrix4(skull);
+      bindPoint.copy(pivot).applyQuaternion(gaze);
+      delta.makeRotationFromQuaternion(gaze).setPosition(pivot.sub(bindPoint));
+      skull.premultiply(delta);
+    }
+    eyes
+      .set(0, 1.61, 0.043)
+      .applyMatrix4(rig[5])
+      .multiply(mesh.scale)
+      .applyQuaternion(mesh.quaternion);
     for (let i = 0; i < 2; i++) {
       const bone = 8 + i * 13;
       feet[i].fromArray(bind, bone * 3).multiplyScalar(scale);
@@ -213,5 +256,5 @@ export function dancer(id, company, light) {
       feet[i].applyMatrix4(rig[bone]).multiply(mesh.scale).applyQuaternion(mesh.quaternion);
     }
   }
-  return { mesh, rig, feet, update, dispose: () => material.dispose() };
+  return { mesh, rig, feet, eyes, update, dispose: () => material.dispose() };
 }

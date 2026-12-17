@@ -2,6 +2,7 @@ import * as T from 'three';
 import { createFleet } from './fleet.js';
 import { createBridge } from './viaduct.js';
 import { createCity } from './city.js';
+import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence } from './travelling.js';
@@ -99,10 +100,13 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
   const bridge = createBridge(scene, u, invalidate),
     city = createCity(scene, u),
     fleet = createFleet(scene, u, invalidate);
-  const river = createRiver(scene, u),
+  const traffic = harbourTraffic(scene, u);
+  const river = createRiver(scene, u, traffic.wakes),
     lights = lamps(fleet),
     post = lens(renderer, u);
   const run = (clocks.run ??= sequence());
+  const track = new T.Vector3();
+  let trackedCar = -1;
   let w = 0,
     h = 0,
     drag = 0,
@@ -144,18 +148,38 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     advance(ui.reduced ? 10 : dt, fx.time, radio.ch, portrait, fx.skyTime);
     u.arrival.value = s.arrival;
     camera.position.set(x, s.eye, s.cameraZ);
-    camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
-    camera.fov = s.fov;
-    camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
-    camera.updateMatrixWorld(true);
     fleet.group.visible = s.visible;
     fleet.group.position.set(front, 0, 0);
     if (s.visible) {
       fleet.update(s, fx.rate, radio);
       lights.update(s);
     }
-    bridge.update(x, front, fleet.length);
+    // Dampen the head movement in carriage space. Filtering world positions
+    // would lag behind by metres at train speed, especially on slower phones.
+    let yaw = s.angle,
+      pitch = s.pitch;
+    if (s.focus > 0) {
+      if (trackedCar !== s.soloist) track.copy(fleet.subject);
+      trackedCar = s.soloist;
+      track.lerp(fleet.subject, 1 - Math.exp(-dt * 6.4));
+      const dx = x - front - track.x,
+        dz = s.cameraZ - track.z;
+      const distance = Math.hypot(dx, dz);
+      const span = 2 * Math.tan((s.fov * Math.PI) / 360);
+      const panTo = Math.atan2(dx, dz) + span * aspect * ((1 - portrait) * 0.053 + pan * 0.15);
+      const rise =
+        Math.atan2(track.y - s.eye, distance) -
+        (s.horizon - (s.soloist === 3 ? 0.274 : 0.326) - portrait * 0.045) * span;
+      yaw += s.focus * Math.atan2(Math.sin(panTo - yaw), Math.cos(panTo - yaw));
+      pitch += s.focus * (rise - pitch);
+    } else trackedCar = -1;
+    camera.rotation.set(pitch, yaw, s.roll, 'YXZ');
+    camera.fov = s.fov;
+    camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
+    camera.updateMatrixWorld(true);
+    bridge.update(x, front, fleet.length, s.focus);
     city.update(camera);
+    traffic.update(s);
     orb.visible = ui.showForm;
     const pos = fx.position(fx.time, w, h);
     fx.animate(dt);
@@ -174,7 +198,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     orb.scale.setScalar(((frustum * fx.diameter) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     river.reflect(renderer, camera, w, h);
-    post.render(scene, camera);
+    post.render(scene, camera, s.focus);
   }
   canvas.addEventListener('webglcontextrestored', invalidate);
   return {
@@ -189,6 +213,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
       disposeSky();
       lights.dispose();
       river.dispose();
+      traffic.dispose();
       city.dispose();
       bridge.dispose();
       fleet.dispose();

@@ -23,13 +23,13 @@ const frame = `
   varying vec3 local,world,n,c;
   varying float type;
   uniform vec3 warm,zenith,haze,sun;
-  uniform float arrival,night,energy;
+  uniform float arrival,night,energy,time,roomId;
   uniform vec3 accent;
   uniform vec4 feet;
   void main(){
     vec3 N=normalize(n),V=normalize(cameraPosition-world);
     vec3 R=reflect(-V,N);
-    float edge=pow(1.-abs(dot(V,N)),3.);
+    float edge=pow(max(0.,1.-abs(dot(V,N))),3.);
     vec3 lit=c*(.35+.24*(1.+N.y)+max(0.,dot(N,sun))*.45*warm);
     vec3 col=lit+mix(haze,zenith,.52)*(.115+edge*.24)+.19*pow(max(0.,dot(R,sun)),28.)*warm;
     if(type>.5&&type<1.5){
@@ -37,9 +37,17 @@ const frame = `
       float ring=length(uv);
       float halo=exp(-abs(ring-.973)*6.);
       float stripe=1.-smoothstep(.007,.019,abs(ring-.973));
+      float az=atan(uv.x,uv.y);
+      float spoke=cos(az*36.+time*.22+roomId);
       float rib=.5+.5*cos(uv.x*27.);
+      float groove=(.5+.5*sin(ring*131.))*(1.-smoothstep(.018,.056,fwidth(ring)));
+      float brass=exp(-106.*abs(ring-1.189))+.46*exp(-141.*abs(ring-.841));
+      float fan=exp(-28.*abs(ring-1.09))*(.49+.39*spoke);
+      float inlay=exp(-87.*abs(abs(uv.x)-1.701+.29*cos(uv.y*1.7)));
       float shadow=exp(-dot(uv,uv)*3.2);
       col=lit*(.9+.08*rib)+accent*(.08+halo*.24+stripe*(.6+.23*energy));
+      col+=vec3(.69,.46,.23)*(brass+.52*inlay)+accent*fan*(.57+.32*energy);
+      col+=vec3(.061,.047,.046)*groove*(1.-smoothstep(.78,.97,ring));
       vec2 left=uv-feet.xy,right=uv-feet.zw;
       float shoe=min(dot(left,left),dot(right,right));
       col*=1.-.44*shadow;
@@ -49,7 +57,29 @@ const frame = `
       col+=accent*.12*exp(-abs(1.33-abs(uv.y))*8.);
     }
     if(type>1.5&&type<2.5)col=accent*(1.04+.23*energy)+.17*warm;
-    if(type>2.5)col=vec3(1.,.86,.64)*(1.+.18*energy);
+    if(type>2.5&&type<3.5)col=vec3(1.,.86,.64)*(1.+.18*energy);
+    if(type>3.5&&type<4.5){
+      float reflection=.23+.62*smoothstep(-.24,.45,R.y)+.11*sin(R.y*45.);
+      float spec=pow(max(0.,cos(R.x*3.4+R.z*2.7+R.y)),16.);
+      col=c*reflection+edge*accent*.35+spec*vec3(.59,.51,.39);
+    }
+    if(type>4.5&&type<5.5){
+      // A recessed turntable over the floor, with concentric light diffusers.
+      float r=length(local.xz);
+      float az=atan(local.z,local.x);
+      float wave=sin(az*(3.+mod(roomId,3.))+time*.47+roomId);
+      float louvers=.5+.5*cos(az*48.);
+      float line=exp(-abs(r-.784-.049*wave)*49.);
+      float rim=exp(-abs(r-1.009)*65.)+.51*exp(-abs(r-.605)*56.);
+      col=vec3(.045,.044,.058)+accent*(line*(.89+.31*energy)+rim);
+      col+=vec3(1.,.79,.54)*(.25+.75*louvers)*exp(-abs(r-.927)*17.);
+      col+=.61*vec3(1.,.86,.69)*(1.-smoothstep(.235,.278,r));
+    }
+    if(type>5.5){
+      float r=local.y*1.36+time*.29+roomId;
+      float bank=.72+.28*sin(r);
+      col=accent*bank*(.88+.23*energy)+vec3(.23,.129,.054);
+    }
     col=mix(col,haze,1.-exp(-.0038*max(0.,length(world-cameraPosition)-29.)));
     gl_FragColor=vec4(col,arrival);
   }`;
@@ -65,7 +95,7 @@ const glass = `
   varying vec3 world,n;
   varying vec2 coord;
   uniform vec3 warm,haze,zenith,sun,accent;
-  uniform float night,arrival,time;
+  uniform float night,arrival,time,focus;
   void main(){
     vec3 V=normalize(cameraPosition-world);
     vec3 N=normalize(n);
@@ -96,6 +126,9 @@ const glass = `
     col+=vec3(.22,.31,.36)*lobe+vec3(.38,.56,.58)*seam;
     alpha+=.058*pane+.08*lobe+.16*seam;
     if(!gl_FrontFacing){alpha=.32+.13*gasket;col=vec3(.032,.067,.107)+accent*.081+vec3(.08,.14,.22)*strip;}
+    // Hold the view through both panes on a close pass. Edge reflections
+    // survive the transition, without a moving flare across the eyes.
+    alpha*=1.-focus*(.69-.37*gasket);
     gl_FragColor=vec4(col,min(.77,alpha)*arrival);
   }`;
 
@@ -149,6 +182,60 @@ function pavilion() {
         b.box(i * 0.757, h - 0.035, 0.045, 0.153, 0.022, 0.097, chrome, 3);
       }
   }
+  // Three concentric brass arches at the sides of each clear sight line.
+  // Bake the canopy, rails and ribs into one buffer shared by all cars.
+  const brass = 0xb78b59;
+  const disc = new T.CylinderGeometry(1, 1, 1, 64);
+  b.add(disc, 0, h - 0.049, 0, 1.083, 0.062, 1.083, brass, 4);
+  b.add(disc, 0, h - 0.087, 0, 1.045, 0.019, 1.045, rubber, 5);
+  b.add(disc, 0, h + 0.089, 0, 1.053, 0.022, 1.053, rubber, 5);
+  disc.dispose();
+  for (const sign of [-1, 1]) {
+    for (let k = 0; k < 3; k++) {
+      const radius = 0.49 + 0.119 * k;
+      const path = [];
+      for (let j = 0; j <= 12; j++) {
+        const a = (Math.PI * 0.5 * j) / 12;
+        path.push(
+          new T.Vector3(
+            sign * (1.421 + radius * Math.sin(a)),
+            h - 0.069 - 0.49 + radius * 0.79 * Math.cos(a) - 0.082 * k,
+            0
+          )
+        );
+      }
+      const foot = path.at(-1);
+      path.push(new T.Vector3(foot.x, 0.46, 0));
+      for (let j = 1; j <= 9; j++) {
+        const a = (Math.PI * 0.5 * j) / 9;
+        path.push(
+          new T.Vector3(foot.x - sign * 0.38 * (1 - Math.cos(a)), 0.46 - 0.38 * Math.sin(a), 0)
+        );
+      }
+      const arc = new T.TubeGeometry(
+        new T.CatmullRomCurve3(path),
+        42,
+        k === 1 ? 0.018 : 0.033,
+        6,
+        false
+      );
+      for (const z of [-1.242, 1.242]) b.add(arc, 0, 0, z, 1, 1, 1, brass, k === 1 ? 6 : 4);
+      arc.dispose();
+    }
+    for (let j = -5; j <= 5; j++) {
+      const z = j * 0.21,
+        len = 0.137 + 0.35 * (0.5 + 0.5 * Math.cos(z * 5.36));
+      b.box(2.217 * sign, 0.105 + len / 2, z, 0.036, len + 0.06, 0.043, brass, 4);
+      b.box(2.186 * sign, 0.105 + len / 2, z, 0.017, len, 0.018, chrome, 6);
+    }
+    for (const z of [-1, 1]) {
+      b.box(sign * 2.198, 0.248, z * 1.199, 0.186, 0.33, 0.15, brass, 4);
+      b.box(sign * 2.18, h - 0.216, z * 1.204, 0.21, 0.23, 0.167, brass, 4);
+      b.box(sign * 2.209, h * 0.5, z * 1.281, 0.073, 2.22, 0.044, rubber);
+    }
+    b.box(0, -0.116, sign * 1.424, w + 0.059, 0.026, 0.027, brass, 4);
+    b.box(0, h + 0.079, sign * 1.328, w - 0.075, 0.026, 0.047, brass, 4);
+  }
   return b.geometry();
 }
 const tones = [
@@ -168,11 +255,14 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
     room.position.set(-boothX, floorHeight, 0);
     if (car.scale.x < 0) room.scale.x = -1;
     room.name = 'Dance cabin ' + (i + 1);
+    room.updateMatrix();
     const uniforms = {
       ...light,
       feet: { value: new T.Vector4() },
       accent: { value: new T.Vector3(...tones[i]) },
       energy: { value: 0 },
+      focus: { value: 0 },
+      roomId: { value: i },
     };
     const frameMat = new T.ShaderMaterial({
       vertexShader: vertex,
@@ -195,7 +285,9 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
     car.add(room);
     return { actor, frameMat, glassMat, room, uniforms };
   });
-  const shoe = new T.Vector3();
+  const shoe = new T.Vector3(),
+    subject = new T.Vector3(),
+    defaultEyes = new T.Vector3(0, 1.61, 0);
   let cast = -1,
     company = castAssets;
   const controller = new AbortController();
@@ -223,6 +315,7 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
       });
   }
   return {
+    subject,
     update(s, beat, r) {
       // Change the pairing only in the seven-second interval between trains.
       if (cast !== s.number) {
@@ -244,8 +337,20 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         room.visible = s.arrival > 0.001;
         if (!room.visible) continue;
         // Performers use opposite sides of the glass as the train passes.
-        const look = i < 2 ? -0.31 : Math.PI + 0.54;
-        actor.update(beat, energy, accent, look);
+        let look = i < 2 ? -0.31 : Math.PI + (i === 5 ? 0.04 : 0.54);
+        const attention = s.soloist === i ? s.focus : 0;
+        uniforms.focus.value = attention;
+        const relative =
+          s.cameraX - s.trainX - room.position.x * coaches[i].scale.x - coaches[i].position.x;
+        if (attention) {
+          const angle = Math.atan2(relative, s.cameraZ);
+          look += attention * Math.sin(angle - look) * 0.82;
+        }
+        actor.update(beat, energy, accent, look, attention, Math.hypot(relative, s.cameraZ));
+        if (attention) {
+          subject.copy(actor.eyes || defaultEyes);
+          subject.applyMatrix4(room.matrix).applyMatrix4(coaches[i].matrix);
+        }
         for (const side of [0, 1]) {
           if (actor.feet) shoe.copy(actor.feet[side]);
           else

@@ -55,6 +55,7 @@ const vertexShader = `
 const fragmentShader = `
   uniform sampler2D planar, ripples;
   uniform vec3 warm,zenith,haze,sun;
+  uniform vec4 ships[2];
   uniform float time,night,waterY,bank,origin;
   varying vec3 pos;
   varying vec4 projected;
@@ -142,11 +143,25 @@ const fragmentShader = `
       float froth=wake(p,497.,5.4,-95.,f.z)+wake(p,858.,-4.7,-68.,f.z)+wake(p,256.,6.2,-114.,f.z);
       result+=froth*mix(vec3(.44,.418,.392),vec3(.16,.211,.32),night);
     }
+    for(int i=0;i<2;i++){
+      vec4 hull=ships[i];
+      vec2 uv=vec2((hull.x-p.x)*hull.z,abs(p.y-hull.y));
+      float side=hull.w*.19;
+      float travel=uv.x+hull.w;
+      if(travel>0.&&travel<157.&&uv.y<51.){
+        float spread=travel*.234;
+        float crest=uv.y-spread-.83*f.z;
+        float foam=exp(-abs(crest)/(.5+travel*.016))*(.67+.33*sin(crest*4.8+a.z));
+        foam+=exp(-uv.y*.39)*smoothstep(hull.w*1.52,hull.w*2.15,travel)*1.41;
+        result*=1.-.49*(1.-smoothstep(side,side+1.24,uv.y))*(1.-smoothstep(hull.w,hull.w+2.,abs(uv.x)));
+        result+=foam*(.85+.36*f.z)*(1.-smoothstep(18.,144.,travel))*mix(vec3(.48,.46,.43),vec3(.18,.24,.31),night);
+      }
+    }
     gl_FragColor=vec4(result,1.);
   }
 `;
 
-export function createRiver(scene, light) {
+export function createRiver(scene, light, wakes) {
   const target = new T.WebGLRenderTarget(1, 1, {
     depthBuffer: true,
     stencilBuffer: false,
@@ -159,6 +174,7 @@ export function createRiver(scene, light) {
   const uniforms = {
     ...light,
     planar: { value: target.texture },
+    ships: { value: wakes },
     mirrorVP: { value: vp },
     ripples: { value: waves },
   };
