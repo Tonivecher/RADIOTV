@@ -21,7 +21,9 @@ export function AmbientHeader({ children }: { children: ReactNode }) {
   const [mobile, setMobile] = useState(
     () => window.matchMedia('(max-width: 760px)').matches
   );
-  const [collapsed, setCollapsed] = useState(false);
+  const [autoCollapsed, setCollapsed] = useState(false);
+  const [manual, setManual] = useState(false);
+  const collapsed = manual || (mobile && autoCollapsed);
   const [scrolled, setScrolled] = useState(() => window.scrollY > 36);
 
   useEffect(() => {
@@ -129,7 +131,7 @@ export function AmbientHeader({ children }: { children: ReactNode }) {
       '.island-channels, .island-actions'
     );
     controls?.forEach((element) => {
-      element.inert = mobile && collapsed;
+      element.inert = collapsed;
     });
     return () => {
       controls?.forEach((element) => {
@@ -142,7 +144,7 @@ export function AmbientHeader({ children }: { children: ReactNode }) {
     <motion.header
       ref={header}
       className={`island-header-wrap${scrolled ? ' is-scrolled' : ''}`}
-      data-collapsed={mobile && collapsed ? 'true' : undefined}
+      data-collapsed={collapsed ? 'true' : undefined}
       onPointerEnter={() => {
         pointerInsideRef.current = true;
         freezeFloat();
@@ -153,11 +155,9 @@ export function AmbientHeader({ children }: { children: ReactNode }) {
         thawFloat();
       }}
       onFocusCapture={(event) => {
-        if (event.target.matches(':focus-visible')) {
-          freezeFloat();
-          if (!event.target.classList.contains('island-header-expand')) {
-            setCollapsed(false);
-          }
+        freezeFloat();
+        if (event.target.matches(':focus-visible') && !event.target.classList.contains('island-header-expand')) {
+          setCollapsed(false);
         }
       }}
       onBlurCapture={(event) => {
@@ -175,9 +175,12 @@ export function AmbientHeader({ children }: { children: ReactNode }) {
           <button
             type="button"
             className="island-header-expand button-circle button-circle--solo"
-            aria-label={t.header.expandAria}
+            aria-label={collapsed ? t.header.expandAria : t.player.collapse(t.player.navigation)}
+            title={collapsed ? t.header.expandAria : t.player.collapse(t.player.navigation)}
             aria-expanded={!collapsed}
             onClick={() => {
+              setManual(!collapsed);
+              if (!collapsed) return;
               setCollapsed(false);
               requestAnimationFrame(() =>
                 header.current

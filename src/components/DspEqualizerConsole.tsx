@@ -1,3 +1,4 @@
+import { usePlayerFold } from './PlayerFold';
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -59,6 +60,11 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
 }) => {
   const reducedMotion = Boolean(useReducedMotion());
   const { t, presetCopy } = useI18n();
+  const soundFold = usePlayerFold('sound');
+  const profilesFold = usePlayerFold('profiles');
+  const bandsFold = usePlayerFold('bands');
+  const spectrumFold = usePlayerFold('spectrum');
+  const effectsFold = usePlayerFold('effects');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasMetrics = useHiDpiCanvas(canvasRef);
   const metricsRef = useRef(canvasMetrics);
@@ -418,13 +424,16 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
               <span>{isBypassed ? t.dsp.bypassOff : t.dsp.bypassOn}</span>
             </button>
             <HoldResetButton onConfirm={onResetFlat} />
+            {soundFold.button(t.dsp.heading)}
           </div>
         </div>
 
+        <div {...soundFold.panel}>
         <div className="atoll-arch-line" data-line-width-anim="" aria-hidden="true" />
 
         {/* Fluid Segmented Glass Preset Bar with spring-gliding active pill */}
-        <div className="dsp-presets-bar-wrap item_service" data-atoll-slide-card="">
+        {profilesFold.button(t.player.profiles, true)}
+        <div {...profilesFold.panel} className="dsp-presets-bar-wrap item_service" data-atoll-slide-card="">
           <div className="dsp-segmented-presets" role="radiogroup" aria-label={t.dsp.presetsGroupAria}>
             {allPresets.map((preset) => {
               const isSelected = activePresetId === preset.id;
@@ -491,7 +500,9 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
 
         {/* Open Two-Column Studio Workspace: 10 Optical Liquid-Glass Tube Faders + Spectrum & Detent Macros */}
         <div className="dsp-studio-matrix">
-          <div className="dsp-faders-wrap">
+          <div className="player-bands">
+          {bandsFold.button(t.player.bands, true)}
+          <div {...bandsFold.panel} className="dsp-faders-wrap">
             <div className="dsp-scale-legend num-tabular" aria-hidden="true">
               <span>+2 dB</span>
               <span>0 dB</span>
@@ -597,6 +608,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
             </div>
           </div>
 
+          </div>
           {/* Right: Live FFT Spectrum Lens + Stereo Peak Ribbon + 4 Graduated Detent Macro Controls */}
           <div className="dsp-side-rack">
             <span
@@ -610,7 +622,9 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                 <span className="dsp-stereo-db num-tabular">
                   L {stereoReadout.left} dB · R {stereoReadout.right} dB
                 </span>
+                {spectrumFold.button(t.dsp.spectrumHead)}
               </div>
+              <div {...spectrumFold.panel}>
               <canvas ref={canvasRef} className="dsp-spectrum-canvas" />
               <div className="dsp-stereo-bars" aria-hidden="true">
                 <div className="dsp-stereo-bar">
@@ -624,8 +638,9 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
               </div>
             </div>
 
-            {/* 4 Graduated Optical Detent Macro Scales */}
-            <div className="dsp-macros-list item_service" data-atoll-slide-card="">
+            </div>
+            {effectsFold.button(t.player.effects, true)}
+            <div {...effectsFold.panel} className="dsp-macros-list item_service" data-atoll-slide-card="">
               {macroDefinitions.map((m) => (
                 <div key={m.key} className="dsp-macro-item">
                   <div className="dsp-macro-item__meta">
@@ -698,6 +713,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
               <span className="line_item_serv atoll-arch-line dsp-macros-line" aria-hidden="true" />
             </div>
           </div>
+        </div>
         </div>
       </div>
     </FloatPanel>

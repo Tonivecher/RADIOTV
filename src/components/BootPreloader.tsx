@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useReducedMotion } from 'framer-motion';
 import { useI18n } from '../i18n/I18nContext';
+import { safeStorage } from '../utils/storage';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useSpatialMotion } from './SpatialMotion';
 import MetroHero from './ui/scroll-locked-video-hero';
@@ -16,8 +17,32 @@ interface BootPreloaderProps {
   onPrepare: () => void;
   onRetry: () => void;
   onEnterEther: (withSound: boolean) => boolean | void | Promise<boolean | void>;
-  onReveal?: () => void;
+  playing: boolean;
+  onTogglePlay: () => void;
+  entered: boolean;
+  onCancel: (wasPlaying: boolean, wasEntered: boolean) => void;
+  onReveal: (animate: boolean) => void;
   onComplete?: () => void;
+}
+
+const MOTION_KEY = 'radiotv_intro_motion';
+const icons = {
+  pause: 'M8 5v14M16 5v14',
+  play: 'M7 4l12 8-12 8Z',
+  hide: 'M3 3l18 18M9 5.6A10 10 0 0 1 12 5c6 0 10 7 10 7a21 21 0 0 1-3 3.8M6 7c-2.5 2-4 5-4 5s4 7 10 7a10 10 0 0 0 5-1.3M10 10a3 3 0 0 0 4 4',
+  show: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  back: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',
+  close: 'M6 6l12 12M6 18 18 6',
+  sound: 'M3 9h4l5-4v14l-5-4H3ZM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12',
+  muted: 'M3 9h4l5-4v14l-5-4H3ZM16 10l5 5m0-5-5 5',
+};
+function Icon({ name }: { name: keyof typeof icons }) {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={icons[name]} />
+    </svg>
+  );
 }
 
 const POSTER = '/media/evening-poster.jpg';
@@ -31,6 +56,10 @@ export function BootPreloader({
   onPrepare,
   onRetry,
   onEnterEther,
+  playing,
+  onTogglePlay,
+  entered,
+  onCancel,
   onReveal,
   onComplete,
 }: BootPreloaderProps) {
@@ -40,17 +69,24 @@ export function BootPreloader({
   const [posterReady, setPosterReady] = useState(false);
   const [posterError, setPosterError] = useState('');
   const [posterRetry, setPosterRetry] = useState(0);
-  const [phase, setPhase] = useState<'closed' | 'opening'>('closed');
+  const [phase, setPhase] = useState<'closed' | 'riding' | 'opening'>('closed');
   const [starting, setStarting] = useState(false);
   const [entryError, setEntryError] = useState('');
 
-  const primaryButton = useRef<HTMLButtonElement>(null);
+  const [clean, setClean] = useState(false);
+  const [moved, setMoved] = useState(false);
+  const [resetToken, setResetToken] = useState(0);
+  const [motion, setMotion] = useState(() => safeStorage.getItem(MOTION_KEY));
+  const attempt = useRef(0);
+  const previous = useRef({ playing, entered });
+  const eye = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const entering = useRef(false);
   const revealed = useRef(false);
-  const completed = useRef(false);
   const readyRef = useRef(false);
 
   const reducedMotion = Boolean(useReducedMotion());
+  const still = motion === 'off' || (motion !== 'on' && reducedMotion);
   const { t } = useI18n();
   const { prepareSensorPermission } = useSpatialMotion();
 
@@ -208,54 +244,102 @@ export function BootPreloader({
   const completedCount = resources.filter((item) => item.ready).length;
   const loadPct = Math.round((completedCount / 3) * 100);
 
-  const finishUnmount = () => {
-    if (completed.current) return;
-    completed.current = true;
-    if (!revealed.current) {
-      revealed.current = true;
-      onReveal?.();
+  const reveal = (animate: boolean) => {
+    if (revealed.current) return;
+    revealed.current = true;
+    ++attempt.current;
+    onReveal(animate && !clean);
+    if (!animate) {
+      onComplete?.();
+      return;
     }
-    onComplete?.();
+    setPhase('opening');
+  };
+
+  useEffect(() => {
+    if (busy && !clean) cancel.current?.focus({ preventScroll: true });
+  }, [busy, clean]);
+
+  const completeRef = useRef(onComplete);
+  completeRef.current = onComplete;
+  const arrive = () => {
+    if (entering.current && phase === 'riding') reveal(!still);
+  };
+  const arriveRef = useRef(arrive);
+  arriveRef.current = arrive;
+  useEffect(() => {
+    if (phase === 'closed') return;
+    // Keep an exit even if canvas drawing is unavailable or the tab stops receiving frames.
+    const timer = window.setTimeout(() => {
+      if (phase === 'opening') completeRef.current?.();
+      else arriveRef.current();
+    }, phase === 'opening' ? 680 : 3100);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+
+  const reset = () => {
+    if (revealed.current) return;
+    ++attempt.current;
+    if (entering.current) onCancel(previous.current.playing, previous.current.entered);
+    entering.current = false;
+    setStarting(false);
+    setPhase('closed');
+    setEntryError('');
+    setResetToken((n) => n + 1);
+    setClean(false);
+    eye.current?.focus({ preventScroll: true });
   };
 
   const enter = async (withSound: boolean, fromScroll = false) => {
-    if (!readyRef.current || entering.current) {
-      return;
-    }
+    if (!readyRef.current || entering.current || revealed.current) return;
+    const token = ++attempt.current;
+    previous.current = { playing, entered };
     entering.current = true;
     setStarting(true);
     setEntryError('');
     try {
       const acceptance = onEnterEther(withSound);
-      prepareSensorPermission();
+      if (!still) prepareSensorPermission();
       let accepted = await acceptance;
+      if (token !== attempt.current) return;
       if (accepted === false && fromScroll && withSound) {
         accepted = await onEnterEther(false);
       }
-      if (accepted === false) {
-        throw new Error('Playback not ready');
-      }
-      if (!revealed.current) {
-        revealed.current = true;
-        onReveal?.();
-      }
-      setPhase('opening');
-      window.setTimeout(finishUnmount, reducedMotion ? 80 : 940);
+      if (token !== attempt.current) return;
+      if (accepted === false) throw new Error('Playback not ready');
+      if (still) reveal(false);
+      else setPhase('riding');
     } catch {
-      entering.current = false;
+      if (token !== attempt.current) return;
+      reset();
       setEntryError(t.boot.entryError);
     } finally {
-      setStarting(false);
+      if (token === attempt.current) setStarting(false);
     }
   };
 
+  // Activating a door button can remove the focused element before the ride ends.
+  const escape = useRef<() => void>(() => {});
+  escape.current = () => {
+    if (clean) setClean(false);
+    else if (busy || moved) reset();
+    else reveal(false);
+  };
+  useEffect(() => {
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat) return;
+      event.preventDefault();
+      escape.current();
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, []);
+
   const handleDialogKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'Tab') {
-      return;
-    }
+    if (e.key !== 'Tab') return;
     const controls = Array.from(
-      e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
-    );
+      e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input')
+    ).filter((el) => !el.closest('[inert]') && el.getClientRects().length);
     const first = controls[0];
     const last = controls[controls.length - 1];
     if (!first) {
@@ -286,13 +370,47 @@ export function BootPreloader({
       scrollSubHint={ready ? t.boot.subReady : t.boot.subLoading}
       tagline={t.boot.tagline}
       canUnlock={ready}
-      fastForward={phase === 'opening'}
+      fastForward={phase === 'riding'}
+      still={still}
+      clean={clean}
+      resetToken={resetToken}
+      onReset={reset}
+      onMoved={setMoved}
+      onArrive={arrive}
       onCueClick={ready && !busy ? () => void enter(true, false) : undefined}
       onUnlock={() => void enter(true, true)}
       onKeyDown={handleDialogKeyDown}
       ariaBusy={!ready || busy}
     >
-      <LanguageSwitcher variant="preloader" />
+      <div className="moscow-intro__toolbar">
+        <div className="metro-tools" inert={clean}>
+          {(busy || moved) && (
+            <button ref={cancel} type="button" className="metro-glass metro-reset" onClick={reset}>
+              <Icon name="back" />{busy ? t.boot.cancel : t.boot.rewind}
+            </button>
+          )}
+          <LanguageSwitcher variant="preloader" />
+          <button type="button" className="metro-glass metro-motion"
+            aria-label={still ? t.boot.resume : t.boot.stop} title={still ? t.boot.resume : t.boot.stop}
+            onClick={() => {
+              const next = still ? 'on' : 'off';
+              safeStorage.setItem(MOTION_KEY, next);
+              setMotion(next);
+              if (!still && busy) reveal(false);
+            }}>
+            <Icon name={still ? 'play' : 'pause'} />
+          </button>
+        </div>
+        <button ref={eye} type="button" className="metro-glass metro-eye"
+          aria-label={clean ? t.boot.show : t.boot.hide} title={clean ? t.boot.show : t.boot.hide}
+          onClick={() => setClean((value) => !value)}>
+          <Icon name={clean ? 'show' : 'hide'} />
+        </button>
+        <button type="button" className="metro-glass metro-skip" inert={clean}
+          aria-label={t.boot.skip} title={t.boot.skip} onClick={() => reveal(false)}>
+          <span>{t.boot.skip}</span><Icon name="close" />
+        </button>
+      </div>
 
       {/* Hidden/accessible progressbar for screen readers & tests */}
       <div
@@ -304,18 +422,22 @@ export function BootPreloader({
         aria-valuenow={completedCount}
       />
 
-      {/* Discreet bottom-left corner controls matching the bottom-right signature */}
-      <div className="moscow-intro__corner-actions">
-        {ready ? (
+      <div className="moscow-intro__corner-actions" inert={clean || starting || phase === 'opening'}>
+        {phase === 'riding' ? (
+          <button type="button" className="metro-audio" onClick={onTogglePlay}
+            aria-label={playing ? t.hero.pauseAria : t.hero.playAria}>
+            <Icon name={playing ? 'sound' : 'muted'} />
+            {playing ? t.hero.pauseAria : t.hero.playAria}
+          </button>
+        ) : ready ? (
           <>
             <button
-              ref={primaryButton}
               type="button"
               className="moscow-intro__primary"
               disabled={busy}
               onClick={() => void enter(true, false)}
             >
-              {t.boot.enterSound}
+              <Icon name="sound" />{t.boot.enterSound}
             </button>
             <span className="moscow-intro__corner-sep" aria-hidden="true">
               ·
@@ -326,7 +448,7 @@ export function BootPreloader({
               disabled={busy}
               onClick={() => void enter(false, false)}
             >
-              {t.boot.enterMuted}
+              <Icon name="muted" />{t.boot.enterMuted}
             </button>
           </>
         ) : (
@@ -342,7 +464,7 @@ export function BootPreloader({
       </div>
 
       {(error || entryError) && (
-        <div className="moscow-intro__error" role="alert">
+        <div className="moscow-intro__error" role="alert" inert={clean}>
           <p>{error || entryError}</p>
           {error && (
             <button

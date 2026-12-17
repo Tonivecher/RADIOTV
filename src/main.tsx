@@ -4,6 +4,7 @@ import { App } from './App';
 import { I18nProvider } from './i18n/I18nContext';
 import { UI_STRINGS, getCurrentLocale, resolveInitialLocale } from './i18n/translations';
 import './styles/themes.css';
+import './styles/player.css';
 
 document.documentElement.classList.add('js');
 resolveInitialLocale();

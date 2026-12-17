@@ -4713,6 +4713,166 @@ canvas.webgl3d {
   height: 100%;
   opacity: 0.84;
   pointer-events: none;
+  transition: opacity .65s ease;
+}
+
+.spatial-root[data-vinyl] .radio-content {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.spatial-root[data-vinyl] canvas.webgl3d {
+  opacity: 1;
+}
+
+.wave-entry svg { flex: none; }
+
+@media (max-width: 555px) {
+  .hero-secondary-controls:has(.wave-entry) {
+    gap: 8px;
+  }
+  .hero-secondary-controls .wave-entry {
+    padding-inline: 10px;
+    min-height: 40px;
+  }
+  .hero-secondary-controls:has(.wave-entry) .glass-pill-btn { padding-inline: 10px; }
+  .hero-secondary-controls:has(.wave-entry) .glass-volume-val { display: none; }
+  .hero-secondary-controls:has(.wave-entry) .hero-arch-vert-sep { display: none; }
+  .hero-secondary-controls:has(.wave-entry) .glass-volume-ribbon { width: clamp(54px, 18vw, 88px); }
+  .hero-secondary-controls:has(.wave-entry) .glass-volume-control { gap: 6px; }
+}
+
+@media (max-width: 364px) {
+  .wave-entry span { display: none; }
+}
+
+.wave-room {
+  position: fixed;
+  inset: 0;
+  z-index: 490;
+  color: #f2efff;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: contain;
+}
+
+.wave-room[data-quiet]:not(:has(.wave-actions :focus-visible)) .vinyl-caption {
+  opacity: 0;
+  pointer-events: none;
+}
+.wave-room[data-quiet] .wave-actions { pointer-events: none; }
+
+.wave-field {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+
+.wave-field:active { cursor: grabbing; }
+
+.vinyl-caption {
+  position: absolute;
+  inset: max(env(safe-area-inset-top), 3.8vh) 4vw auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+  opacity: .91;
+  transition: opacity .55s ease;
+  animation: wave-enter .85s 1.15s ease backwards;
+}
+
+@keyframes wave-enter { from { opacity: 0; } }
+
+.wave-station {
+  display: flex;
+  gap: 18px;
+  align-items: baseline;
+  font: 400 clamp(18px, 1.73vw, 30px)/1.1 var(--font-editorial);
+  letter-spacing: -.025em;
+  text-shadow: 0 1px 9px #080718;
+}
+
+.wave-station span {
+  font: 500 10px/1.25 var(--font-sans, sans-serif);
+  letter-spacing: .15em;
+  text-transform: uppercase;
+  opacity: .8;
+}
+
+.wave-actions {
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.wave-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: inherit;
+  border-radius: 24px;
+  background: rgb(10 9 23 / 36%);
+  border: 1px solid rgb(233 228 255 / 27%);
+  backdrop-filter: blur(12px);
+  transition: background-color .25s ease, border-color .25s ease;
+}
+
+.wave-actions .wave-auto span {
+  width: 23px;
+  height: 14px;
+  border-radius: 12px;
+  background: #d3cbff38;
+  box-shadow: inset 0 0 0 1px #e5dcff5c;
+}
+.wave-actions .wave-auto span::after {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: 2px;
+  border-radius: 50%;
+  background: #f1e8ff;
+  transition: transform .24s ease;
+}
+.wave-actions .wave-auto[aria-pressed="true"] span { background: #e2dafe; }
+.wave-actions .wave-auto[aria-pressed="true"] span::after { transform: translateX(9px); background: #28233e; }
+.wave-actions button.wave-expand { width: 44px; padding: 0; }
+.wave-actions button:hover { border-color: #e9e5ff9c; background: #302f50a6; }
+.wave-actions button:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+
+.wave-hint {
+  position: absolute;
+  pointer-events: none;
+  inset: auto 0 max(calc(env(safe-area-inset-bottom) + 22px), 6vh);
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: .01em;
+  color: #faf8ff;
+  text-shadow: 0 2px 6px #000, 0 0 22px #03010f, 0 0 5px #000;
+  opacity: 0;
+  animation: wave-hint 5.2s 3.2s ease both;
+}
+
+@keyframes wave-hint { 20%, 74% { opacity: .96; } }
+
+@media (max-width: 640px) {
+  .wave-station { flex-direction: column; gap: 6px; font-size: 16px; }
+  .vinyl-caption { flex-wrap: wrap; gap: 7px; }
+  .wave-actions button.wave-auto { padding-inline: 9px; gap: 4px; }
+  .wave-actions { margin-left: auto; gap: 5px; }
+  .wave-station span { font-size: 9px; }
+  .wave-actions button { padding-inline: 11px; font-size: 12px; }
+  .vinyl-caption { inset-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
 }
 
 /* Smart Bottom Bar (`FloatingMiniDock` on `--power4-out`) */

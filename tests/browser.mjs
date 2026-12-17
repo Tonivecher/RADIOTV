@@ -167,6 +167,8 @@ async function enterEther(page) {
   const enterQuietBtn = page.locator('.moscow-intro__secondary');
   await enterQuietBtn.waitFor({ state: 'visible', timeout: 30000 });
   assert((await enterQuietBtn.innerText()).includes('Enter muted'));
+  assert(await page.locator('.moscow-intro__scroll-pill--interactive')
+    .evaluate((node) => !node.closest('[inert]')), 'The main door control must unlock without a scroll');
   await enterQuietBtn.click();
   await page.locator('.moscow-intro').waitFor({ state: 'detached', timeout: 15000 });
   await page.waitForSelector('.chat-composer__input');
@@ -196,6 +198,37 @@ for (const page of [pageA, pageB]) {
 
 try {
   await Promise.all([enterEther(pageA), enterEther(pageB)]);
+
+  await check('car can be revisited, decluttered, rewound, cancelled or skipped without starting audio', async () => {
+    const intro = pageA.locator('.moscow-intro');
+    await stableClick(pageA.locator('.island-links button'));
+    await intro.locator('.moscow-intro__secondary').waitFor();
+    await intro.locator('.moscow-intro__scroll-pill--interactive').click();
+    await pageA.locator('.moscow-intro--riding').waitFor({ timeout: 5000 });
+    await pageA.keyboard.press('Escape');
+    await intro.locator('.metro-reset').waitFor({ state: 'detached' });
+    await intro.locator('.metro-eye').click();
+    assert.equal(await intro.getAttribute('data-clean'), 'true');
+    assert(await intro.locator('.metro-overlay').evaluate((node) => node.inert));
+    await pageA.keyboard.press('Escape');
+    assert.equal(await intro.getAttribute('data-clean'), null);
+    await intro.locator('.metro-motion').click();
+    assert.equal(await intro.getAttribute('data-still'), 'true');
+    await intro.locator('.metro-motion').click();
+    await pageA.keyboard.press('ArrowDown');
+    await intro.locator('.metro-reset').click();
+    await intro.locator('.metro-reset').waitFor({ state: 'detached' });
+    await intro.locator('.moscow-intro__primary').click();
+    await pageA.locator('.moscow-intro--riding').waitFor({ timeout: 5000 });
+    await intro.locator('.metro-audio').click();
+    await intro.locator('.metro-audio[aria-label="Listen live"]').waitFor({ timeout: 2000 });
+    await pageA.keyboard.press('Escape');
+    await intro.locator('.metro-reset').waitFor({ state: 'detached' });
+    await pageA.waitForFunction(() => [...document.querySelectorAll('audio')].every((el) => el.paused));
+    await intro.locator('.metro-skip').click();
+    await intro.waitFor({ state: 'detached' });
+    assert.equal(await pageA.locator('.radio-content').getAttribute('inert'), null);
+  });
 
   const chatInput = pageA.locator('.chat-composer__input');
   const sendButton = pageA.locator('.chat-composer button[type=submit]');
@@ -646,6 +679,107 @@ try {
     assert.equal(await pageA.evaluate(() => localStorage.getItem('radiotv_lang')), 'en');
     assert((await pageA.locator('.chat-online-pill').innerText()).includes('Connections:'));
     assert((await pageA.locator('.hero-lead-copy').innerText()).includes('Three channels'));
+  });
+
+  await check('the vinyl view returns to the player with the same volume and uninterrupted playback', async () => {
+    const view = pageA.locator('.record-view');
+    await stableClick(pageA.locator('.record-expand'));
+    await view.waitFor();
+    assert(await view.evaluate(el => el.matches(':modal')));
+    const gain = pageA.locator('.glass-volume-ribbon');
+    const before = Number(await gain.getAttribute('aria-valuenow'));
+    const volume = view.locator('input[type="range"]');
+    await volume.focus();
+    await pageA.keyboard.press(before ? 'ArrowLeft' : 'ArrowRight');
+    assert.equal(Number(await gain.getAttribute('aria-valuenow')), before ? before - 1 : 1);
+    await pageA.keyboard.press(before ? 'ArrowRight' : 'ArrowLeft');
+    await pageA.keyboard.press('Escape');
+    await view.waitFor({ state: 'detached' });
+    assert.equal(Number(await gain.getAttribute('aria-valuenow')), before);
+    assert(await pageA.evaluate(() => [...document.querySelectorAll('audio')].some(el => !el.paused)));
+  });
+
+  await check('radio sections fold independently without losing drafts or changing the audio', async () => {
+    const mark = pageA.locator('.waveform-stamp-form__input');
+    const chat = pageA.locator('.chat-composer__input');
+    await mark.fill('pending marker');
+    await chat.fill('pending chat');
+    const keys = ['intro', 'marks', 'timeline', 'profiles', 'bands', 'spectrum', 'effects', 'sound', 'channels', 'note', 'chat'];
+    for (const expanded of [false, true]) {
+      for (const key of expanded ? [...keys].reverse() : keys) {
+        const button = pageA.locator(`[data-fold="${key}"]`);
+        await button.focus();
+        await button.press('Enter');
+        assert.equal(await button.getAttribute('aria-expanded'), String(expanded));
+        const panel = pageA.locator(`[data-fold-body="${key}"]`);
+        assert.equal(await panel.getAttribute('id'), await button.getAttribute('aria-controls'));
+        assert.equal(await panel.isVisible(), expanded, key);
+      }
+    }
+    assert.equal(await mark.inputValue(), 'pending marker');
+    assert.equal(await chat.inputValue(), 'pending chat');
+    await mark.fill('');
+    await chat.fill('');
+    assert(await pageA.evaluate(() => [...document.querySelectorAll('audio')].some(el => !el.paused)));
+    await pageA.evaluate(() => {
+      document.activeElement?.blur();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    });
+  });
+
+  await check('idle waves accept drags and zoom until Escape, without interrupting playback', async () => {
+    await pageA.mouse.move(72, 145);
+    const stage = pageA.locator('.spatial-root');
+    const content = pageA.locator('.radio-content');
+    const webgl = await pageA.locator('canvas.webgl3d').evaluate((canvas) => Boolean(canvas.getContext('webgl2')));
+    await pageA.locator('[data-screensaver="true"]').waitFor({ timeout: 17000 });
+    if (webgl) {
+      await pageA.locator('[data-vinyl="true"] .radio-content[inert]').waitFor({ timeout: 3000 });
+      await pageA.waitForFunction(() => Number(getComputedStyle(document.querySelector('.vinyl-caption')).opacity) > 0.6);
+    } else {
+      assert.equal(await stage.getAttribute('data-vinyl'), null);
+    }
+    const playing = () => pageA.evaluate(() => Array.from(document.querySelectorAll('audio'))
+      .some((audio) => !audio.paused && audio.readyState >= 2 && !audio.error));
+    assert(await playing());
+    if (webgl) {
+      const field = pageA.locator('.wave-field');
+      await field.waitFor();
+      const scroll = await pageA.evaluate(() => window.scrollY);
+      await pageA.mouse.move(515, 570);
+      await pageA.mouse.down();
+      await pageA.mouse.move(860, 670, { steps: 12 });
+      await pageA.mouse.up();
+      await pageA.mouse.wheel(0, -180);
+      await pageA.keyboard.press('Space');
+      assert.equal(await stage.getAttribute('data-vinyl'), 'true');
+      assert.equal(await pageA.evaluate(() => window.scrollY), scroll);
+      assert(await playing());
+      await pageA.keyboard.press('Escape');
+    } else {
+      await pageA.mouse.move(130, 195);
+    }
+    await pageA.locator('[data-screensaver], [data-vinyl]').waitFor({ state: 'detached', timeout: 2000 });
+    assert.equal(await content.getAttribute('inert'), null);
+    assert(await playing());
+  });
+
+  await check('wave button opens the scene immediately and the player button closes it', async () => {
+    const entry = pageA.locator('.wave-entry');
+    if (!await entry.count()) {
+      assert.equal(await pageA.locator('canvas.webgl3d').evaluate((c) => Boolean(c.getContext('webgl2'))), false);
+      return;
+    }
+    await entry.click();
+    await pageA.locator('.wave-room').waitFor({ timeout: 2000 });
+    const automatic = pageA.locator('.wave-auto');
+    assert.equal(await automatic.getAttribute('aria-pressed'), 'true');
+    await automatic.click();
+    assert.equal(await automatic.getAttribute('aria-pressed'), 'false');
+    assert.equal(await pageA.evaluate(() => localStorage.getItem('radiotv_auto_waves')), 'off');
+    await pageA.locator('.wave-back').click();
+    await pageA.locator('.wave-room').waitFor({ state: 'detached', timeout: 2000 });
+    assert.equal(await pageA.locator('.radio-content').getAttribute('inert'), null);
   });
 
   const desktopShot = getEvidenceFilePath('browser-desktop.png');

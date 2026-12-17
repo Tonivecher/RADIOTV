@@ -1,3 +1,4 @@
+import { usePlayerFold } from './PlayerFold';
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { SyncSnapshot } from '../audio/liveSync';
@@ -37,6 +38,8 @@ interface HeroTransportStageProps {
   onRetryAudio: () => void;
   onTogglePlay: () => void;
   onResyncLive: () => void;
+  onEnterWaves?: () => void;
+  onFocusRecord: () => void;
   onMasterGainChange: (masterGain: number) => void;
   onDropMoment: (timestampSec: number, reactionType: ReactionKind, comment: string) => Promise<void>;
   onLikeMoment: (momentId: number) => Promise<void>;
@@ -62,6 +65,8 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
   onRetryAudio,
   onTogglePlay,
   onResyncLive,
+  onEnterWaves,
+  onFocusRecord,
   onMasterGainChange,
   onDropMoment,
   onLikeMoment,
@@ -69,6 +74,7 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
 }) => {
   const reducedMotion = Boolean(useReducedMotion());
   const { t, channelsCopy } = useI18n();
+  const introFold = usePlayerFold('intro');
   const genreTags = channelsCopy[channelId]?.genreTags || channelsCopy['ch-main'].genreTags;
   const [rotator, setRotator] = useState(() => ({ channelId, index: 0 }));
   const activeTagIndex = rotator.channelId === channelId ? rotator.index % genreTags.length : 0;
@@ -149,7 +155,9 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
                 <span className="hero-eyebrow-tag-slot">
                   <DecodeText text={activeGenreTag} className="hero-eyebrow-tag" />
                 </span>
+                {introFold.button(t.player.intro)}
               </div>
+              <div {...introFold.panel}>
               <div className="hero-title-stage">
                 <AtollSplitHeading
                   as="h1"
@@ -161,6 +169,7 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
                 />
               </div>
               <p className="hero-lead-copy">{t.hero.lead}</p>
+              </div>
               {stateError && (
                 <p className="auth-error-box" role="alert">
                   {stateError}{' '}
@@ -179,6 +188,16 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
               )}
             </div>
           </FloatPanel>
+
+          <div className="record-stage">
+            <button type="button" className="record-expand" aria-label={t.player.focus}
+              title={t.player.focus} aria-haspopup="dialog" onClick={onFocusRecord}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6" />
+              </svg>
+            </button>
+          </div>
 
           {/* Transport Cluster & Custom Glass Volume Ribbon */}
           <FloatPanel className="hero-control-region" depth={0.7}>
@@ -226,6 +245,16 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
               </AttractPlayButton>
 
               <div className="hero-secondary-controls">
+                {onEnterWaves && (
+                  <button type="button" className="glass-pill-btn wave-entry" onClick={onEnterWaves}
+                    aria-label={t.waves.enter} title={t.waves.enter}>
+                    <svg width="20" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor"
+                      strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                      <path d="M2 7Q7 1 12 7T22 7M2 13Q7 7 12 13T22 13" />
+                    </svg>
+                    <span>{t.waves.name}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="glass-pill-btn living-hover-btn"

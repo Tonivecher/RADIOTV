@@ -21,6 +21,7 @@ import { HeroTransportStage } from './components/HeroTransportStage';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { LiveBeaconIcon, RadioIcon } from './components/icons/RadioIcons';
 import { LiveEtherChat } from './components/LiveEtherChat';
+import { RecordView } from './components/RecordView';
 import { RadioMark } from './components/RadioMark';
 import {
   BackgroundMotionControl,
@@ -51,12 +52,15 @@ export const App: React.FC = () => {
   const { locale, t, channelsCopy } = useI18n();
 
   const [showBootloader, setShowBootloader] = useState(true);
+  const [wavesAvailable, setWavesAvailable] = useState(false);
+  const [recordView, setRecordView] = useState(false);
   const [bootRevealed, setBootRevealed] = useState(false);
   const [flipFlightNonce, setFlipFlightNonce] = useState(0);
   const [portalTransition, setPortalTransition] = useState<ChannelTransition | null>(null);
   const portalNonceRef = useRef(0);
   const bootVisibleRef = useRef(true);
   const enteredRef = useRef(false);
+  const bootAttempt = useRef(0);
   bootVisibleRef.current = showBootloader && !enteredRef.current;
 
   const contentRef = useRef<HTMLDivElement>(null);
@@ -100,9 +104,15 @@ export const App: React.FC = () => {
   broadcastSyncedRef.current = transport.onBroadcastSynced;
 
   const theme = resolveThemeForChannel(radioLive.channelId);
-  const isScreensaver = useIdleScreensaver({
-    enabled: !showBootloader && !radioSession.authModalOpen,
+  const canPlayWaves = wavesAvailable && transport.isPlaying && !portalTransition &&
+    !showBootloader && !radioSession.authModalOpen;
+  const {
+    isIdle: isScreensaver, enter: enterWaves, exit: exitWaves, automatic, toggleAutomatic,
+  } = useIdleScreensaver({
+    enabled: !showBootloader && !radioSession.authModalOpen && !recordView,
+    interactive: canPlayWaves,
   });
+  const vinylActive = isScreensaver && canPlayWaves;
 
   useEffect(() => {
     setGlobeScreensaverMode(isScreensaver);
@@ -110,7 +120,7 @@ export const App: React.FC = () => {
 
   // Atoll Digital Lenis + GSAP Ticker + ScrollTrigger + Smart Bottom Dock
   const atollScroll = useAtollScroll({
-    locked: showBootloader || radioSession.authModalOpen,
+    locked: showBootloader || radioSession.authModalOpen || vinylActive || recordView,
     bootComplete: !showBootloader,
     reducedMotion,
   });
@@ -317,18 +327,17 @@ export const App: React.FC = () => {
     ) {
       return false;
     }
-    const audio = transport.audioRef.current;
+    const attempt = ++bootAttempt.current;
+    const previouslyEntered = enteredRef.current;
     backgroundRef.current?.prepare();
-    if (!autoPlay && audio) {
-      audio.pause();
-      audio.muted = false;
-    }
     enteredRef.current = true;
     bootVisibleRef.current = false;
-    if (autoPlay && !(await transport.startPlayback())) {
+    if (!autoPlay) transport.pausePlayback();
+    if (autoPlay && !transport.isPlaying && !(await transport.startPlayback())) {
+      if (attempt !== bootAttempt.current) return false;
       transport.rollbackBootAudio();
-      enteredRef.current = false;
-      bootVisibleRef.current = true;
+      enteredRef.current = previouslyEntered;
+      bootVisibleRef.current = !previouslyEntered;
       return false;
     }
     return true;
@@ -348,11 +357,14 @@ export const App: React.FC = () => {
           <div
             className={`spatial-root theme-${theme}`}
             data-screensaver={isScreensaver ? 'true' : undefined}
+            data-vinyl={vinylActive ? 'true' : undefined}
+            data-record-view={recordView || undefined}
           >
             <EveningBackground
               ref={backgroundRef}
               channelId={radioLive.channelId}
               portalActive={showBootloader || Boolean(portalTransition)}
+              suspended={vinylActive}
               retry={videoRetry}
               showControls={!showBootloader && !radioSession.authModalOpen}
               controlsHost={videoControlsHost}
@@ -369,6 +381,15 @@ export const App: React.FC = () => {
             <AtollWebGLContainer
               channelId={radioLive.channelId}
               active={bootRevealed || !showBootloader}
+              channelName={channelsCopy[radioLive.channelId]?.name || radioLive.channelId}
+              setId={radioLive.radioState.broadcast.setId}
+              getActiveAudio={transport.getActiveAudio}
+              immersive={vinylActive}
+              focused={recordView}
+              automatic={automatic}
+              onToggleAutomatic={toggleAutomatic}
+              onAvailableChange={setWavesAvailable}
+              onExit={exitWaves}
             />
 
             {/* Primary clean native <audio> element (never bound to AudioContext -> iOS Lock Screen safe) */}
@@ -411,9 +432,22 @@ export const App: React.FC = () => {
                 onRetry={retryResources}
                 isAudioReady={transport.isAudioReady}
                 onEnterEther={handleEnterEther}
-                onReveal={() => {
+                playing={transport.isPlaying}
+                onTogglePlay={transport.togglePlay}
+                entered={enteredRef.current}
+                onCancel={(wasPlaying, wasEntered) => {
+                  bootAttempt.current++;
+                  enteredRef.current = wasEntered;
+                  bootVisibleRef.current = !wasEntered;
+                  if (!wasPlaying) transport.pausePlayback();
+                  else if (!transport.isPlaying) void transport.startPlayback();
+                }}
+                onReveal={(animate) => {
+                  bootAttempt.current++;
+                  enteredRef.current = true;
+                  bootVisibleRef.current = false;
                   setBootRevealed(true);
-                  setFlipFlightNonce((n) => n + 1);
+                  if (animate) setFlipFlightNonce((n) => n + 1);
                 }}
                 onComplete={() => setShowBootloader(false)}
               />
@@ -423,7 +457,7 @@ export const App: React.FC = () => {
               ref={contentRef}
               className="radio-content"
               data-boot-hidden={showBootloader && !bootRevealed ? true : undefined}
-              inert={showBootloader || radioSession.authModalOpen}
+              inert={showBootloader || radioSession.authModalOpen || vinylActive}
               aria-hidden={
                 showBootloader || radioSession.authModalOpen
                   ? true
@@ -535,6 +569,8 @@ export const App: React.FC = () => {
                     onRetryAudio={transport.reloadStream}
                     onTogglePlay={transport.togglePlay}
                     onResyncLive={transport.handleResyncLive}
+                    onEnterWaves={canPlayWaves ? enterWaves : undefined}
+                    onFocusRecord={() => setRecordView(true)}
                     onMasterGainChange={(masterGain) => dsp.handleMacroChange({ masterGain })}
                     onDropMoment={handleDropMoment}
                     onLikeMoment={handleLikeMoment}
@@ -604,6 +640,19 @@ export const App: React.FC = () => {
                 renderReactionIcon={renderReactionIcon}
               />
             </div>
+
+            {recordView && (
+              <RecordView playing={transport.isPlaying}
+                channel={channelsCopy[radioLive.channelId]?.name || radioLive.channelId}
+                volume={dsp.macros.masterGain}
+                onVolume={masterGain => dsp.handleMacroChange({ masterGain })}
+                onToggle={transport.togglePlay}
+                onClose={() => {
+                  setRecordView(false);
+                  requestAnimationFrame(() => contentRef.current
+                    ?.querySelector<HTMLButtonElement>('.record-expand')?.focus({ preventScroll: true }));
+                }} />
+            )}
 
             {/* PoW Shield Callsign Auth Modal */}
             <AuthShieldModal

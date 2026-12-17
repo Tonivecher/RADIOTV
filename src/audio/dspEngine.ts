@@ -167,6 +167,7 @@ class RadioDspEngine {
   private fadeGainNode: GainNode | null = null;
   private meterMixNode: GainNode | null = null;
   private meterSplitter: ChannelSplitterNode | null = null;
+  private readonly vinylBins = new Float32Array(512);
   private meterAnalyserL: AnalyserNode | null = null;
   private meterAnalyserR: AnalyserNode | null = null;
   private meterSinkNode: GainNode | null = null;
@@ -693,6 +694,25 @@ class RadioDspEngine {
     const l = measure(this.meterBufL);
     const r = measure(this.meterBufR);
     return { rmsL: l.rms, rmsR: r.rms, peakL: l.peak, peakR: r.peak };
+  }
+
+  /** Post-EQ RMS in three bands. Keep the existing splitter and both audio outputs untouched. */
+  public readVinylBands(out: Float32Array): void {
+    const l = this.meterAnalyserL;
+    const r = this.meterAnalyserR;
+    out.fill(0);
+    if (!l || !r || !this.ctx || !this.isRunning()) return;
+    const binHz = this.ctx.sampleRate / l.fftSize;
+    for (let channel = 0; channel < 2; channel++) {
+      (channel === 0 ? l : r).getFloatFrequencyData(this.vinylBins);
+      for (let i = 1; i < this.vinylBins.length && i * binHz < 12000; i++) {
+        const hz = binHz * i;
+        const db = this.vinylBins[i];
+        if (db > -95) out[hz < 155 ? 0 : hz < 2400 ? 1 : 2] += 10 ** (db / 10);
+      }
+    }
+    // One-sided FFT power, averaged over two channels, corrected for Blackman window loss.
+    for (let i = 0; i < 3; i++) out[i] = Math.sqrt(out[i] / 0.3046);
   }
 
   public getSpectrumAndMeters(isPlaying: boolean): {

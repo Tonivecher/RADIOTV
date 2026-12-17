@@ -1294,6 +1294,7 @@ export function useAudioTransport({
   }, [audioSource, bootVisibleRef, triggerEdgeFailover]);
 
   return {
+    getActiveAudio,
     audioRef,
     dspAudioRef,
     audioSource,

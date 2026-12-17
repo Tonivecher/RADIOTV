@@ -23,6 +23,7 @@ export interface BackgroundMediaInfo {
 interface EveningBackgroundProps {
   channelId: string;
   portalActive?: boolean;
+  suspended?: boolean;
   onReady: () => void;
   onError: (message: string) => void;
   onNeedsGesture: () => void;
@@ -40,6 +41,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
     {
       channelId,
       portalActive = false,
+      suspended = false,
       onReady,
       onError,
       onNeedsGesture,
@@ -349,11 +351,22 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
       };
     }, [blobUrl, reducedMotion, paused]);
 
+    // Freeze the last good backdrop during the dive. Keep the listener's pause setting intact.
+    useEffect(() => {
+      if (!suspended) return;
+      const video = videoRef.current;
+      if (!video || video.paused) return;
+      video.pause();
+      return () => {
+        if (!document.hidden && !paused && !reducedMotion) prepare();
+      };
+    }, [suspended, paused, reducedMotion]);
+
     // Track ambient container size and render live / static ASCII-dots frames.
     useEffect(() => {
       const stage = stageRef.current;
       const canvas = canvasRef.current;
-      if (!stage || !canvas) return;
+      if (!stage || !canvas || suspended) return;
 
       if (!rendererRef.current) {
         rendererRef.current = new AsciiDotsRenderer();
@@ -432,7 +445,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
         observer.disconnect();
         window.cancelAnimationFrame(rafId);
       };
-    }, [channelId, paused, reducedMotion, visible, portalActive, blobUrl, posterLoadedTick, pointerX, pointerY]);
+    }, [channelId, paused, reducedMotion, visible, portalActive, suspended, blobUrl, posterLoadedTick, pointerX, pointerY]);
 
     const toggleVideo = () => {
       const next = !paused;

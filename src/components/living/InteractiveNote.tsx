@@ -1,3 +1,4 @@
+import { usePlayerFold } from '../PlayerFold';
 import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/I18nContext';
 import { BlindMaskIcon } from '../icons/RadioIcons';
@@ -27,6 +28,7 @@ export const InteractiveNote: React.FC<InteractiveNoteProps> = ({
   secretHint,
 }) => {
   const { t } = useI18n();
+  const noteFold = usePlayerFold('note');
   const resolvedSecret = secretHint ?? t.lounge.noteSecret;
   const [revealed, setRevealed] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -191,6 +193,8 @@ export const InteractiveNote: React.FC<InteractiveNoteProps> = ({
             </svg>
           </span>
         </strong>
+        {noteFold.button(title)}
+        <div {...noteFold.panel}>
         <p>{body}</p>
         <button
           ref={badgeRef}
@@ -204,6 +208,7 @@ export const InteractiveNote: React.FC<InteractiveNoteProps> = ({
           {!revealed && <canvas ref={canvasRef} className="spoiler-veil__canvas" aria-hidden="true" />}
         </button>
         <span className="line_item_serv atoll-arch-line" aria-hidden="true" />
+        </div>
       </div>
     </div>
   );

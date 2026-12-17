@@ -2982,20 +2982,21 @@ export function renderAsciiGlobeDancer(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
+  const layerAlpha = ctx.globalAlpha;
   // Pass 1: Crisp dark silhouette halo under all glyphs
   ctx.lineJoin = 'round';
   ctx.lineWidth = Math.max(1.8, cell * 0.38);
   ctx.strokeStyle = 'rgba(10, 7, 14, 0.84)';
   for (let k = 0; k < activeCells.length; k++) {
     const c = activeCells[k];
-    ctx.globalAlpha = c.alpha * 0.92;
+    ctx.globalAlpha = layerAlpha * c.alpha * 0.92;
     ctx.strokeText(c.glyph, c.px, c.py);
   }
 
   // Pass 2: Sharp luminous ASCII glyphs on top
   for (let k = 0; k < activeCells.length; k++) {
     const c = activeCells[k];
-    ctx.globalAlpha = c.alpha;
+    ctx.globalAlpha = layerAlpha * c.alpha;
     ctx.fillStyle = c.color;
     ctx.fillText(c.glyph, c.px, c.py);
   }

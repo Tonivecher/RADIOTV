@@ -1,4 +1,5 @@
 import { FloatPanel } from './SpatialMotion';
+import { usePlayerFold } from './PlayerFold';
 import React, { useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { localizeSetCode } from '../i18n/translations';
@@ -36,6 +37,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
   renderReactionIcon,
 }) => {
   const { locale, t, reactionLabels } = useI18n();
+  const chatFold = usePlayerFold('chat');
   const [errorText, setErrorText] = useState('');
   const [draft, setDraft] = useState<string>('');
   const [sending, setSending] = useState<boolean>(false);
@@ -84,6 +86,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
               <span className="editorial-index num-tabular">04</span> · {t.chat.eyebrow}
             </span>
             <AtollSplitHeading as="h2" text={t.chat.heading} className="section-heading" />
+            {chatFold.button(t.chat.heading)}
           </div>
 
           <div className="chat-header__right">
@@ -116,6 +119,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
           </div>
         </div>
 
+        <div {...chatFold.panel}>
         <div className="atoll-arch-line" data-line-width-anim="" aria-hidden="true" />
 
         {/* Open Airy Messages Stream (hairline separators, no nested boxes) */}
@@ -228,6 +232,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
             </button>
           </div>
         </form>
+        </div>
       </div>
     </FloatPanel>
   );

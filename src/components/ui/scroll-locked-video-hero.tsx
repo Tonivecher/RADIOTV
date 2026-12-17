@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+import { RadioMark } from '../RadioMark';
+import { createMetroLights } from './metroLights';
+
 export interface MetroHeroProps {
   /** Frame base path without trailing slash, e.g. /media/metro-frames/desktop */
   framesBase?: string;
@@ -19,6 +22,12 @@ export interface MetroHeroProps {
   unlockAfterEndPx?: number;
   canUnlock?: boolean;
   fastForward?: boolean;
+  still: boolean;
+  clean: boolean;
+  resetToken: number;
+  onReset: () => void;
+  onMoved: (moved: boolean) => void;
+  onArrive: () => void;
   onCueClick?: () => void;
   onUnlock?: () => void;
   onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
@@ -37,14 +46,6 @@ const DEFAULT_SIGNATURE = {
   name: 'tonivecher.online',
   url: 'https://radio.tonivecher.online',
 };
-const SANS =
-  'var(--font-sans, "Lay Grotesk Trial", "Manrope", -apple-system, BlinkMacSystemFont, sans-serif)';
-const EDITORIAL =
-  'var(--font-editorial, "PP Editorial Old", Georgia, serif)';
-
-const COL_BG = '#120e0b';
-const COL_TEXT = '#efe3d2';
-
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
@@ -133,6 +134,7 @@ export default function MetroHero({
   unlockAfterEndPx = 90,
   canUnlock = true,
   fastForward = false,
+  still, clean, resetToken, onReset, onMoved, onArrive,
   onCueClick,
   onUnlock,
   onKeyDown,
@@ -143,6 +145,7 @@ export default function MetroHero({
 }: MetroHeroProps) {
   const sectionRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const lightRef = useRef<HTMLCanvasElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
   const hintRef = useRef<HTMLDivElement>(null);
   const taglineRef = useRef<HTMLDivElement>(null);
@@ -157,41 +160,35 @@ export default function MetroHero({
       : { base: framesBase, count: desktopFrameCount, isMobile: false };
   });
 
-  const canUnlockRef = useRef(canUnlock);
-  canUnlockRef.current = canUnlock;
-  const fastForwardRef = useRef(fastForward);
-  fastForwardRef.current = fastForward;
-  const onUnlockRef = useRef(onUnlock);
-  onUnlockRef.current = onUnlock;
-  const wakeFrameRef = useRef<() => void>(() => {});
+  const actions = useRef({ onReset, onMoved, onUnlock, onArrive, canUnlock, fastForward, still });
+  actions.current = { onReset, onMoved, onUnlock, onArrive, canUnlock, fastForward, still };
+  const controls = useRef<{ wake: () => void; reset: () => void; pause: (value: boolean) => void } | null>(null);
+  useEffect(() => { if (fastForward) controls.current?.wake(); }, [fastForward]);
+  useEffect(() => { if (resetToken) controls.current?.reset(); }, [resetToken]);
+  useEffect(() => { controls.current?.pause(still); }, [still]);
 
   useEffect(() => {
-    if (fastForward) {
-      wakeFrameRef.current();
-    }
-  }, [fastForward]);
-
-  useEffect(() => {
-    const canvasEl = canvasRef.current;
     const section = sectionRef.current;
-    if (!canvasEl || !section) return;
+    const canvasEl = canvasRef.current;
+    if (!section || !canvasEl) return;
+    section.focus({ preventScroll: true });
     const canvas: HTMLCanvasElement = canvasEl;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
-
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
+    const lights = lightRef.current ? createMetroLights(lightRef.current, section) : undefined;
+    lights?.pause(actions.current.still);
     const frameCount = seqConfig.count;
     const frames: Array<HTMLImageElement | null> = new Array(frameCount).fill(null);
     let disposed = false;
     let rafId = 0;
-    let targetProgress = reduceMotion ? 0.92 : 0;
-    let currentProgress = reduceMotion ? 0.92 : 0;
+    let targetProgress = 0;
+    let currentProgress = 0;
     let overScrollPx = 0;
     let unlocked = false;
-    let hasStartedScrolling = false;
+    let moved = false;
+    let rideStart: number | null = null;
+    let from = 0;
+    let lastTime = 0;
     let locked = false;
     let lockedScrollY = 0;
     let touchStartY = 0;
@@ -214,14 +211,22 @@ export default function MetroHero({
 
     const drawFrameIndex = (desired: number, force = false) => {
       if (!cssW || !cssH) return;
-      const idx = findNearestReady(desired);
+      const base = Math.floor(desired);
+      const next = frames[base + 1];
+      const blend = Boolean(frames[base] && next && desired !== base);
+      const idx = blend ? base : findNearestReady(Math.round(desired));
       if (idx === -1) return;
-      if (!force && idx === lastDrawnIndex && !needsRedraw) return;
+      if (!force && desired === lastDrawnIndex && !needsRedraw) return;
       const img = frames[idx];
       if (!img) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawImageProp(ctx, img, 0, 0, cssW, cssH);
-      lastDrawnIndex = idx;
+      if (blend && next) {
+        ctx.globalAlpha = desired - base;
+        drawImageProp(ctx, next, 0, 0, cssW, cssH);
+        ctx.globalAlpha = 1;
+      }
+      lastDrawnIndex = blend ? desired : idx;
       needsRedraw = false;
     };
 
@@ -275,11 +280,7 @@ export default function MetroHero({
             const desired = Math.round(clamp(currentProgress, 0, 1) * (frameCount - 1));
             if (Math.abs(idx - desired) < Math.abs(lastDrawnIndex - desired) || lastDrawnIndex === -1) {
               needsRedraw = true;
-              if (reduceMotion) {
-                drawFrameIndex(desired, true);
-              } else {
-                scheduleFrame();
-              }
+              scheduleFrame();
             }
           }
           resolve();
@@ -334,7 +335,7 @@ export default function MetroHero({
       b.width = '';
       b.height = '';
       b.overscrollBehavior = '';
-      window.scrollTo(0, 0);
+      window.scrollTo(0, lockedScrollY);
     }
 
     engageLock();
@@ -343,20 +344,34 @@ export default function MetroHero({
     let touchActive = false;
 
     const scheduleFrame = () => {
-      if (disposed || reduceMotion || rafId) return;
+      if (disposed || rafId) return;
       rafId = requestAnimationFrame(frame);
     };
-    wakeFrameRef.current = scheduleFrame;
+    controls.current = {
+      wake: scheduleFrame,
+      reset: () => {
+        unlocked = false;
+        rideStart = null;
+        overScrollPx = 0;
+        targetProgress = 0;
+        lastTime = 0;
+        scheduleFrame();
+      },
+      pause: (value) => lights?.pause(value),
+    };
 
     function addDelta(deltaY: number, distanceScale: number) {
-      if (unlocked || fastForwardRef.current) return true;
+      if (unlocked || actions.current.fastForward) {
+        if (deltaY < -2) actions.current.onReset();
+        return;
+      }
 
       if (deltaY > 0 && targetProgress >= 0.99 && currentProgress >= 0.9) {
-        if (canUnlockRef.current) {
+        if (actions.current.canUnlock) {
           overScrollPx += deltaY;
           if (overScrollPx >= unlockAfterEndPx && !unlocked) {
             unlocked = true;
-            onUnlockRef.current?.();
+            actions.current.onUnlock?.();
           }
         }
         return true;
@@ -366,23 +381,23 @@ export default function MetroHero({
         overScrollPx = 0;
       }
 
-      const next = clamp(targetProgress + deltaY / distanceScale, 0, 1);
-      targetProgress = next;
-      if (targetProgress > 0.001) hasStartedScrolling = true;
+      if (!rafId) lastTime = 0;
+      targetProgress = clamp(targetProgress + deltaY / distanceScale, 0, 1);
       scheduleFrame();
       return true;
     }
 
     const isInteractiveTarget = (target: EventTarget | null) =>
-      target instanceof HTMLElement && Boolean(target.closest('button, a, input'));
+      target instanceof Element && Boolean(target.closest('button, a, input'));
 
     const onWheel = (e: WheelEvent) => {
-      addDelta(e.deltaY, scrubDistance);
+      if (e.ctrlKey || e.metaKey) return;
+      addDelta(e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cssH : 1), scrubDistance);
       e.preventDefault();
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (isInteractiveTarget(e.target)) {
+      if (e.touches.length !== 1 || isInteractiveTarget(e.target)) {
         touchActive = false;
         return;
       }
@@ -400,12 +415,13 @@ export default function MetroHero({
     const onTouchEnd = () => {
       if (!touchActive) return;
       touchActive = false;
-      if (!unlocked && canUnlockRef.current && targetProgress >= 0.96) {
+      if (!unlocked && actions.current.canUnlock && targetProgress >= 0.96) {
         unlocked = true;
-        onUnlockRef.current?.();
+        actions.current.onUnlock?.();
       }
     };
 
+    const onTouchCancel = () => { touchActive = false; };
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown' || e.key === 'PageDown') {
         e.preventDefault();
@@ -428,8 +444,14 @@ export default function MetroHero({
     section.addEventListener('touchstart', onTouchStart, { passive: true });
     section.addEventListener('touchmove', onTouchMove, { passive: false });
     section.addEventListener('touchend', onTouchEnd, { passive: true });
+    section.addEventListener('touchcancel', onTouchCancel);
 
     function applyProgressStyles(progress: number) {
+      lights?.setProgress(progress);
+      if (moved !== (progress > .002)) {
+        moved = !moved;
+        actions.current.onMoved(moved);
+      }
       const scale = 1 + progress * 0.055;
       canvas.style.transform = `scale(${scale.toFixed(4)})`;
 
@@ -439,10 +461,10 @@ export default function MetroHero({
         titleRef.current.style.transform = `translate3d(0, ${((1 - t) * -22).toFixed(1)}px, 0) scale(${(0.96 + t * 0.04).toFixed(4)})`;
       }
       if (hintRef.current) {
-        const hintOpacity = hasStartedScrolling
-          ? 1 - clamp(progress / 0.16, 0, 1)
-          : 1;
+        const hintOpacity = 1 - clamp(progress / .19, 0, 1);
         hintRef.current.style.opacity = hintOpacity.toFixed(3);
+        // Loading renders a non-interactive label. Only a scrubbed-out cue needs to be inert.
+        hintRef.current.inert = hintOpacity < .1;
       }
       if (taglineRef.current) {
         const t = clamp((progress - 0.82) / 0.18, 0, 1);
@@ -454,40 +476,44 @@ export default function MetroHero({
       }
     }
 
-    function frame() {
+    function frame(now: number) {
       rafId = 0;
       if (disposed) return;
-
-      const goal = fastForwardRef.current ? 1 : targetProgress;
-      const step = fastForwardRef.current ? 0.16 : 0.18;
-      const diff = goal - currentProgress;
-      if (Math.abs(diff) < 0.0005) {
-        currentProgress = goal;
+      const dt = lastTime ? Math.min(100, now - lastTime) : 16;
+      lastTime = now;
+      if (actions.current.fastForward) {
+        if (rideStart === null) {
+          rideStart = now;
+          from = currentProgress;
+        }
+        // Include time to see the skyline before handing over to the live stage.
+        const duration = Math.max(300, 2250 * (1 - from));
+        const elapsed = now - rideStart;
+        const u = Math.min(1, elapsed / duration);
+        currentProgress = from + (1 - from) * (u * .44 + .56 * u * u * (3 - 2 * u));
+        targetProgress = currentProgress;
+        if (elapsed >= duration + 260) {
+          actions.current.onArrive();
+          return;
+        }
       } else {
-        currentProgress += diff * step;
+        const diff = targetProgress - currentProgress;
+        currentProgress = actions.current.still || Math.abs(diff) < .0005
+          ? targetProgress : currentProgress + diff * (1 - Math.exp(-dt / 85));
       }
-
-      const desiredIndex = Math.round(clamp(currentProgress, 0, 1) * (frameCount - 1));
-      drawFrameIndex(desiredIndex);
-
-      if (Math.abs(currentProgress - lastAppliedProgress) > 0.0002) {
+      drawFrameIndex(currentProgress * (frameCount - 1));
+      if (currentProgress !== lastAppliedProgress) {
         lastAppliedProgress = currentProgress;
         applyProgressStyles(currentProgress);
       }
-
-      if (Math.abs(goal - currentProgress) >= 0.0005 || needsRedraw) {
-        scheduleFrame();
-      }
+      if (actions.current.fastForward || currentProgress !== targetProgress) scheduleFrame();
     }
 
-    if (!reduceMotion) {
-      applyProgressStyles(currentProgress);
-      scheduleFrame();
-    }
-
+    scheduleFrame();
     return () => {
       disposed = true;
-      wakeFrameRef.current = () => {};
+      controls.current = null;
+      lights?.dispose();
       window.clearTimeout(hydrateTimer);
       ro.disconnect();
       window.removeEventListener('wheel', onWheel);
@@ -495,256 +521,68 @@ export default function MetroHero({
       section.removeEventListener('touchstart', onTouchStart);
       section.removeEventListener('touchmove', onTouchMove);
       section.removeEventListener('touchend', onTouchEnd);
+      section.removeEventListener('touchcancel', onTouchCancel);
       cancelAnimationFrame(rafId);
       releaseLock();
     };
   }, [scrubDistance, touchScrubDistance, unlockAfterEndPx, seqConfig]);
 
+  const cue = (
+    <>
+      <span className="metro-door-label">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M10 3v18m4-18v18M6 9l-3 3 3 3m12-6 3 3-3 3" />
+        </svg>
+        {scrollHint}
+      </span>
+      <span className="metro-door-hint">{scrollSubHint}</span>
+      <svg className="metro-arrow" width="18" height="22" viewBox="0 0 18 22"
+        fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" aria-hidden="true">
+        <path d="M9 2v13M4 10l5 5 5-5M5 16l4 4 4-4" />
+      </svg>
+    </>
+  );
+
   return (
-    <div
-      ref={sectionRef}
-      tabIndex={-1}
-      className={className}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="moscow-intro-title"
-      aria-busy={ariaBusy}
-      onKeyDown={onKeyDown}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
-        height: '100dvh',
-        width: '100%',
-        overflow: 'hidden',
-        background: `${COL_BG} url(${posterSrc}) center / cover no-repeat`,
-        touchAction: 'none',
-        ...style,
-      }}
-    >
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          inset: 0,
-          width: '100%',
-          height: '100%',
-          display: 'block',
-          opacity: ready ? 1 : 0,
-          transformOrigin: 'center center',
-          willChange: 'transform',
-          transition: 'opacity 0.45s cubic-bezier(0.33, 1, 0.68, 1)',
-          touchAction: 'none',
-          pointerEvents: 'none',
-        }}
-      />
-
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          background:
-            'linear-gradient(180deg, rgba(16,11,8,0.35), rgba(16,11,8,0) 30%, rgba(16,11,8,0.15) 70%, rgba(16,11,8,0.55))',
-          pointerEvents: 'none',
-        }}
-      />
-
-      <div
-        ref={titleRef}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '0 6%',
-          textAlign: 'center',
-          pointerEvents: 'none',
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
-          <span
-            data-preloader-logo
-            className="moscow-intro__station-mark"
-            style={{
-              fontFamily: EDITORIAL,
-              fontWeight: 200,
-              fontSize: 'clamp(18px, 2.2vw, 28px)',
-              letterSpacing: '-0.02em',
-              color: 'rgba(239, 227, 210, 0.92)',
-              textShadow: '0 2px 18px rgba(0, 0, 0, 0.72)',
-            }}
-          >
-            ToniVecherRadio
-          </span>
-          <h1
-            id="moscow-intro-title"
-            className="moscow-intro__title-text num-tabular"
-            style={{
-              margin: 0,
-              fontFamily: EDITORIAL,
-              fontWeight: 300,
-              fontSize: 'clamp(36px, 7.6vw, 108px)',
-              lineHeight: 0.98,
-              letterSpacing: '-0.03em',
-              color: COL_TEXT,
-              display: 'inline-block',
-              willChange: 'transform, opacity',
-            }}
-          >
-            {title.includes(':')
-              ? title.split(':').map((part, idx, arr) => (
-                  <React.Fragment key={idx}>
-                    {part}
-                    {idx < arr.length - 1 && (
-                      <span className="moscow-intro__title-colon" aria-hidden="true">
-                        :
-                      </span>
-                    )}
-                  </React.Fragment>
-                ))
-              : title}
+    <div ref={sectionRef} tabIndex={-1} role="dialog" aria-modal="true"
+      aria-labelledby="moscow-intro-title" aria-busy={ariaBusy} onKeyDown={onKeyDown}
+      className={className} style={style} data-clean={clean || undefined} data-still={still || undefined}>
+      <div className="metro-film" aria-hidden="true" style={{ backgroundImage: `url("${posterSrc}")` }}>
+        <canvas ref={canvasRef} className="metro-frames" style={{ opacity: ready ? 1 : 0 }} />
+        <div className="metro-grade" />
+        <canvas ref={lightRef} className="metro-light" />
+      </div>
+      <div className="metro-overlay" inert={clean}>
+        <div className="metro-brand">
+          <RadioMark size={30} />
+          <span data-preloader-logo className="moscow-intro__station-mark">ToniVecherRadio</span>
+        </div>
+        <div className="metro-headline" ref={titleRef}>
+          <h1 id="moscow-intro-title" aria-label={title} className="moscow-intro__title-text num-tabular">
+            {title.split(':').map((part, index) => (
+              <React.Fragment key={index}>
+                {index > 0 && <span className="moscow-intro__title-colon">:</span>}{part}
+              </React.Fragment>
+            ))}
           </h1>
         </div>
-      </div>
-
-      {tagline && (
-        <div
-          ref={taglineRef}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '0 8%',
-            textAlign: 'center',
-            opacity: 0,
-            pointerEvents: 'none',
-          }}
-        >
-          <span
-            className="moscow-intro__tagline-text"
-            style={{
-              fontFamily: EDITORIAL,
-              fontWeight: 300,
-              fontStyle: 'italic',
-              fontSize: 'clamp(22px, 3.6vw, 44px)',
-              lineHeight: 1.18,
-              letterSpacing: '-0.015em',
-              color: COL_TEXT,
-            }}
-          >
-            {tagline}
-          </span>
+        <div className="metro-arrival" ref={taglineRef}>
+          <span className="moscow-intro__tagline-text">{tagline}</span>
         </div>
-      )}
-
-      <div
-        ref={hintRef}
-        className="moscow-intro__scroll-cue"
-        style={{
-          fontFamily: SANS,
-        }}
-      >
-        {onCueClick ? (
-          <button
-            type="button"
-            className="moscow-intro__scroll-pill moscow-intro__scroll-pill--interactive"
-            onClick={onCueClick}
-          >
-            <span className="moscow-intro__scroll-title num-tabular">{scrollHint}</span>
-            {scrollSubHint && (
-              <span className="moscow-intro__scroll-sub">{scrollSubHint}</span>
-            )}
-          </button>
-        ) : (
-          <div className="moscow-intro__scroll-pill">
-            <span className="moscow-intro__scroll-title num-tabular">{scrollHint}</span>
-            {scrollSubHint && (
-              <span className="moscow-intro__scroll-sub">{scrollSubHint}</span>
-            )}
-          </div>
-        )}
-        <svg
-          width="18"
-          height="24"
-          viewBox="0 0 18 24"
-          className="moscow-intro__scroll-arrow"
-          aria-hidden="true"
-        >
-          <path
-            d="M9 2 L9 18 M3.5 13 L9 18.5 L14.5 13 M5.5 18.5 L9 22 L12.5 18.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            fill="none"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </div>
-
-      {/* Thin progress line — fills as the sequence advances. */}
-      <div
-        style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: 2,
-          background: 'rgba(239, 227, 210, 0.14)',
-        }}
-      >
-        <div
-          ref={progressBarRef}
-          style={{
-            height: '100%',
-            width: '100%',
-            background:
-              'linear-gradient(90deg, rgba(231, 187, 148, 0.55), rgba(239, 227, 210, 0.96))',
-            transform: 'scaleX(0)',
-            transformOrigin: 'left center',
-          }}
-        />
-      </div>
-
-      {signature && (
-        <span
-          className="moscow-intro__signature"
-          style={{
-            position: 'absolute',
-            right: 'clamp(12px, 2.5vw, 24px)',
-            bottom: 'calc(clamp(12px, 2vw, 18px) + env(safe-area-inset-bottom, 0px))',
-            fontFamily: SANS,
-            fontWeight: 500,
-            fontSize: 'clamp(11px, 1.4vw, 13px)',
-            letterSpacing: '0.01em',
-            color: 'rgba(223, 211, 192, 0.6)',
-            zIndex: 2,
-          }}
-        >
-          <a
-            href={signature.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              color: 'rgba(223, 211, 192, 0.6)',
-              textDecoration: 'none',
-              transition: 'color 0.2s ease',
-            }}
-            onMouseEnter={(e: React.MouseEvent<HTMLAnchorElement>) => {
-              e.currentTarget.style.color = COL_TEXT;
-            }}
-            onMouseLeave={(e: React.MouseEvent<HTMLAnchorElement>) => {
-              e.currentTarget.style.color = 'rgba(223, 211, 192, 0.6)';
-            }}
-          >
+        <div ref={hintRef} className="moscow-intro__scroll-cue">
+          {onCueClick ? (
+            <button type="button" className="moscow-intro__scroll-pill moscow-intro__scroll-pill--interactive"
+              onClick={onCueClick}>{cue}</button>
+          ) : <div className="moscow-intro__scroll-pill">{cue}</div>}
+        </div>
+        {signature && (
+          <a className="metro-signature" href={signature.url} target="_blank" rel="noopener noreferrer">
             {signature.name}
           </a>
-        </span>
-      )}
-
+        )}
+        <div className="metro-track" aria-hidden="true"><div ref={progressBarRef} /></div>
+      </div>
       {children}
     </div>
   );

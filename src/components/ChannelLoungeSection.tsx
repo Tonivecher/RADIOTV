@@ -1,3 +1,4 @@
+import { usePlayerFold } from './PlayerFold';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import gsap from 'gsap';
@@ -35,6 +36,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
 }) => {
   const reducedMotion = Boolean(useReducedMotion());
   const { locale, t, channelsCopy } = useI18n();
+  const channelsFold = usePlayerFold('channels');
   const processBlockRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const spaceProbeRef = useRef<HTMLSpanElement | null>(null);
@@ -55,7 +57,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
   useEffect(() => {
     const processBlock = processBlockRef.current;
     const listEl = listRef.current;
-    if (!processBlock || !listEl || channels.length < 2 || reducedMotion) {
+    if (!processBlock || !listEl || channels.length < 2 || reducedMotion || channelsFold.closed) {
       return;
     }
 
@@ -171,7 +173,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
     return () => {
       mm.revert();
     };
-  }, [channels.length, reducedMotion]);
+  }, [channels.length, reducedMotion, channelsFold.closed]);
 
   // Animate accordion smoothly when active channel changes (via header pills or clicking a spine)
   const focusAccordionColumn = useCallback(
@@ -219,11 +221,13 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
                 <AtollSplitHeading as="h2" text={t.lounge.heading} className="section-heading" />
               </div>
               <p className="lounge-telemetry-sub">{t.lounge.sub}</p>
+              {channelsFold.button(t.lounge.heading)}
             </div>
 
             <div className="atoll-arch-line" data-line-width-anim="" aria-hidden="true" />
 
             <div
+              {...channelsFold.panel}
               ref={listRef}
               className="channel-architecture-list atoll-horizontal-accordion"
               role="radiogroup"

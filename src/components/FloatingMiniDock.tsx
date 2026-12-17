@@ -1,3 +1,4 @@
+import { usePlayerFold } from './PlayerFold';
 import React, { useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { useAtollScrollContext } from '../hooks/useAtollScroll';
@@ -34,6 +35,7 @@ export const FloatingMiniDock: React.FC<FloatingMiniDockProps> = ({
 }) => {
   const reducedMotion = Boolean(useReducedMotion());
   const { t, channelsCopy } = useI18n();
+  const dockFold = usePlayerFold('dock');
   const { scrollToTop } = useAtollScrollContext();
   const [dockError, setDockError] = useState('');
 
@@ -86,7 +88,7 @@ export const FloatingMiniDock: React.FC<FloatingMiniDockProps> = ({
           </div>
         </div>
 
-        <div className="floating-mini-dock__right">
+        <div {...dockFold.panel} className="floating-mini-dock__right">
           <button
             type="button"
             className="glass-pill-btn living-hover-btn"
@@ -103,6 +105,7 @@ export const FloatingMiniDock: React.FC<FloatingMiniDockProps> = ({
             <LinkLadder text={t.dock.top} />
           </button>
         </div>
+        {dockFold.button(t.player.dock)}
       </aside>
     </>
   );

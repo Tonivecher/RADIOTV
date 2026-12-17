@@ -1,15 +1,25 @@
-import React, { useEffect, useRef } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
+import type { VinylSource } from '../audio/grooveEnvelope';
+import { useSpatialMotion } from './SpatialMotion';
+import { createRecordHalo } from './recordHalo';
+import { createVinylScene } from './vinylScene';
+import { createWaveInput, VinylPlayground } from './VinylPlayground';
 
 gsap.registerPlugin(ScrollTrigger);
 
-interface AtollWebGLContainerProps {
-  channelId: string;
+interface AtollWebGLContainerProps extends VinylSource {
+  channelName: string;
+  immersive: boolean;
+  focused: boolean;
+  automatic: boolean;
+  onToggleAutomatic: () => void;
+  onAvailableChange: (enabled: boolean) => void;
+  onExit: () => void;
   active?: boolean;
 }
 
@@ -21,7 +31,6 @@ interface ExplodablePart {
   explodedRot: THREE.Euler;
   phaseOffset: number;
   radialDir: THREE.Vector3;
-  dockCurve?: 'smooth' | 'tonearm';
 }
 
 const CHANNEL_LIGHT_COLORS: Record<string, string> = {
@@ -103,17 +112,48 @@ function createDubplateTextures(): {
 }
 
 /**
- * 3D 12" White-Label Dubplate Vinyl + Strobe Platter & S-Tonearm Assembly (`/media/dubplate-deck.glb`).
+ * 3D 12" White-Label Dubplate Vinyl + Strobe Platter (`/media/dubplate-deck.glb`).
  * - Starts in suspended exploded view on `#ether-stage` (`01 · Live on air`), with anisotropic bow-tie
  *   vinyl reflections, channel-tinted 3-row Technics strobe dots, and direct-drive `33⅓ RPM` rotation.
- * - Scrubs `t: 0 -> 1` along `QuadraticBezierCurve3` toward `#dsp-stage` (`02 · Sound`), docking all 7
- *   precision layers flush onto the spindle and swinging/lowering the S-shaped tonearm onto the groove.
+ * - Scrubs `t: 0 -> 1` along `QuadraticBezierCurve3` toward `#dsp-stage` (`02 · Sound`), docking the platter layers on the spindle.
  */
 export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   channelId,
+  channelName,
+  setId,
+  getActiveAudio,
+  immersive,
+  focused,
+  automatic,
+  onToggleAutomatic,
+  onAvailableChange,
+  onExit,
   active = true,
 }) => {
-  const reducedMotion = Boolean(useReducedMotion());
+  const [motionQuery] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)'));
+  const [reducedMotion, setReducedMotion] = useState(motionQuery.matches);
+  useEffect(() => {
+    const sync = () => setReducedMotion(motionQuery.matches);
+    motionQuery.addEventListener('change', sync);
+    return () => motionQuery.removeEventListener('change', sync);
+  }, [motionQuery]);
+  const { motionPaused } = useSpatialMotion();
+  const [rendererReady, setRendererReady] = useState(false);
+  const [input] = useState(createWaveInput);
+  const available = active && rendererReady && !reducedMotion && !motionPaused;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const flightRef = useRef(false);
+  const allowWarmup = useRef(false);
+  allowWarmup.current = !motionPaused && !reducedMotion;
+  const wakeRenderer = useRef<(() => void) | null>(null);
+  useEffect(() => { wakeRenderer.current?.(); }, [motionPaused, focused, channelId]);
+  const sourceRef = useRef<VinylSource>({ channelId, setId, getActiveAudio });
+  sourceRef.current = { channelId, setId, getActiveAudio };
+  useEffect(() => {
+    flightRef.current = immersive && available;
+    onAvailableChange(available);
+  }, [available, immersive, onAvailableChange]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const channelIdRef = useRef(channelId);
@@ -137,15 +177,30 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
 
     let renderer: THREE.WebGLRenderer | null = null;
     try {
-      renderer = new THREE.WebGLRenderer({
-        canvas,
-        alpha: true,
-        antialias: true,
-        powerPreference: 'high-performance',
+      const context = canvas.getContext('webgl2', {
+        alpha: true, antialias: true, powerPreference: 'high-performance',
       });
+      if (!context) {
+        setRendererReady(false);
+        return;
+      }
+      renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true });
     } catch {
+      setRendererReady(false);
       return;
     }
+    const onLost = () => {
+      delete container.dataset.ready;
+      setRendererReady(false);
+    };
+    const onRestored = () => {
+      container.dataset.ready = 'true';
+      setRendererReady(true);
+      wakeRenderer.current?.();
+    };
+    canvas.addEventListener('webglcontextlost', onLost);
+    canvas.addEventListener('webglcontextrestored', onRestored);
+    setRendererReady(true);
 
     let disposed = false;
     let rafId = 0;
@@ -322,37 +377,72 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       radialDir: new THREE.Vector3(0, -0.45, 0),
     });
 
+    const halo = createRecordHalo();
+    innerTiltGroup.add(halo.ribbon);
+    const rimLight = new THREE.PointLight('#999eff', 6.2, 8, 2);
+    rimLight.position.set(-2.2, 1.5, -1.6);
+    scene.add(rimLight);
+    const edgeLight = new THREE.PointLight('#ffd29d', 4.8, 8, 2);
+    edgeLight.position.set(2.4, .45, .96);
+    scene.add(edgeLight);
+
     // Scroll interpolation parameter t (0 = exploded dubplate stack at Hero, 1 = docked playing deck at EQ)
     const scrollState = { t: reducedMotion ? 1 : 0 };
+    const slot = document.querySelector<HTMLElement>('.record-stage');
+    let framing = 0;
+    let lightTime = 0;
+    let slotX = 0, slotY = 0, slotScale = 1;
+    let frameWidth = getWidth(), frameHeight = Math.max(1, getHeight());
+    const measureSlot = () => {
+      if (!slot) return;
+      const rect = slot.getBoundingClientRect();
+      frameWidth = getWidth();
+      frameHeight = Math.max(1, getHeight());
+      slotX = frameWidth / 2 - rect.left - rect.width / 2;
+      slotY = frameHeight / 2 - rect.top - rect.height / 2;
+      const stacked = frameWidth <= 760;
+      slotScale = Math.min(rect.width * 1.56, rect.height * (stacked ? 1.75 : 1.95)) / frameHeight;
+    };
+    const layout = new ResizeObserver(() => {
+      measureSlot();
+      wakeRenderer.current?.();
+    });
+    if (slot) {
+      layout.observe(slot);
+      layout.observe(slot.parentElement!);
+    }
+    measureSlot();
+
     let smoothedBass = 0;
     let spinAngle = 0;
     let angularVelocity = IDLE_SHOWCASE_RAD_S;
     let lastFrameSec = performance.now() * 0.001;
+    let vinyl: ReturnType<typeof createVinylScene> | undefined;
+    let travel = 0;
+    let playbackSec = 0;
+    const origin = camera.position.clone();
+    const focusPoint = new THREE.Vector3();
+    const aim = new THREE.Vector3();
 
     const applyAssemblyState = (t: number, timeSec: number, bass: number) => {
       const clampedT = Math.max(0, Math.min(1, t));
       const dock = clampedT * clampedT * (3 - 2 * clampedT);
-      // Tonearm swings inward & drops needle onto groove in the second half of docking (t: 0.45 -> 1.0)
-      const armT = Math.max(0, Math.min(1, (clampedT - 0.38) / 0.62));
-      const armDock = armT * armT * (3 - 2 * armT);
-
       const spreadFactor = 1 - dock;
       const breathAmp = reducedMotion ? 0 : (0.018 + bass * 0.11) * (0.16 + spreadFactor * 0.84);
 
       for (let i = 0; i < explodableParts.length; i++) {
         const part = explodableParts[i];
-        const k = part.dockCurve === 'tonearm' ? armDock : dock;
-        const localSpread = 1 - k;
+        const localSpread = spreadFactor;
         const wave = Math.sin(timeSec * 1.75 + part.phaseOffset) * 0.022 * localSpread;
-        const pulse = (breathAmp + wave) * (part.dockCurve === 'tonearm' ? localSpread : 1);
+        const pulse = breathAmp + wave;
 
-        part.obj.position.lerpVectors(part.explodedPos, part.restPos, k);
+        part.obj.position.lerpVectors(part.explodedPos, part.restPos, dock);
         part.obj.position.addScaledVector(part.radialDir, pulse);
 
         part.obj.rotation.set(
-          THREE.MathUtils.lerp(part.explodedRot.x, part.restRot.x, k),
-          THREE.MathUtils.lerp(part.explodedRot.y, part.restRot.y, k),
-          THREE.MathUtils.lerp(part.explodedRot.z, part.restRot.z, k)
+          THREE.MathUtils.lerp(part.explodedRot.x, part.restRot.x, dock),
+          THREE.MathUtils.lerp(part.explodedRot.y, part.restRot.y, dock),
+          THREE.MathUtils.lerp(part.explodedRot.z, part.restRot.z, dock)
         );
       }
 
@@ -389,7 +479,6 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
         radial: [number, number, number];
         phase: number;
         spins?: boolean;
-        dockCurve?: 'smooth' | 'tonearm';
       }
     > = {
       DeckChassis: {
@@ -432,20 +521,6 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
         radial: [-0.75, -0.2, 0.5],
         phase: 3.7,
       },
-      TonearmBase: {
-        pos: [0.22, -0.24, -0.14],
-        rot: [0.06, 0.12, -0.04],
-        radial: [0.7, -0.3, -0.4],
-        phase: 4.2,
-      },
-      TonearmPivot: {
-        // Offset relative to restPos (0.86, 0.165, -0.56); +Y rot parks arm outward, -X rot lifts stylus up!
-        pos: [0.22, 0.22, -0.14],
-        rot: [-0.24, 0.28, -0.05],
-        radial: [0.65, 0.55, -0.3],
-        phase: 4.9,
-        dockCurve: 'tonearm',
-      },
     };
 
     const loader = new GLTFLoader();
@@ -466,7 +541,8 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
           }
         });
 
-        const children = [...loadedScene.children];
+        // Keep the source GLB intact, but omit the entire pickup assembly at every zoom level.
+        const children = loadedScene.children.filter((node) => !node.name.startsWith('Tonearm'));
         children.forEach((child, idx) => {
           const restPos = child.position.clone();
           const restRot = child.rotation.clone();
@@ -495,7 +571,6 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
               ),
               phaseOffset: spec.phase,
               radialDir: new THREE.Vector3(...spec.radial),
-              dockCurve: spec.dockCurve,
             });
           } else {
             glbHolder.add(child);
@@ -519,12 +594,12 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
               ),
               phaseOffset: spec ? spec.phase : idx * 0.6,
               radialDir: radialVec,
-              dockCurve: spec?.dockCurve,
             });
           }
         });
 
         applyAssemblyState(scrollState.t, performance.now() * 0.001, smoothedBass);
+        container.dataset.ready = 'true';
         document.dispatchEvent(new CustomEvent('webglReady'));
       },
       (xhr) => {
@@ -546,7 +621,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
         const modelStartScale = width >= 1280 ? 0.98 : 0.84;
         const modelEndX = width >= 1280 ? 1.18 : 0.68;
 
-        modelContainer.position.set(0, 0.16, -0.22);
+        modelContainer.position.set(0, .09, -.22);
         modelContainer.rotation.set(0.64, -0.26, -0.14);
         modelContainer.scale.setScalar(modelStartScale);
 
@@ -606,7 +681,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
 
       mm.add('(max-width: 991px)', () => {
         const scale = window.innerWidth > 768 ? 0.86 : window.innerWidth > 600 ? 0.72 : 0.58;
-        modelContainer.position.set(0, -0.28, -0.25);
+        modelContainer.position.set(0, .085, -.25);
         modelContainer.rotation.set(0.66, -0.22, -0.1);
         modelContainer.scale.setScalar(scale);
 
@@ -640,6 +715,11 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       });
     }
 
+    if (reducedMotion) {
+      modelContainer.position.set(0, .06, -.22);
+      modelContainer.rotation.set(.68, -.2, -.09);
+    }
+
     // Mouse Parallax via Camera Projection
     const rotYQuick = gsap.quickTo(innerTiltGroup.rotation, 'y', {
       duration: 0.85,
@@ -656,7 +736,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
 
     const projectedVec = new THREE.Vector3();
     const onMouseMove = (event: MouseEvent) => {
-      if (reducedMotion || window.innerWidth <= 1024) return;
+      if (flightRef.current || !allowWarmup.current || window.innerWidth <= 1024) return;
       projectedVec.copy(modelContainer.position).project(camera);
 
       const mouseX = (event.clientX / window.innerWidth) * 2 - 1;
@@ -699,11 +779,27 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       lastFrameSec = nowSec;
 
       const audio = getReactiveAudioState(nowSec);
-      const targetBass = audio.isPlaying ? audio.bass : 0;
-      smoothedBass += (targetBass - smoothedBass) * 0.15;
+      // Build the surface and compile its programs during normal playback, before the idle cut.
+      if (!vinyl && audio.isPlaying && allowWarmup.current) {
+        playbackSec += dt;
+        if (playbackSec > 2) {
+          vinyl = createVinylScene(renderer);
+          vinyl.prepare();
+        }
+      }
+      const moving = allowWarmup.current;
+      if (moving) lightTime += dt;
+      const targetBass = moving && audio.isPlaying ? audio.bass : 0;
+      smoothedBass += (targetBass - smoothedBass) * (1 - Math.exp(-dt * 6.2));
+      const { pulse, time, tint, presence } = halo.uniforms;
+      time.value = lightTime;
+      pulse.value.x = smoothedBass;
+      pulse.value.y += ((moving ? audio.mid : 0) - pulse.value.y) * (1 - Math.exp(-dt*5));
+      pulse.value.z += ((moving ? audio.high : 0) - pulse.value.z) * (1 - Math.exp(-dt*4));
+      tint.value.lerp(lightTargetColorRef.current, 1 - Math.exp(-dt*4));
 
       // Direct-drive motor torque: smooth ramp to 33⅓ RPM when playing, gentle showcase drift when paused
-      const targetOmega = reducedMotion
+      const targetOmega = !moving
         ? 0
         : audio.isPlaying
           ? VINYL_33_RPM_RAD_S
@@ -715,7 +811,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
         spinningMeshes[i].rotation.y = spinAngle;
       }
 
-      // Smoothly tint strobe dots, stylus light, directional rim, and soundwave rings to active channel
+      // Smoothly tint strobe dots, directional rim, and soundwave rings to active channel
       directionalLight.color.lerp(lightTargetColorRef.current, 0.06);
       strobePointLight.color.lerp(lightTargetColorRef.current, 0.08);
       strobePointLight.intensity = 1.15 + smoothedBass * 1.1;
@@ -731,10 +827,46 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       soundwaveRingMat.emissive.lerp(lightTargetColorRef.current, 0.06);
       soundwaveRingMat.opacity = 0.22 + smoothedBass * 0.28;
 
-      applyAssemblyState(scrollState.t, nowSec, smoothedBass);
-      renderer.render(scene, camera);
+      // Keep the original deck and macro view in one context. During the overlap
+      // the lens pass crossfades over the last part of the dive into the disc.
+      const previous = travel;
+      travel = THREE.MathUtils.clamp(travel + (flightRef.current ? dt / 3.2 : -dt / .85), 0, 1);
+      const cover = THREE.MathUtils.smootherstep(travel, .45, .91);
+      if (cover < 1) {
+        const dock = THREE.MathUtils.smootherstep(travel, 0, .4);
+        const zoomIn = THREE.MathUtils.smootherstep(travel, 0, .6);
+        framing += (Number(focusedRef.current) - framing) * (reducedMotion ? 1 : 1 - Math.exp(-dt * 5.2));
+        const full = Math.max(framing, zoomIn);
+        // Place the platter in its reserved space without skewing its perspective.
+        const leaving = THREE.MathUtils.smoothstep(window.scrollY / frameHeight, .08, .68);
+        const anchor = (1 - full) * (1 - leaving);
+        const stageScale = THREE.MathUtils.lerp(slotScale, .74, leaving);
+        const fullScale = Math.min(1.47, 1.52 * frameWidth / frameHeight);
+        modelContainer.scale.setScalar(THREE.MathUtils.lerp(stageScale, fullScale, full));
+        camera.setViewOffset(frameWidth, frameHeight, slotX * anchor, slotY * anchor, frameWidth, frameHeight);
+        container.style.opacity = String(1 - leaving * .86 * (1 - full));
+        presence.value = (1 - zoomIn) * (1 - leaving * .88 * (1 - full));
+        const start = frameWidth <= 760 ? .69 : .5;
+        const assembled = Math.max(start + scrollState.t * (1 - start), dock, .39 + framing * .59);
+        applyAssemblyState(assembled, lightTime, smoothedBass * (1 - dock));
+        if (travel > 0 || previous > 0) {
+          const zoom = THREE.MathUtils.smootherstep(travel, .08, .91);
+          glbHolder.localToWorld(focusPoint.set(.26, .17, .53));
+          camera.position.copy(origin).lerp(focusPoint, .83 * zoom);
+          camera.lookAt(aim.set(0, 0, 0).lerp(focusPoint, zoom));
+          camera.zoom = 1 + .8 * zoom;
+          camera.updateProjectionMatrix();
+        }
+        renderer.render(scene, camera);
+      }
+      if (travel > 0) {
+        vinyl ??= createVinylScene(renderer);
+        vinyl.render(sourceRef.current, input, dt, cover);
+      } else if (previous > 0) {
+        vinyl?.rest();
+      }
 
-      if (!reducedMotion) {
+      if (!reducedMotion && (moving || travel > 0 || Math.abs(framing - Number(focusedRef.current)) > .001)) {
         rafId = window.requestAnimationFrame(renderFrame);
       }
     };
@@ -748,20 +880,27 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
 
     const onResize = () => {
       if (!renderer) return;
+      measureSlot();
       const w = getWidth();
       const h = Math.max(1, getHeight());
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
       renderer.setSize(w, h, false);
-      if (reducedMotion) {
-        renderer.render(scene, camera);
-      } else {
-        scheduleRender();
-      }
+      scheduleRender();
     };
 
+    const refreshStill = () => {
+      measureSlot();
+      scheduleRender();
+    };
+    const modeChanges = new MutationObserver(refreshStill);
+    if (container.parentElement) modeChanges.observe(container.parentElement, { attributes: true, attributeFilter: ['data-record-view'] });
+    document.addEventListener('webglReady', refreshStill);
+    window.addEventListener('scroll', refreshStill, { passive: true });
+    wakeRenderer.current = scheduleRender;
     window.addEventListener('resize', onResize);
+
 
     const io = new IntersectionObserver(
       ([entry]) => {
@@ -795,12 +934,19 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('resize', onResize);
+      layout.disconnect();
+      modeChanges.disconnect();
+      document.removeEventListener('webglReady', refreshStill);
+      wakeRenderer.current = null;
+      window.removeEventListener('scroll', refreshStill);
+      container.style.opacity = '';
+      delete container.dataset.ready;
       document.removeEventListener('visibilitychange', onVisibility);
       io.disconnect();
       mm.revert();
 
       scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
           obj.geometry?.dispose();
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           mats.forEach((mat) => {
@@ -817,13 +963,22 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       disposableGeometries.forEach((g) => g.dispose());
       disposableMaterials.forEach((m) => m.dispose());
       disposableTextures.forEach((tex) => tex.dispose());
+      canvas.removeEventListener('webglcontextlost', onLost);
+      canvas.removeEventListener('webglcontextrestored', onRestored);
+      vinyl?.dispose();
       renderer?.dispose();
     };
-  }, [active, reducedMotion]);
+  }, [active, reducedMotion, input]);
 
   return (
-    <div ref={containerRef} className="webgl3d-container" aria-hidden="true">
-      <canvas ref={canvasRef} className="webgl3d" />
-    </div>
+    <>
+      <div ref={containerRef} className="webgl3d-container" aria-hidden="true">
+        <canvas ref={canvasRef} className="webgl3d" />
+      </div>
+      {immersive && available && (
+        <VinylPlayground input={input} channelName={channelName} onExit={onExit}
+          automatic={automatic} onToggleAutomatic={onToggleAutomatic} />
+      )}
+    </>
   );
 };

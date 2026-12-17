@@ -2259,6 +2259,9 @@ export function renderAsciiGlobeLayer(
 
   for (const idx of drawOrder) {
     const globe = worldState.globes[idx];
+    // Let the artwork recede behind the transport. A grabbed globe stays fully legible.
+    const underPlayer = width < 761 || centers[idx].cx < width * .54;
+    ctx.globalAlpha = globe.isDragging ? 1 : lerp(underPlayer ? .24 : .54, 1, worldState.screensaverBlend);
     renderSingleGlobe(ctx, globe, {
       cx: centers[idx].cx,
       cy: centers[idx].cy,

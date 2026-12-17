@@ -219,6 +219,13 @@ export const UI_STRINGS = {
 
     boot: {
       title: 'CAR 4:20',
+      stop: 'Disable animation',
+      resume: 'Enable animation',
+      hide: 'Hide controls',
+      show: 'Show controls',
+      cancel: 'Cancel',
+      rewind: 'Start over',
+      skip: 'Skip to player',
       openDoors: 'OPEN DOORS',
       loadingPct: (pct: number) => `LOADING ${pct}%`,
       subReady: 'Click here or scroll down',
@@ -233,6 +240,31 @@ export const UI_STRINGS = {
       wakeAudio: 'Tap to wake audio',
       preparingPct: (pct: number) => `Preparing car · ${pct}%`,
       entryError: 'Click "Enter with sound" or "Enter muted".',
+    },
+
+    waves: {
+      name: 'Waves',
+      auto: 'Auto',
+      automatic: 'Open waves after 12 seconds of inactivity',
+      enter: 'Open interactive waves',
+      back: 'Player',
+      full: 'Full screen',
+      shrink: 'Exit full screen',
+      hint: 'Press and drag to lift a wave',
+      keys: 'Use the arrow keys to steer, Space to send a wave and Escape to return.',
+    },
+
+    player: {
+      expand: (name: string) => `Expand ${name}`,
+      collapse: (name: string) => `Collapse ${name}`,
+      focus: 'Focus on the record',
+      intro: 'station details',
+      marks: 'Reactions and comments',
+      profiles: 'Presets',
+      bands: 'Frequency bands',
+      effects: 'Effects',
+      navigation: 'navigation',
+      dock: 'mini player',
     },
 
     header: {
@@ -435,6 +467,13 @@ export const UI_STRINGS = {
 
     boot: {
       title: 'ВАГОН 4:20',
+      stop: 'Отключить анимацию',
+      resume: 'Включить анимацию',
+      hide: 'Скрыть управление',
+      show: 'Показать управление',
+      cancel: 'Отменить',
+      rewind: 'Сначала',
+      skip: 'К плееру',
       openDoors: 'ОТКРЫТЬ ДВЕРИ',
       loadingPct: (pct: number) => `ЗАГРУЗКА ${pct}%`,
       subReady: 'Нажми сюда или листай вниз',
@@ -449,6 +488,31 @@ export const UI_STRINGS = {
       wakeAudio: 'Нажми, чтобы разбудить звук',
       preparingPct: (pct: number) => `Готовим вагон · ${pct}%`,
       entryError: 'Жми «Войти со звуком» или «Войти без звука».',
+    },
+
+    waves: {
+      name: 'Волны',
+      auto: 'Авто',
+      automatic: 'Включать волны через 12 секунд бездействия',
+      enter: 'Открыть волны',
+      back: 'К плееру',
+      full: 'На весь экран',
+      shrink: 'Выйти из полноэкранного режима',
+      hint: 'Нажми и веди, чтобы поднять волну',
+      keys: 'Стрелки меняют направление, пробел запускает волну, Escape возвращает к плееру.',
+    },
+
+    player: {
+      expand: (name: string) => `Развернуть "${name}"`,
+      collapse: (name: string) => `Свернуть "${name}"`,
+      focus: 'Развернуть пластинку',
+      intro: 'Об эфире',
+      marks: 'Реакции и комментарии',
+      profiles: 'Профили',
+      bands: 'Полосы частот',
+      effects: 'Эффекты',
+      navigation: 'Навигация',
+      dock: 'Мини-плеер',
     },
 
     header: {

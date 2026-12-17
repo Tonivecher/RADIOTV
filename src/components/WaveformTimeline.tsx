@@ -1,4 +1,5 @@
 import { FloatPanel } from './SpatialMotion';
+import { usePlayerFold } from './PlayerFold';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MeterBallistics, levelToUnit } from '../audio/meterBallistics';
 import { getReactiveAudioEnergy } from '../audio/reactiveTelemetry';
@@ -262,6 +263,8 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
   renderReactionIcon,
 }) => {
   const { t, reactionLabels } = useI18n();
+  const timelineFold = usePlayerFold('timeline');
+  const marksFold = usePlayerFold('marks');
   const trackRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasMetrics = useHiDpiCanvas(canvasRef);
@@ -432,6 +435,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
     let colorsStale = true;
     const meter = new MeterBallistics();
 
+    const stage = canvasRef.current?.closest('.spatial-root');
     const frame = (now: number) => {
       rafId = 0;
       const dt = lastFrame ? now - lastFrame : 16.7;
@@ -439,7 +443,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
       const live = liveRef.current;
       const { width: w, height: h, dpr } = live.metrics;
       const canvas = canvasRef.current;
-      if (!visible || !intersecting || !canvas || w === 0 || h === 0) {
+      if (!visible || !intersecting || !canvas || !w || !h || stage?.hasAttribute('data-vinyl')) {
         running = false;
         lastFrame = 0;
         return;
@@ -510,6 +514,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
       colorsStale = true;
       wake();
     });
+    if (stage) themeObserver.observe(stage, { attributes: true, attributeFilter: ['data-vinyl'] });
     themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['class', 'data-theme', 'style'],
@@ -620,9 +625,11 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
               <span className="waveform-time-readout__slash">/</span>
               <span className="waveform-time-readout__total">{formatTimecode(durationSec)}</span>
             </div>
+            {timelineFold.button(t.waveform.eyebrow)}
           </div>
         </div>
 
+        <div {...timelineFold.panel}>
         {/* Interactive Optical Waveform Stage */}
         <div
           ref={trackRef}
@@ -797,8 +804,10 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
           )}
         </div>
 
-        {/* Living Glass Reaction Triggers + Inline Moment Stamp Input */}
-        <div className="waveform-controls-deck">
+        <div className="marks-row">
+          {marksFold.button(t.player.marks, true)}
+        </div>
+        <div {...marksFold.panel} className="waveform-controls-deck">
           <div className="waveform-reactions-strip" role="group" aria-label={t.waveform.reactionsGroupAria}>
             {REACTION_CATALOG.map((item) => {
               const isSelected = selectedKind === item.kind;
@@ -841,6 +850,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
               <span className="magnetic-cta__pod" aria-hidden="true">↗</span>
             </button>
           </form>
+        </div>
         </div>
       </div>
     </FloatPanel>

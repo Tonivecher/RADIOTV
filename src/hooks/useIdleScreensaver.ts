@@ -1,30 +1,56 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { safeStorage } from '../utils/storage';
 
 interface UseIdleScreensaverOptions {
   enabled: boolean;
+  interactive: boolean;
   /** Inactivity threshold before entering screensaver mode (default: 12 seconds). */
   timeoutMs?: number;
 }
 
 const DEFAULT_IDLE_MS = 12 * 1000;
+const AUTO_KEY = 'radiotv_auto_waves';
 const POINTER_MOVE_THRESHOLD_PX = 3;
 
 /**
  * Tracks user inactivity while on the live radio stage.
  * After `timeoutMs` without pointer/touch/keyboard/wheel activity, enters screensaver mode
- * (leaving only the background with globe dancers, station title, 3D turntable, and live waveform).
- * Any real movement wakes UI instantly.
+ * with a music-reactive macro view when playback and motion are enabled.
+ * The interactive scene owns pointer gestures until the listener returns to the player.
  */
 export function useIdleScreensaver({
   enabled,
+  interactive,
   timeoutMs = DEFAULT_IDLE_MS,
-}: UseIdleScreensaverOptions): boolean {
+}: UseIdleScreensaverOptions) {
   const [isIdle, setIsIdle] = useState(false);
-  const idleRef = useRef(false);
-  idleRef.current = isIdle;
+  const [automatic, setAutomatic] = useState(() => safeStorage.getItem(AUTO_KEY) !== 'off');
+  // A track handoff can briefly change playback readiness. Only entering/leaving
+  // the interactive view should replace the inactivity timer and its listeners.
+  const inWaves = interactive && isIdle;
 
   useEffect(() => {
     if (!enabled) {
+      setIsIdle(false);
+      return;
+    }
+
+    if (inWaves) {
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') setIsIdle(false);
+      };
+      const onVisibility = () => {
+        if (document.hidden) setIsIdle(false);
+      };
+      window.addEventListener('keydown', onKey);
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
+    }
+
+    if (!automatic) {
       setIsIdle(false);
       return;
     }
@@ -61,38 +87,15 @@ export function useIdleScreensaver({
     };
 
     const wake = () => {
-      if (idleRef.current) {
-        setIsIdle(false);
-      }
+      setIsIdle(false);
       scheduleIdle();
     };
 
-    const onPointerMove = (e: PointerEvent) => {
+    const onPointerMove = (e: MouseEvent) => {
       if (lastPointerX === null || lastPointerY === null) {
         lastPointerX = e.clientX;
         lastPointerY = e.clientY;
-        if (!idleRef.current) {
-          scheduleIdle();
-        }
-        return;
-      }
-      const dx = e.clientX - lastPointerX;
-      const dy = e.clientY - lastPointerY;
-      if (dx * dx + dy * dy < POINTER_MOVE_THRESHOLD_PX * POINTER_MOVE_THRESHOLD_PX) {
-        return;
-      }
-      lastPointerX = e.clientX;
-      lastPointerY = e.clientY;
-      wake();
-    };
-
-    const onMouseMove = (e: MouseEvent) => {
-      if (lastPointerX === null || lastPointerY === null) {
-        lastPointerX = e.clientX;
-        lastPointerY = e.clientY;
-        if (!idleRef.current) {
-          scheduleIdle();
-        }
+        wake();
         return;
       }
       const dx = e.clientX - lastPointerX;
@@ -114,14 +117,14 @@ export function useIdleScreensaver({
 
     const onVisibilityChange = () => {
       if (!document.hidden) {
-        scheduleIdle();
+        wake();
       }
     };
 
     scheduleIdle();
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    window.addEventListener('mousemove', onPointerMove, { passive: true });
     window.addEventListener('pointerdown', wake, { passive: true });
     window.addEventListener('touchstart', wake, { passive: true });
     window.addEventListener('wheel', wake, { passive: true });
@@ -132,7 +135,7 @@ export function useIdleScreensaver({
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mousemove', onPointerMove);
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('touchstart', wake);
       window.removeEventListener('wheel', wake);
@@ -140,7 +143,16 @@ export function useIdleScreensaver({
       window.removeEventListener('scroll', onScroll);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [enabled, timeoutMs]);
+  }, [enabled, inWaves, automatic, timeoutMs]);
 
-  return isIdle;
+  return {
+    isIdle,
+    automatic,
+    toggleAutomatic: () => {
+      safeStorage.setItem(AUTO_KEY, automatic ? 'off' : 'on');
+      setAutomatic(!automatic);
+    },
+    enter: () => setIsIdle(true),
+    exit: () => setIsIdle(false),
+  };
 }
