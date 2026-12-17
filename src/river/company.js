@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { expression, carriageMotion } from './expression.js';
 import { hairGuides } from './hair.js';
 import { handGesture } from './gesture.js';
 import { costumeVertex, costumeFragment } from './costume.js';
@@ -16,10 +17,10 @@ const programs = [
   [9, 1.02, 1.04, 0.045, 0.97, 217, 626, 136, 779],
   [21, 0.99, 1.015, 0.082, 0.72, 665, 188, 137, 342],
   [14, 1.01, 1.065, -0.035, 1.17, 222, 199, 139, 354],
-  [23, 1.025, 1, 0.018, 0.62, 667, 623, 144, 776],
+  [15, 1.025, 1, 0.019, 0.66, 667, 623, 144, 776],
   [5, 1.015, 1.055, 0.055, 0.89, 1111, 621, 141, 772],
   [4, 1, 1.025, -0.052, 1.05, 1110, 190, 135, 338],
-  [34, 1.025, 1.045, 0.064, 1.1, 1553, 194, 139, 343],
+  [15, 1.025, 1.045, 0.008, 0.47, 1553, 194, 139, 343],
 ];
 const headerWords = 6 + programs.length;
 const headerBytes = Uint32Array.BYTES_PER_ELEMENT * headerWords;
@@ -146,6 +147,8 @@ export function dancer(id, company, light) {
   const { rate, bind } = company;
   const rig = Array.from({ length: joints }, () => new T.Matrix4());
   const hair = hairGuides(id);
+  const face = expression(id);
+  const body = carriageMotion(id, bind, rig);
   const uniforms = {
     ...light,
     rig: { value: rig },
@@ -155,8 +158,9 @@ export function dancer(id, company, light) {
     hairMid: { value: hair.mid },
     hairEnd: { value: hair.end },
     breath: { value: new T.Vector2() },
+    eyes: { value: face.eyes },
+    mouth: { value: face.mouth },
     motion: { value: new T.Vector4() },
-    reaction: { value: new T.Vector4() },
   };
   const material = new T.ShaderMaterial({
     uniforms,
@@ -169,28 +173,43 @@ export function dancer(id, company, light) {
   mesh.scale.set(width, height, 1);
   const q = new T.Quaternion(),
     next = new T.Quaternion(),
+    before = new T.Quaternion(),
+    after = new T.Quaternion(),
     bindPoint = new T.Vector3();
   const feet = [new T.Vector3(), new T.Vector3()];
-  const eyes = new T.Vector3();
+  const centre = new T.Vector3();
   const gesture = handGesture(id, mesh, bind, rig);
-  const gaze = new T.Quaternion(),
-    pivot = new T.Vector3(),
-    delta = new T.Matrix4();
-  const turn = new T.Euler(0, 0, 0, 'YXZ');
   function update(beat, energy, accent, heading, attention = 0, distance = 0) {
     mesh.geometry = distance > 21 ? company.distant : company.mesh;
     const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
     const frame = (t * rate) % size;
     const first = Math.floor(frame),
       fraction = frame - first;
-    let a = first * joints * stride,
-      b = ((first + 1) % size) * joints * stride;
-    // Interpolate rotations on the sphere and recover the bind offset after
-    // interpolation, otherwise the wrists and face shear between samples.
-    for (let i = 0; i < joints; i++, a += stride, b += stride) {
-      q.fromArray(clip, a).normalize();
-      next.fromArray(clip, b).normalize();
-      q.slerp(next, fraction);
+    // Uniform cubic splines reconstruct continuous velocity at the nine
+    // motion samples per beat. Keep antipodal quaternions on the same arc.
+    const width = joints * stride;
+    let a = first * width,
+      b = ((first + 1) % size) * width;
+    let lo = ((first + size - 1) % size) * width,
+      hi = ((first + 2) % size) * width;
+    const l = (1 - fraction) ** 3 / 6,
+      r = fraction ** 3 / 6;
+    const v = (4 - 6 * fraction ** 2 + 3 * fraction ** 3) / 6;
+    const w = 1 - l - v - r;
+    for (let i = 0; i < joints; i++, lo += stride, a += stride, b += stride, hi += stride) {
+      before.fromArray(clip, lo);
+      q.fromArray(clip, a);
+      next.fromArray(clip, b);
+      after.fromArray(clip, hi);
+      const u = before.dot(q) < 0 ? -l : l;
+      const s = next.dot(q) < 0 ? -w : w;
+      const h = after.dot(q) < 0 ? -r : r;
+      q.set(
+        before.x * u + q.x * v + next.x * s + after.x * h,
+        before.y * u + q.y * v + next.y * s + after.y * h,
+        before.z * u + q.z * v + next.z * s + after.z * h,
+        before.w * u + q.w * v + next.w * s + after.w * h
+      ).normalize();
       bindPoint
         .fromArray(bind, 3 * i)
         .multiplyScalar(scale)
@@ -198,44 +217,28 @@ export function dancer(id, company, light) {
       rig[i]
         .makeRotationFromQuaternion(q)
         .setPosition(
-          T.MathUtils.lerp(clip[a + 4], clip[b + 4], fraction) * scale - bindPoint.x,
-          T.MathUtils.lerp(clip[a + 5], clip[b + 5], fraction) * scale - bindPoint.y,
-          T.MathUtils.lerp(clip[a + 6], clip[b + 6], fraction) * scale - bindPoint.z
+          (clip[lo + 4] * l + clip[a + 4] * v + clip[b + 4] * w + clip[hi + 4] * r) * scale -
+            bindPoint.x,
+          (clip[lo + 5] * l + clip[a + 5] * v + clip[b + 5] * w + clip[hi + 5] * r) * scale -
+            bindPoint.y,
+          (clip[lo + 6] * l + clip[a + 6] * v + clip[b + 6] * w + clip[hi + 6] * r) * scale -
+            bindPoint.z
         );
     }
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);
     uniforms.motion.value.set(phase, energy, accent * weight, breathe);
-    const eye = Math.sin(t * 0.895 + id * 3.1 + 0.44 * Math.sin(0.527 * t));
-    uniforms.reaction.value.set(
-      T.MathUtils.smoothstep(eye, 0.977, 0.998),
-      Math.sin(t * 0.62 + id),
-      Math.cos(phase * 0.5 - 0.32),
-      id * 0.95
-    );
-    mesh.rotation.y = heading + 0.14 * Math.sin(t * 0.267 + id) + 0.065 * breathe;
-    // Keep a little eye contact during a tracking shot, but let the head
-    // follow the recorded choreography through full turns.
-    if (attention > 0) {
-      const skull = rig[5],
-        m = skull.elements;
-      const yaw = Math.atan2(m[8], m[10]);
-      const pitch = Math.asin(T.MathUtils.clamp(m[9], -1, 1));
-      const follow = attention * (0.66 + 0.15 * breathe);
-      turn.set(pitch * follow, -Math.sin(yaw) * follow, 0.027 * follow * Math.sin(phase / 4));
-      gaze.setFromEuler(turn);
-      pivot.fromArray(bind, 15).multiplyScalar(scale).applyMatrix4(skull);
-      bindPoint.copy(pivot).applyQuaternion(gaze);
-      delta.makeRotationFromQuaternion(gaze).setPosition(pivot.sub(bindPoint));
-      skull.premultiply(delta);
-    }
-    const bend = accent * weight * 0.013 + (0.45 + 0.55 * energy) * 0.008 * Math.cos(phase - 0.33);
     const time = light.time?.value ?? 0;
+    body(time, t, energy, attention);
+    const head = rig[5].elements;
+    face.update(time, energy, attention, Math.atan2(head[8], head[10]), head[9]);
+    mesh.rotation.y = heading + 0.14 * Math.sin(t * 0.267 + id) + 0.065 * breathe;
+    const bend = accent * weight * 0.013 + (0.45 + 0.55 * energy) * 0.008 * Math.cos(phase - 0.33);
     hair.update(time, mesh.quaternion, rig, distance);
     gesture.update(time, distance, bend, 0.003 * breathe);
-    eyes
-      .set(0, 1.61, 0.043)
-      .applyMatrix4(rig[5])
+    centre
+      .set(0, 1.08, -0.01)
+      .applyMatrix4(rig[1])
       .multiply(mesh.scale)
       .applyQuaternion(mesh.quaternion);
     for (let i = 0; i < 2; i++) {
@@ -249,7 +252,7 @@ export function dancer(id, company, light) {
     mesh,
     rig,
     feet,
-    eyes,
+    centre,
     update,
     dispose() {
       gesture.dispose();

@@ -168,7 +168,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     camera.fov = s.fov;
     camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
     camera.updateMatrixWorld(true);
-    bridge.update(x, front, fleet.length, s.focus);
+    bridge.update(x, front, fleet.length, s.close);
     city.update(camera);
     traffic.update(s);
     orb.visible = ui.showForm;

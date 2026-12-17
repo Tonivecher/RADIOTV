@@ -240,13 +240,15 @@ function fingers(bind, rig, side) {
     point.copy(origin).applyMatrix4(rig[parent]).sub(pivot);
     rig[bone].makeRotationFromQuaternion(rotation).setPosition(point);
   }
-  return (time, pressure) => {
+  return (time, pressure, grip = true) => {
     palm.setFromRotationMatrix(rig[free]);
     for (let i = 0; i < digits.length; i++) {
       const d = digits[i];
       const amount = 0.83 + 0.23 * pressure + 0.119 * Math.sin(2.79 * time - 0.48 * i + side);
-      turn(wrist + 1 + i, wrist, d.root, d.axis, d.flex * amount);
-      turn(knuckle + i, wrist + 1 + i, d.joint, d.axis, d.curl * amount);
+      if (grip) {
+        turn(wrist + 1 + i, wrist, d.root, d.axis, d.flex * amount);
+        turn(knuckle + i, wrist + 1 + i, d.joint, d.axis, d.curl * amount);
+      }
       relax(free + 1 + i, free, d.freeRoot);
       relax(other + i, free + 1 + i, d.freeJoint);
     }
@@ -254,7 +256,20 @@ function fingers(bind, rig, side) {
 }
 
 export function handGesture(id, mesh, bind, rig) {
-  const side = id % 2 ? -1 : 1;
+  // Only the burgundy costume uses the prop. The other six retain both
+  // hands from their original dance, without allocating a particle pool.
+  if (id !== 6) {
+    const left = fingers(bind, rig, -1),
+      right = fingers(bind, rig, 1);
+    return {
+      update(time) {
+        left(time, 0, false);
+        right(time, 0, false);
+      },
+      dispose() {},
+    };
+  }
+  const side = -1;
   const shoulder = side > 0 ? 11 : 24;
   const elbow = shoulder + 1,
     wrist = shoulder + 2;
@@ -292,8 +307,8 @@ export function handGesture(id, mesh, bind, rig) {
     from = new Vector3(),
     to = new Vector3();
   const base = new Vector3(0, 1, 0);
-  const cycle = 17.2 + id * 0.91;
-  const delay = [6.98, 12.4, 8.2, 3.54, 14.2, 10.6, 4.7][id];
+  const cycle = 18.19;
+  const delay = 7.62;
   mesh.add(prop, mist.cloud);
   const previous = [new Quaternion(), new Quaternion(), new Quaternion()];
   let lastTime = -Infinity;
@@ -320,8 +335,8 @@ export function handGesture(id, mesh, bind, rig) {
   }
   function update(t, distance, bend, breathe) {
     const dt = t - lastTime;
-    const time = T.MathUtils.euclideanModulo(t - delay + 1.25, cycle) - 1.25;
-    const mix = smooth(time, -1.02, 0) * (1 - smooth(time, 0.94, 2.1));
+    const time = T.MathUtils.euclideanModulo(t - delay + 1.5, cycle) - 1.5;
+    const mix = smooth(time, -1.39, 0) * (1 - smooth(time, 0.94, 2.48));
     const heat = smooth(time, -0.03, 0.37) * (1 - smooth(time, 0.76, 1.05));
     prop.visible = distance < 32;
     mist.cloud.visible = distance < 23;
@@ -329,7 +344,7 @@ export function handGesture(id, mesh, bind, rig) {
     lips.set(side * 0.009, 1.544, 0.062).applyMatrix4(rig[5]);
     // Keep limiting angular speed briefly after the reach has faded. A
     // fast captured turn may still be a few frames ahead of the wrist.
-    if (mix > 0 || (time >= 2.1 && time < 2.48)) {
+    if (mix > 0 || (time >= 2.48 && time < 2.86)) {
       // A two-link arm reaches the mouth without stretching. The pole keeps
       // the elbow outside the rib cage; blending rotations preserves lengths.
       socket.copy(a).applyMatrix4(rig[shoulder]);

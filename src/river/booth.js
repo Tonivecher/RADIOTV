@@ -13,8 +13,12 @@ const vertex = `
   attribute float kind;
   varying vec3 local,world,n,c;
   varying float type;
+  varying vec2 sight;
   void main(){
     local=position; n=mat3(modelMatrix)*normal;
+    vec3 cam=cameraPosition-modelMatrix[3].xyz;
+    vec2 axis=normalize(vec2(dot(modelMatrix[0].xyz,cam),dot(modelMatrix[2].xyz,cam)));
+    sight=vec2(dot(local.xz,axis),dot(local.xz,vec2(axis.y,-axis.x)));
     world=(modelMatrix*vec4(position,1.)).xyz;
     c=base;type=kind;
     gl_Position=projectionMatrix*viewMatrix*vec4(world,1.);
@@ -22,8 +26,9 @@ const vertex = `
 const frame = `
   varying vec3 local,world,n,c;
   varying float type;
+  varying vec2 sight;
   uniform vec3 warm,zenith,haze,sun;
-  uniform float arrival,night,energy,time,roomId;
+  uniform float arrival,night,energy,time,roomId,focus;
   uniform vec3 accent;
   uniform vec4 feet;
   void main(){
@@ -81,7 +86,11 @@ const frame = `
       col=accent*bank*(.88+.23*energy)+vec3(.23,.129,.054);
     }
     col=mix(col,haze,1.-exp(-.0038*max(0.,length(world-cameraPosition)-29.)));
-    gl_FragColor=vec4(col,arrival);
+    // Let the near frame pass between the camera and the dancer without
+    // masking the choreography. Retain the rear ribs and the deck.
+    float crossfade=smoothstep(.86,1.34,sight.x)*(1.-smoothstep(.41,.94,abs(sight.y)));
+    crossfade*=smoothstep(.026,.12,local.y)*(1.-smoothstep(2.23,2.56,local.y));
+    gl_FragColor=vec4(col,arrival*(1.-focus*crossfade*.98));
   }`;
 const glassVertex = `
   varying vec3 world,n;
@@ -287,7 +296,7 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
   });
   const shoe = new T.Vector3(),
     subject = new T.Vector3(),
-    defaultEyes = new T.Vector3(0, 1.61, 0);
+    defaultCentre = new T.Vector3(0, 1.08, 0);
   let cast = -1,
     company = castAssets;
   const controller = new AbortController();
@@ -333,22 +342,19 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         const actor = rooms[id].actor;
         uniforms.accent.value.fromArray(tones[id]);
         uniforms.energy.value = energy * 0.56 + accent * 0.44;
-        frameMat.transparent = actor.mesh.material.transparent = s.arrival < 1;
+        actor.mesh.material.transparent = s.arrival < 1;
         room.visible = s.arrival > 0.001;
         if (!room.visible) continue;
-        // Performers use opposite sides of the glass as the train passes.
-        let look = i < 2 ? -0.31 : Math.PI + (i === 5 ? 0.04 : 0.54);
+        // A fixed mark on the deck, never a turntable that faces the lens.
+        const look = i * Math.PI - 0.83 + 0.25 * Math.cos(1.7 * id);
         const attention = s.soloist === i ? s.focus : 0;
+        frameMat.transparent = attention > 0 || s.arrival < 1;
         uniforms.focus.value = attention;
         const relative =
           s.cameraX - s.trainX - room.position.x * coaches[i].scale.x - coaches[i].position.x;
-        if (attention) {
-          const angle = Math.atan2(relative, s.cameraZ);
-          look += attention * Math.sin(angle - look) * 0.82;
-        }
         actor.update(beat, energy, accent, look, attention, Math.hypot(relative, s.cameraZ));
         if (attention) {
-          subject.copy(actor.eyes || defaultEyes);
+          subject.copy(actor.centre || defaultCentre);
           subject.applyMatrix4(room.matrix).applyMatrix4(coaches[i].matrix);
         }
         for (const side of [0, 1]) {

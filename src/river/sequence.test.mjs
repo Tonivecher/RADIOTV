@@ -10,6 +10,8 @@ import { wheelSparks } from './sparks.js';
 import { sequence, LAP, GAP, STRIDE, trackingTime, followBooth } from './travelling.js';
 import { illumination, DAY_SECONDS } from './illumination.js';
 assert.equal(GAP, 7);
+// Last coach is mirrored. Measure against its physical floor, independently of the camera path.
+const carDistance = (i) => (i === 6 ? 7 * 20.25 - boothX : boothX + i * 20.25);
 for (const ratio of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
   const cycle = sequence();
   let t = 0;
@@ -52,12 +54,12 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     peakYaw = 0,
     passages = 0;
   const fps = 60;
-  let high = 0,
+  let crossings = 0,
     low = 0,
     previousYaw;
   const opening = prior;
   const lap = cycle(LAP, aspect);
-  assert(Math.abs(lap.angle - opening.angle + 2 * Math.PI) < 0.006);
+  assert(Math.abs(lap.angle - opening.angle + 8 * Math.PI) < 0.006);
   assert(Math.abs(lap.cameraX - opening.cameraX - STRIDE) < 0.14);
   assert.equal(opening.trainX, cycle(0, 1 / aspect).trainX, 'resize must not teleport train');
   for (let i = 1; i <= Math.ceil(10 * LAP * fps); i++) {
@@ -66,35 +68,42 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     slow = Math.min(v, slow);
     fast = Math.max(v, fast);
     assert(
-      v > 2.5 && v < now.speed,
-      'tracking camera must keep moving without overtaking the train'
+      v > 2.5 && v < now.speed + 3.6,
+      'tracking speed must remain positive and close to line speed on the forward arcs'
     );
     if (lastSpeed !== undefined)
-      assert(Math.abs(v - lastSpeed) * fps < 10.9, 'sudden change of camera velocity');
+      assert(Math.abs(v - lastSpeed) * fps < 13, 'sudden change of camera velocity');
     lastSpeed = v;
     peakYaw = Math.max(peakYaw, Math.abs(now.angle - prior.angle) * fps);
     const yaw = (now.angle - prior.angle) * fps;
-    if (previousYaw !== undefined) assert(Math.abs(yaw - previousYaw) * fps < 0.26, 'abrupt pan');
+    if (previousYaw !== undefined) assert(Math.abs(yaw - previousYaw) * fps < 0.64, 'abrupt pan');
     previousYaw = yaw;
     assert(Math.abs(now.roll) < 0.008);
-    assert(Math.abs(now.pitch - prior.pitch) * fps < 0.06);
+    assert(Math.abs(now.pitch - prior.pitch) * fps < 0.145);
     assert(now.eye > -7, 'water clearance');
     if (Math.abs(now.cameraZ) < 4) {
-      // Clear the overhead supply and masts or fly below the girders.
-      if (now.eye > 0) assert(now.eye > 9);
-      else {
+      if (now.arcProgress >= 0) {
+        const endWindow = now.cameraX - now.trainX + carDistance(now.soloist);
+        const glass = Math.hypot(
+          Math.max(0, Math.abs(endWindow) - 4.58 / 2),
+          Math.max(0, Math.abs(now.cameraZ) - 2.73 / 2)
+        );
+        assert(glass > 1.8 && now.focus === 1, 'camera too close to the glass');
+        assert(now.eye > floorHeight && now.eye < floorHeight + clearance, 'roof clearance');
+      } else {
         const pier = Math.abs(now.cameraX - 32 * Math.round(now.cameraX / 32));
         assert(now.eye < -3.4 && pier > 8, 'underpass clearance');
       }
     }
-    if (prior.cameraZ > 0 && now.cameraZ <= 0) {
-      high++;
-      assert(now.visible && now.eye > 12);
-      assert(now.trainX > now.cameraX && now.trainX - 141.75 < now.cameraX);
-    }
-    if (prior.cameraZ < 0 && now.cameraZ >= 0) {
-      low++;
-      assert(!now.visible && now.eye < -5);
+    if (prior.cameraZ > 0 !== now.cameraZ > 0) {
+      if (now.visible) {
+        crossings++;
+        assert(now.arcProgress >= 0);
+        assert(now.trainX > now.cameraX && now.trainX - 141.75 < now.cameraX);
+      } else {
+        low++;
+        assert(now.eye < -5 && prior.cameraZ < 0);
+      }
     }
     assert(Math.abs(now.horizon - prior.horizon) * fps < 0.011);
     if (prior.visible && now.visible)
@@ -107,7 +116,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     }
     prior = now;
   }
-  assert(peakYaw < 0.26 && passages >= 9 && high >= 9 && low >= 9);
+  assert(peakYaw < 0.53 && passages === 10 && crossings === 70 && low === 10);
   console.log(
     '10 laps',
     aspect,
@@ -351,12 +360,12 @@ assert.equal(poses.size, 7);
 // must leave neither a stale offset nor a trail of smoke at the old pose.
 function sampleSwing(fps) {
   const time = { value: 0 };
-  const actor = dancer(0, company, { time });
+  const actor = dancer(6, company, { time });
   const { hairEnd, hairMid } = actor.mesh.material.uniforms;
   const samples = [];
   let mid = 0,
     end = 0;
-  for (let i = 0; i <= fps * 9; i++) {
+  for (let i = 0; i <= fps * 10; i++) {
     time.value = i / fps;
     actor.update(time.value * 2.08, 0.76, 0.62, 0.18, 1, 6);
     if (i % (fps / 6) === 0) {
@@ -376,8 +385,8 @@ function sampleSwing(fps) {
   const plume = jets();
   assert(plume.length > 30 && plume.length < 42, 'exhalation density');
   for (const i of plume) {
-    assert(birth.getW(i) > 8.15 && birth.getW(i) <= 9.01, 'exhaled before release');
-    assert(drift.getX(i) > 0.1, 'wrong exhalation direction');
+    assert(birth.getW(i) > 8.78 && birth.getW(i) <= 9.86, 'exhaled before release');
+    assert(drift.getZ(i) > 0.8 && drift.getY(i) > 0, 'wrong exhalation direction');
   }
   time.value = 0;
   actor.update(0, 0.76, 0.62, 0.18, 1, 6);
@@ -393,14 +402,34 @@ assert(
 );
 
 // The arm transitions run on wall time while the body follows the music.
-// Check both directions of wrist roll and contact with a moving head.
-const delays = new Set();
+// Only the dancer in burgundy has the prop. Everyone has independent facial motion.
+const blinks = new Set();
 for (let id = 0; id < 7; id++) {
   const time = { value: 0 };
   const actor = dancer(id, company, { time });
   const roll = actor.mesh.getObjectByName('Rolled paper');
   const smoke = actor.mesh.getObjectByName('Drifting smoke');
-  const side = id % 2 ? -1 : 1;
+  const { eyes, mouth, breath } = actor.mesh.material.uniforms;
+  let firstBlink = -1,
+    lowSmile = Infinity,
+    highSmile = -Infinity;
+  for (let frame = 0; frame < 60 * 10; frame++) {
+    time.value = frame / 60;
+    actor.update(time.value * 2.08, 0.67, 0.2, 0, 1, 6);
+    assert(eyes.value.x >= 0 && eyes.value.x <= 1 && Number.isFinite(mouth.value.length()));
+    lowSmile = Math.min(lowSmile, mouth.value.x);
+    highSmile = Math.max(highSmile, mouth.value.x);
+    if (eyes.value.x > 0.9 && firstBlink < 0) firstBlink = frame;
+    if (id !== 6) assert.equal(breath.value.length(), 0);
+  }
+  assert(firstBlink >= 0 && highSmile - lowSmile > 0.4);
+  blinks.add(firstBlink);
+  if (id !== 6) {
+    assert(!roll && !smoke && actor.mesh.children.length === 0);
+    actor.dispose();
+    continue;
+  }
+  const side = -1;
   const prev = new Vector3();
   const wrist = side > 0 ? 13 : 26,
     pinky = side > 0 ? 36 : 41;
@@ -410,7 +439,7 @@ for (let id = 0; id < 7; id++) {
     time.value = frame / 60;
     actor.update(time.value * 2.08, 0.69, 0.34, 0, 1, 6);
     assert(roll.visible && smoke.visible);
-    if (frame) assert(prev.distanceTo(roll.position) < 0.11, 'wrist jump');
+    if (frame) assert(prev.distanceTo(roll.position) < 0.06, 'wrist jump');
     prev.copy(roll.position);
     if (roll.material.uniforms.heat.value < 0.9) continue;
     if (first < 0) first = frame;
@@ -426,27 +455,28 @@ for (let id = 0; id < 7; id++) {
     assert(part.distanceTo(probe) < 0.005, 'missed lip contact');
   }
   assert(first > 0);
-  delays.add(first);
   actor.update(1, 0, 0, 0, 0, 40);
   assert(!roll.visible && !smoke.visible);
   actor.dispose();
   assert.equal(actor.mesh.children.length, 0);
 }
-// Fast take: the hand is still catching up on the last frame of the release.
+// Exercise the return to captured motion at a higher tempo.
 {
   const time = { value: 0 };
   const actor = dancer(6, company, { time });
   const roll = actor.mesh.getObjectByName('Rolled paper');
-  for (let i = 96 * 60; i <= 98 * 60; i++) {
+  for (let i = 8 * 60; i <= 11 * 60; i++) {
     time.value = i / 60;
     actor.update(time.value * 2.43, 0.69, 0.34, 0, 1, 6);
-    if (i > 96 * 60) assert(probe.distanceTo(roll.position) < 0.09, 'release snapped to capture');
+    if (i > 8 * 60) assert(probe.distanceTo(roll.position) < 0.06, 'release snapped to capture');
     probe.copy(roll.position);
   }
   actor.dispose();
 }
-assert.equal(delays.size, 7);
-console.log('Gestures: wrist continuity, contact, independent timing, visibility and disposal');
+assert.equal(blinks.size, 7);
+console.log(
+  'Gestures: independent faces, one prop, wrist continuity, contact, visibility and disposal'
+);
 
 let released = 0;
 const ensemble = roofStudios(
@@ -478,7 +508,7 @@ console.log(
 );
 
 // Exercise the full shots, including the hand-off between carriages. Each
-// performer takes the lead once per seven passes from each of three angles.
+// performer gets a half-circle on every pass, including the mirrored coach.
 const leads = new Map();
 for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
   const run = sequence();
@@ -487,45 +517,52 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
       oldZoom = run(lap * LAP, aspect).fov;
     const picks = [];
     const holds = [];
-    let priorYaw;
+    const sweeps = [];
+    let priorYaw, firstPan;
     const target = new Vector3();
     for (let frame = 0; frame < 60 * LAP; frame++) {
       const s = run(lap * LAP + frame / 60, aspect);
-      target.set(-boothX - s.soloist * 20.25, floorHeight + 1.61, 0);
+      target.set(-carDistance(s.soloist), floorHeight + 1.08, 0);
       const { yaw, pitch } = followBooth(s, target, aspect, aspect < 1 ? 1 : 0, 0);
       if (priorYaw !== undefined)
-        assert(Math.abs(yaw - priorYaw) * 60 < 0.45, 'sudden correction on hand-off');
+        assert(Math.abs(yaw - priorYaw) * 60 < 0.56, 'sudden correction on hand-off');
       priorYaw = yaw;
       assert(s.fov > 6 && s.fov < 49);
-      assert(Math.abs(s.fov - oldZoom) < 0.62, 'abrupt lens change');
+      assert(Math.abs(s.fov - oldZoom) < 0.15, 'abrupt lens change');
       oldZoom = s.fov;
-      if (s.focus === 1 && !active) {
+      if (s.arcProgress >= 0 && !active) {
+        firstPan = yaw;
         picks.push(s.soloist);
         holds.push(0);
         const actor = (s.number + s.soloist) % 7;
         if (aspect === 1.6) leads.set(actor, (leads.get(actor) || 0) + 1);
       }
-      active = s.focus === 1;
+      active = s.arcProgress >= 0;
       if (!active) continue;
       holds[holds.length - 1] += 1 / 60;
-      const depth = Math.hypot(s.cameraX - s.trainX + boothX + s.soloist * 20.25, s.cameraZ);
+      sweeps[holds.length - 1] = firstPan - yaw;
+      const depth = Math.hypot(s.cameraX - s.trainX + carDistance(s.soloist), s.cameraZ);
       const span = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
       const yAtHeight = (height) =>
         s.horizon -
         (Math.tan(Math.atan2(floorHeight + height - s.eye, depth) - pitch) * depth) / span;
       assert(yAtHeight(1.82) > 0.09 && yAtHeight(0) < 0.82, 'head and heels in frame');
-      assert(span > 2.9 && span < 3.9 && s.visible && s.arrival === 1);
+      assert(span > 2.9 && span < 4.2 && s.visible && s.arrival === 1);
     }
-    assert.deepEqual(picks, [0, 3, 5]);
+    assert.deepEqual(picks, [0, 1, 2, 3, 4, 5, 6]);
     assert(
-      holds.every((duration) => duration >= 3 && duration < 4),
+      sweeps.every((a) => Math.abs(a - Math.PI) < 0.1),
+      'each turn covers half a circle'
+    );
+    assert(
+      holds.every((duration) => duration >= 7.6 && duration < 7.85),
       'full-length tracking time'
     );
   }
 }
 assert.equal(leads.size, 7);
-assert([...leads.values()].every((count) => count === 3));
-console.log('Tracking shots: three continuous visits per lap at four aspect ratios');
+assert([...leads.values()].every((count) => count === 7));
+console.log('Tracking shots: seven continuous half-orbits per lap at four aspect ratios');
 
 const port = new Group();
 const traffic = harbourTraffic(port, u);
