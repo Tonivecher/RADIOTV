@@ -1,0 +1,227 @@
+async function yandexFetch(fetchImpl, url, token, timeoutMs = 15_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      headers: {
+        Authorization: `OAuth ${token}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = data?.message || data?.error_message || `HTTP ${res.status}`;
+      return { ok: false, status: res.status, error: msg, data };
+    }
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err.name === 'AbortError' ? 'Таймаут Яндекс API' : err.message,
+      data: null,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function periodToYandexDate1(period) {
+  if (period === '1d') return 'yesterday';
+  if (period === '30d') return '30daysAgo';
+  return '7daysAgo';
+}
+
+export async function collectYandexMetrika(
+  config,
+  period = '7d',
+  { db = null, fetchImpl = globalThis.fetch, force = false } = {}
+) {
+  if (!config.yandexOauthToken) {
+    return { status: 'not_configured', reason: 'Не задан YANDEX_OAUTH_TOKEN' };
+  }
+  if (!config.yandexMetrikaId) {
+    return { status: 'not_configured', reason: 'Не задан YANDEX_METRIKA_ID' };
+  }
+
+  const cacheKey = `ym:${config.yandexMetrikaId}:${period}`;
+  if (!force && db) {
+    const cached = db.getCache(cacheKey);
+    if (cached) return { ...cached.data, fromCache: true };
+  }
+
+  const date1 = periodToYandexDate1(period);
+  const date2 = 'today';
+  const id = encodeURIComponent(config.yandexMetrikaId);
+
+  const summaryUrl =
+    `https://api-metrika.yandex.net/stat/v1/data?ids=${id}` +
+    `&metrics=ym:s:visits,ym:s:users,ym:s:bounceRate,ym:s:pageDepth,ym:s:avgVisitDurationSeconds` +
+    `&date1=${date1}&date2=${date2}`;
+
+  const sourcesUrl =
+    `https://api-metrika.yandex.net/stat/v1/data?ids=${id}` +
+    `&metrics=ym:s:visits,ym:s:users&dimensions=ym:s:lastsignTrafficSource` +
+    `&date1=${date1}&date2=${date2}&limit=6`;
+
+  const devicesUrl =
+    `https://api-metrika.yandex.net/stat/v1/data?ids=${id}` +
+    `&metrics=ym:s:visits&dimensions=ym:s:deviceCategory` +
+    `&date1=${date1}&date2=${date2}&limit=5`;
+
+  const goalsListUrl = `https://api-metrika.yandex.net/management/v1/counter/${id}/goals`;
+
+  const [summaryRes, sourcesRes, devicesRes, goalsListRes] = await Promise.all([
+    yandexFetch(fetchImpl, summaryUrl, config.yandexOauthToken),
+    yandexFetch(fetchImpl, sourcesUrl, config.yandexOauthToken),
+    yandexFetch(fetchImpl, devicesUrl, config.yandexOauthToken),
+    yandexFetch(fetchImpl, goalsListUrl, config.yandexOauthToken),
+  ]);
+
+  if (!summaryRes.ok) {
+    return { status: 'error', reason: summaryRes.error };
+  }
+
+  const totals = summaryRes.data?.totals || [0, 0, 0, 0, 0];
+
+  // Fetch reaches for up to 8 configured counter goals
+  let goals = [];
+  const rawGoals = Array.isArray(goalsListRes.data?.goals) ? goalsListRes.data.goals.slice(0, 8) : [];
+  if (rawGoals.length > 0) {
+    const goalMetrics = rawGoals.map((g) => `ym:s:goal${g.id}reaches`).join(',');
+    const goalsStatUrl =
+      `https://api-metrika.yandex.net/stat/v1/data?ids=${id}` +
+      `&metrics=${encodeURIComponent(goalMetrics)}&date1=${date1}&date2=${date2}`;
+    const goalsStatRes = await yandexFetch(fetchImpl, goalsStatUrl, config.yandexOauthToken);
+    const goalTotals = goalsStatRes.ok && Array.isArray(goalsStatRes.data?.totals)
+      ? goalsStatRes.data.totals
+      : [];
+    goals = rawGoals.map((g, idx) => ({
+      id: g.id,
+      name: g.name,
+      reaches: Number(goalTotals[idx] || 0),
+    }));
+  }
+
+  const result = {
+    status: 'ok',
+    period,
+    fetchedAt: Date.now(),
+    summary: {
+      visits: Number(totals[0] || 0),
+      users: Number(totals[1] || 0),
+      bounceRate: Number(totals[2] || 0),
+      pageDepth: Number(totals[3] || 0),
+      avgDurationSec: Number(totals[4] || 0),
+    },
+    sources: (sourcesRes.data?.data || []).map((row) => ({
+      name: row.dimensions?.[0]?.name || 'Другое',
+      visits: Number(row.metrics?.[0] || 0),
+      users: Number(row.metrics?.[1] || 0),
+    })),
+    devices: (devicesRes.data?.data || []).map((row) => ({
+      name: row.dimensions?.[0]?.name || 'Другое',
+      visits: Number(row.metrics?.[0] || 0),
+    })),
+    goals,
+    fromCache: false,
+  };
+
+  if (db) {
+    db.setCache(cacheKey, result, 300);
+  }
+  return result;
+}
+
+export async function collectYandexWebmaster(
+  config,
+  { db = null, fetchImpl = globalThis.fetch, force = false } = {}
+) {
+  if (!config.yandexOauthToken) {
+    return { status: 'not_configured', reason: 'Не задан YANDEX_OAUTH_TOKEN' };
+  }
+
+  const cacheKey = `yw:${config.yandexWebmasterHost}`;
+  if (!force && db) {
+    const cached = db.getCache(cacheKey);
+    if (cached) return { ...cached.data, fromCache: true };
+  }
+
+  const userRes = await yandexFetch(
+    fetchImpl,
+    'https://api.webmaster.yandex.net/v4/user',
+    config.yandexOauthToken
+  );
+  if (!userRes.ok || !userRes.data?.user_id) {
+    return { status: 'error', reason: userRes.error || 'Не получен user_id Вебмастера' };
+  }
+
+  const userId = encodeURIComponent(String(userRes.data.user_id));
+  const hostId = encodeURIComponent(config.yandexWebmasterHost);
+  const hostBase = `https://api.webmaster.yandex.net/v4/user/${userId}/hosts/${hostId}`;
+
+  const [summaryRes, diagRes] = await Promise.all([
+    yandexFetch(fetchImpl, `${hostBase}/summary`, config.yandexOauthToken),
+    yandexFetch(fetchImpl, `${hostBase}/diagnostics`, config.yandexOauthToken),
+  ]);
+
+  if (!summaryRes.ok) {
+    if (/scope|COMMON|403/i.test(String(summaryRes.error || ''))) {
+      const hostsRes = await yandexFetch(
+        fetchImpl,
+        `https://api.webmaster.yandex.net/v4/user/${userId}/hosts`,
+        config.yandexOauthToken
+      );
+      if (hostsRes.ok && Array.isArray(hostsRes.data?.hosts)) {
+        const host = hostsRes.data.hosts.find(
+          (item) => item.host_id === config.yandexWebmasterHost
+        );
+        if (host) {
+          const fallback = {
+            status: 'ok',
+            fetchedAt: Date.now(),
+            verified: Boolean(host.verified),
+            hostUrl: host.unicode_host_url || host.ascii_host_url || config.siteUrl,
+            limitedScope: true,
+            sqi: null,
+            searchablePages: null,
+            excludedPages: null,
+            siteProblems: {},
+            activeProblems: [],
+            fromCache: false,
+          };
+          if (db) db.setCache(cacheKey, fallback, 600);
+          return fallback;
+        }
+      }
+    }
+    return { status: 'error', reason: summaryRes.error };
+  }
+
+  const s = summaryRes.data || {};
+  const rawProblems = diagRes.ok && diagRes.data?.problems ? diagRes.data.problems : {};
+  const activeProblems = Object.entries(rawProblems)
+    .filter(([, v]) => v && v.state === 'PRESENT')
+    .map(([code, v]) => ({
+      code,
+      severity: v.severity || 'POSSIBLE_PROBLEM',
+      lastStateUpdate: v.last_state_update || null,
+    }));
+
+  const result = {
+    status: 'ok',
+    fetchedAt: Date.now(),
+    sqi: Number(s.sqi || 0),
+    searchablePages: Number(s.searchable_pages_count || 0),
+    excludedPages: Number(s.excluded_pages_count || 0),
+    siteProblems: s.site_problems || {},
+    activeProblems,
+    fromCache: false,
+  };
+
+  if (db) {
+    db.setCache(cacheKey, result, 600);
+  }
+  return result;
+}

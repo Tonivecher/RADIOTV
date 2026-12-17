@@ -1,0 +1,14 @@
+{
+  "name": "seobrat-bot",
+  "version": "1.0.0",
+  "description": "Telegram SEO & Analytics Command Center bot (@SEOBRATkabot) for ToniVecherRadio",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test tests/bot.test.mjs"
+  }
+}
