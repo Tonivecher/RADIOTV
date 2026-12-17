@@ -6,6 +6,8 @@ import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence, followBooth } from './travelling.js';
+import { voyage } from './voyage.js';
+import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -101,7 +103,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     city = createCity(scene, u),
     fleet = createFleet(scene, u, invalidate);
   const traffic = harbourTraffic(scene, u);
-  const river = createRiver(scene, u, traffic.wakes),
+  const ship = cruiseLiner(scene, u, invalidate);
+  const river = createRiver(scene, u, [...traffic.wakes, ship.wake]),
     lights = lamps(fleet),
     post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
@@ -134,7 +137,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     if (!w || !h || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const s = run(t, aspect, pan, fx.time);
+    const s = voyage(run, t, aspect, pan, fx.time, u.waterY.value);
     // Rebase by whole bridge spans and texture periods, outside the camera math.
     const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
     const x = s.cameraX - origin,
@@ -171,6 +174,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     bridge.update(x, front, fleet.length, s.close);
     city.update(camera);
     traffic.update(s);
+    ship.update(s, fleet.company, radio, h);
     orb.visible = ui.showForm;
     const pos = fx.position(fx.time, w, h);
     // Give the skyline room on a wide shot. Keep the pointer target
@@ -211,6 +215,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
       disposeSky();
       lights.dispose();
       river.dispose();
+      ship.dispose();
       traffic.dispose();
       city.dispose();
       bridge.dispose();

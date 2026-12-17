@@ -325,6 +325,9 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
   }
   return {
     subject,
+    get company() {
+      return company;
+    },
     update(s, beat, r) {
       // Change the pairing only in the seven-second interval between trains.
       if (cast !== s.number) {

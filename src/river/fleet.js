@@ -206,6 +206,9 @@ export function createFleet(scene, light, invalidate) {
   return {
     group,
     subject: studios.subject,
+    get company() {
+      return studios.company;
+    },
     length,
     headlights,
     headCab: coaches[0],

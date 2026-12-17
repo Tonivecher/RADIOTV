@@ -1,3 +1,6 @@
+import { buildLiner } from './linerModel.js';
+import { voyage, voyagePeriod } from './voyage.js';
+import { readDeck, guestList, deckParty } from './deck.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -653,3 +656,90 @@ assert.equal(flightCount, 3);
 traffic.dispose();
 assert(!port.children.length);
 console.log('Traffic: flight intervals, waterline, wake positions, origin shifts and disposal');
+
+// Cross the scene boundary in both directions. The shot must stay clear
+// of the banks and deck fittings, including on the next floating origin.
+for (const aspect of [0.39, 0.8, 1.6, 2.38]) {
+  const cameraRun = sequence(0);
+  for (const lap of [0, 1, 3]) {
+    let previous;
+    for (let frame = lap === 0 ? 0 : -361; frame <= 1290; frame++) {
+      const a = frame / 30,
+        t = lap * voyagePeriod + a;
+      const s = voyage(cameraRun, t, aspect, 0, t, -9.6);
+      assert(s.cameraZ < 164 && s.eye > -8, 'vessel or bank collision');
+      assert(Number.isFinite(s.angle + s.fov + s.shipX + s.pitch));
+      if (a >= 0 && a < 30) {
+        assert(s.eye > -3.01 && s.cameraX - s.shipX > 28.85, 'lens clearance over stern');
+        assert.equal(s.focus, 0);
+        assert.equal(s.reveal, 1);
+      }
+      if (previous) {
+        assert(Math.abs(s.angle - previous.angle) < 0.012, 'cut in ship pan');
+        assert(
+          Math.hypot(
+            s.cameraX - previous.cameraX,
+            s.cameraZ - previous.cameraZ,
+            s.eye - previous.eye
+          ) < 2.13,
+          'cut in ship dolly'
+        );
+      }
+      previous = s;
+    }
+    for (const at of [43, 64, 100, 132, 174]) {
+      const t = lap * voyagePeriod + at;
+      const actual = voyage(cameraRun, t, aspect, 0, t, -9.6);
+      const original = cameraRun(lap * LAP + at - 30 - trackingTime(7.24), aspect, 0, t);
+      assert(Math.abs(actual.cameraX - original.cameraX) < 1e-6);
+      assert.equal(actual.soloist, original.soloist);
+    }
+  }
+}
+const deckBytes = gunzipSync(readFileSync(new URL('./cast/deck.bin', import.meta.url)));
+const buffer = deckBytes.buffer.slice(
+  deckBytes.byteOffset,
+  deckBytes.byteOffset + deckBytes.byteLength
+);
+assert.throws(() => readDeck(buffer.slice(0, 40)), /Bad guest/);
+const guests = readDeck(buffer);
+const places = guestList();
+assert.equal(places.length, 42);
+assert.equal(new Set(places.map((p) => p.style)).size, 7);
+assert.equal(new Set(places.map((p) => p.take)).size, 7);
+for (const [i, p] of places.entries()) {
+  for (const other of places.slice(i + 1)) {
+    assert(Math.hypot(p.x - other.x, p.y - other.y, p.z - other.z) > 1.02, 'guest spacing');
+  }
+}
+for (const g of guests) {
+  const { position, weights, joints } = g.attributes;
+  assert(g.index.array.every((v) => v < position.count));
+  for (let i = 0; i < position.count; i++) {
+    let total = 0;
+    for (let j = 0; j < 4; j++) {
+      total += weights.getComponent(i, j);
+      assert(joints.getComponent(i, j) < 42);
+    }
+    assert(Math.abs(1 - total) < 1e-5);
+  }
+  g.dispose();
+}
+for (const model of buildLiner()) {
+  assert(model.attributes.normal.array.every(Number.isFinite));
+  assert(model.index.array.every((v) => v < model.attributes.position.count));
+  model.dispose();
+}
+const party = deckParty(port, u);
+party.update(null, 14, { beat: 2, bass: 0.6 });
+const crowdGroup = port.getObjectByName('Stern dance floor');
+const guest = port.getObjectByName('Deck guest 1');
+assert(guest && crowdGroup.visible && port.getObjectByName('DJ'));
+const old = guest.material.uniforms.rig.value[1].clone();
+party.update(null, 14, { beat: 3.47, mid: 0.4 });
+assert(!guest.material.uniforms.rig.value[1].equals(old));
+party.update(null, 320, { beat: 3.51 });
+assert(!crowdGroup.visible);
+party.dispose();
+assert.equal(port.children.length, 0);
+console.log('Liner: orbit, handoff, hull, 42 dancers, fallback and disposal');

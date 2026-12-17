@@ -1,0 +1,336 @@
+import * as T from 'three';
+import { buildLiner } from './linerModel.js';
+import { deckParty } from './deck.js';
+import { lane } from './voyage.js';
+
+const vertex = `
+  attribute vec3 base;
+  attribute float kind;
+  varying vec3 paint,N,P,local;
+  varying float type;
+  void main(){
+    paint=base;
+    type=kind;
+    local=position;
+    P=(modelMatrix*vec4(position,1.)).xyz;
+    N=mat3(modelMatrix)*normal;
+    gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
+  }`;
+const fragment = `
+  varying vec3 paint,N,P,local;
+  varying float type;
+  uniform vec3 haze,zenith,sun,warm,disc,bands;
+  uniform float night,lamps,time;
+  float noise1(float x){return fract(sin(x*34.7)*367.61);}
+  float rule(float x,float w){
+    float aa=max(.00001,fwidth(x));
+    return (1.-smoothstep(w-aa*.46,w+aa*.65,abs(x)))*min(1.,2.*w/aa);
+  }
+  float seam(float x){
+    float a=max(.001,fwidth(x));
+    return (1.-smoothstep(.0,.028+a*.6,abs(fract(x)-.5)))*min(1.,.092/a);
+  }
+  const vec3 brass=vec3(1.,.64,.32);
+  const vec3 blue=vec3(.17,.75,.91);
+  void main(){
+    vec3 n=normalize(N), eye=cameraPosition-P, v=normalize(eye);
+    vec3 r=reflect(-v,n);
+    float fresnel=pow(1.-clamp(abs(dot(n,v)),0.,1.),3.);
+    vec3 sky=mix(haze,zenith,smoothstep(.03,.61,r.y));
+    sky*=.47+.53*smoothstep(-.19,.06,r.y);
+    float sunspot=pow(max(0.,dot(r,sun)),68.);
+    float direct=max(0.,dot(sun,n));
+    float bounce=.48+.34*n.y;
+    float cabin=step(5.1,local.y)*(1.-step(18.34,local.y));
+    float strip=mod(local.y-8.79,3.3);
+    float ao=1.-cabin*(1.-abs(n.y))*.34*smoothstep(2.31,3.25,strip);
+    float level=.54+.22*bands.x+.19*bands.y;
+    vec3 light=vec3(.31,.345,.406)*(.89-.49*night)+warm*(.67*direct+.31*bounce)*(1.-.51*night);
+    vec3 c=paint*light*ao;
+    c+=sky*.17*fresnel;
+    vec2 floorUV=local.xz+vec2(22.15,0.);
+    float pool=1.-smoothstep(6.,13.5,length(floorUV));
+    float inside=pool*(1.-smoothstep(2.,5.,abs(local.y-5.8)));
+    c+=lamps*(.16+.2*bounce)*brass*paint*(.48+.52*cabin);
+    c+=inside*(paint*.21+vec3(.041,.032,.031))*(.84+.3*level);
+    if(type<.5){
+      c+=warm*.36*sunspot;
+    }else if(type<1.5){
+      c=paint*(.27+sky*(.78+.49*fresnel)+.23*direct);
+      c+=warm*(sunspot+.24*pow(max(0.,r.y),4.))+brass*lamps*.24;
+    }else if(type<2.5){
+      c=paint*(.86+.44*lamps+.16*level*inside);
+    }else if(type<3.5){
+      float along=local.x+local.z;
+      float cell=floor(along*.49+1.6*floor(local.y/3.3));
+      float rand=noise1(cell);
+      float panes=fract(along*.49+1.6*floor(local.y/3.3));
+      float curtain=smoothstep(.63,.9,panes+.16*rand);
+      float bright=smoothstep(.28,.62,rand);
+      float interior=.51+.29*sin(local.y*1.94+rand*8.)+.23*cos(panes*6.28);
+      float floorY=mod(local.y-8.79,3.3);
+      float fixture=exp(-19.*abs(floorY-2.23)-9.*abs(panes-.57));
+      float shade=1.-.33*smoothstep(1.86,2.77,floorY);
+      float frame=1.-.59*rule(floorY-.84,.032)-.47*rule(panes-.52,.011);
+      vec3 room=brass*(.11+.78*bright)*(.63+.27*interior)*mix(.77,1.22,curtain);
+      room*=.85+.11*cos(local.y*3.3+1.2)+.052*sin(along*29.);
+      c=paint*.21+room*(.09+lamps*.89)+sky*(.24+.56*fresnel)+warm*sunspot*1.29;
+      c*=.81+.19*smoothstep(.0,.023,min(panes,1.-panes));
+      if(cabin>.5){
+        c=(c*shade+fixture*brass*lamps)*frame;
+        c+=.088*sky*pow(.5+.5*sin(panes*4.+r.x*7.),2.);
+      }
+    }else if(type<4.5){
+      float plank=local.z*6.21;
+      float slat=local.x*.37+floor(plank+.5)*.643;
+      float grain=sin(182.*local.z+2.6*sin(slat*4.3)+sin(local.z*16.93));
+      c*=1.+.128*(noise1(floor(plank+.5))-.5)+.043*grain-.44*seam(plank)-.26*seam(slat);
+      c+=sky*(.063+.26*fresnel)*(.68+.32*grain)+warm*sunspot*.48;
+      if(abs(local.y-5.)<.012 && floorUV.x<10.){
+        float radius=length(floorUV*vec2(1.13,1.));
+        float angle=atan(floorUV.y,floorUV.x);
+        float arc=.5+.5*cos(angle*8.+time*.49);
+        float outer=rule(radius-5.81,.046)+rule(radius-5.59,.022);
+        float inner=rule(radius-2.95,.043)+rule(radius-3.12,.014);
+        float trim=rule(abs(floorUV.y)-6.04,.028);
+        vec3 hue=mix(blue,disc,.46+.35*cos(angle*3.+time*.45));
+        c*=1.-.25*pool;
+        c+=inside*(outer*brass+inner*hue+trim*brass)*(.79+.31*lamps);
+        c+=brass*exp(-abs(radius-5.79)*4.3)*.17;
+        c+=inside*(.085+.15*lamps)*hue*(.31+arc)*level;
+        vec2 drift=floorUV+vec2(cos(time*.44),sin(time*.37))*2.45;
+        float gobo=pow(.5+.5*cos(atan(drift.y,drift.x)*10.+time*.42+length(drift)),5.);
+        c+=pool*(blue*.16*gobo+.077*disc*arc)*level;
+        vec2 seats=vec2(max(0.,abs(local.x+25.15)-6.71),abs(local.z)-8.38);
+        c*=1.-.53*exp(-dot(seats,seats)*.83);
+        c*=1.-.34*exp(-abs(length((local.xz+vec2(31.69,0.))/vec2(2.4,4.52))-1.)*7.);
+        float uplight=exp(-abs(abs(local.z)-9.52)*1.61);
+        c+=brass*.42*uplight*pow(.5+.5*cos((local.x+32.7)*2.883),1.6);
+        c+=brass*.14*exp(-abs(abs(floorUV.y)-6.7)*1.61);
+        c*=.69+.31*smoothstep(1.2,3.21,abs(local.x+15.));
+      }
+    }else if(type<5.5){
+      float water=.5+.5*sin(local.x*1.9+time+sin(local.x*2.7+local.y*2.55-time));
+      c+=sky*(.056+.34*fresnel)+warm*sunspot*.41;
+      c+=vec3(.041,.093,.13)*water*(1.-smoothstep(.4,2.52,local.y));
+      c*=.52+.48*smoothstep(.0,1.1,local.y);
+    }else if(type<6.5){
+      float column=floor(local.z*11.);
+      float level=.07+.24*bands.x+.19*bands.y+.14*bands.z+.15*sin(column*.86+time*3.)+.13*cos(column*.4-time*1.71);
+      float h=local.y-5.5;
+      float grid=(1.-seam(local.z*11.))*(1.-seam(h*14.));
+      c=mix(vec3(.026,.054,.084),mix(blue,brass,smoothstep(.09,.74,h)),grid*smoothstep(h-.05,h+.05,level));
+    }else if(type<7.5){
+      c+=paint*(.21+.047*sin(local.x*521.)*sin(local.z*491.))+.18*fresnel;
+    }else if(type<8.5){
+      // Curved luminous filaments travel across the wall behind the decks.
+      vec2 uv=vec2(local.z,local.y-7.58);
+      float a=length(uv*vec2(.66,1.)), theta=atan(uv.y,uv.x);
+      float t=time*.51;
+      float wave=sin(a*4.86+t-2.*theta)*.16+sin(uv.x*2.4-t+uv.y)*.19;
+      float d=a-1.11-wave*(.62+bands.x*.81);
+      vec3 hue=mix(blue,disc,.5+.48*cos(theta+t));
+      c=vec3(.022,.035,.075)+hue*(.17+.24*level)*exp(-abs(d)*1.45);
+      c+=mix(hue,brass,.5+.48*sin(theta-t))*(rule(d,.036)+.7*rule(d+.17,.019)+.18*rule(d-.31,.026));
+      c+=hue*.12*pow(.5+.5*cos(d*19.),3.);
+      c*=.87+.13*cos(uv.y*118.);
+    }else{
+      vec2 uv=local.xz+vec2(31.69,0.);
+      float a=sin(dot(uv,vec2(6.14,11.23))+time*.95)+sin(uv.x*10.4-uv.y*8.62-time*.7);
+      float b=cos(dot(uv,vec2(12.,-7.9))+.63*a+time*.84)+sin(uv.y*12.98+time*.78);
+      float caustic=.12/(.19+abs(a+b));
+      float edge=length(uv/vec2(2.22,4.29));
+      c=mix(vec3(.026,.207,.28),vec3(.113,.545,.61),edge*.86)+blue*caustic*.36;
+      c+=sky*(.086+.37*fresnel)+vec3(.54,.87,.94)*rule(edge-.976,.012);
+      c+=brass*pow(max(0.,dot(normalize(r+vec3(.06*a,0.,.04*b)),sun)),54.)*.58;
+    }
+    float d=length(eye);
+    gl_FragColor=vec4(mix(c,haze,min(1.,.00068*d+smoothstep(330.,600.,d))),1.);
+  }`;
+
+function nameplate() {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 192;
+  const g = c.getContext('2d');
+  g.textAlign = 'center';
+  g.fillStyle = '#ffcf91';
+  g.font = '600 106px Georgia, serif';
+  g.fillText('R A D I O T V', 512, 112);
+  g.font = '27px sans-serif';
+  g.fillText('T O N I   V E C H E R', 512, 161);
+  const map = new T.CanvasTexture(c);
+  map.colorSpace = T.SRGBColorSpace;
+  const panel = new T.Mesh(
+    new T.PlaneGeometry(7.21, 1.35),
+    new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false })
+  );
+  panel.rotation.y = -Math.PI * 0.5;
+  panel.position.set(-35.391, 3.17, 0);
+  return panel;
+}
+
+function clubLights(group, uniforms) {
+  const cones = new T.InstancedMesh(
+    new T.CylinderGeometry(0.053, 1, 1, 22, 1, true).translate(0, -0.5, 0),
+    new T.ShaderMaterial({
+      uniforms,
+      transparent: true,
+      blending: T.AdditiveBlending,
+      depthWrite: false,
+      vertexShader: `
+    varying vec3 p,n;
+    varying float h,id;
+    void main(){
+      h=uv.y;id=mod(float(gl_InstanceID),2.);
+      vec4 world=modelMatrix*instanceMatrix*vec4(position,1.);
+      p=world.xyz; n=mat3(modelMatrix*instanceMatrix)*(normal/vec3(1.,61.,1.));
+      gl_Position=projectionMatrix*viewMatrix*world;
+    }`,
+      fragmentShader: `
+   varying vec3 p,n;
+   varying float h,id;
+   uniform vec3 bands,disc;
+   uniform float night;
+   void main(){
+     float edge=clamp(dot(normalize(n),normalize(cameraPosition-p)),0.,1.);
+     vec3 light=mix(vec3(.27,.76,.98),.73*disc+.27*vec3(1.,.64,.29),id);
+     float glow=pow(h,2.2)*.46+.184*h;
+     gl_FragColor=vec4(light,glow*sqrt(edge)*(.48+.65*night+.36*bands.y));
+   }`,
+    }),
+    6
+  );
+  cones.frustumCulled = false;
+  cones.renderOrder = 5;
+  cones.userData.skipReflection = true;
+  group.add(cones);
+  const head = new T.Object3D(),
+    dir = new T.Vector3(),
+    down = new T.Vector3(0, -1, 0);
+  const points = new T.BufferGeometry();
+  const bulbs = [];
+  for (let j = -5; j <= 5; j++) bulbs.push(-16.09, 8.885, 0.72 * j);
+  for (let j = 0; j < 9; j++) for (const s of [-1, 1]) bulbs.push(-32.7 + j * 2.18, 5.97, s * 9.62);
+  for (const side of [-1, 1])
+    for (const [start, end] of [
+      [-33.06, -24.12],
+      [-24.12, -15.73],
+    ]) {
+      for (let i = 0; i < 13; i++) {
+        const t = i / 13;
+        bulbs.push(start + t * (end - start), 9.052 - 3.57 * t * (1 - t), 9.39 * side);
+      }
+    }
+  points.setAttribute('position', new T.Float32BufferAttribute(bulbs, 3));
+  const flare = new T.Points(
+    points,
+    new T.ShaderMaterial({
+      uniforms,
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      vertexShader: `
+   varying float warmBulb;
+   uniform float resolution;
+   void main(){
+     vec4 p=modelViewMatrix*vec4(position,1.);
+     gl_Position=projectionMatrix*p;
+     gl_PointSize=clamp(resolution*(abs(position.z)>8.?1.21:2.48)/max(1.,-p.z),1.,184.);
+     warmBulb=abs(position.z)<8.?mod(float(gl_VertexID),2.):1.;
+   }`,
+      fragmentShader: `
+   varying float warmBulb;
+   uniform float lamps;
+   void main(){
+     vec2 q=gl_PointCoord-.5;
+     float r=dot(q,q);
+     float fog=.38*exp(-23.*r)+.46*exp(-130.*r)+.16*exp(-3600.*q.y*q.y-24.*q.x*q.x);
+     gl_FragColor=vec4(mix(vec3(.24,.75,.98),vec3(1.,.6,.24),warmBulb),fog*(.36+.63*lamps));
+   }`,
+    })
+  );
+  flare.renderOrder = 6;
+  group.add(flare);
+  return {
+    update(time, distance) {
+      cones.visible = flare.visible = distance < 128;
+      if (!cones.visible) return;
+      for (let i = 0; i < 6; i++) {
+        const z = 1.44 * (i - 2.5);
+        head.position.set(-16.08, 8.886, z);
+        dir.set(
+          -7.3 - 2.12 * Math.cos(time * 0.44 + i * 1.3),
+          -3.86,
+          2.23 * Math.sin(time * 0.49 + i * 0.86) + z * 0.43
+        );
+        head.scale.set(1.03, dir.length(), 1.03);
+        head.quaternion.setFromUnitVectors(down, dir.normalize());
+        head.updateMatrix();
+        cones.setMatrixAt(i, head.matrix);
+      }
+      cones.instanceMatrix.needsUpdate = true;
+    },
+    dispose() {
+      cones.dispose();
+      cones.geometry.dispose();
+      cones.material.dispose();
+      points.dispose();
+      flare.material.dispose();
+    },
+  };
+}
+
+export function cruiseLiner(scene, light, invalidate) {
+  const group = new T.Group();
+  group.name = 'RADIOTV liner';
+  const uniforms = { ...light, bands: { value: new T.Vector3() }, resolution: { value: 1 } };
+  const material = new T.ShaderMaterial({
+    vertexShader: vertex,
+    fragmentShader: fragment,
+    uniforms,
+  });
+  const [outer, detail] = buildLiner();
+  const hull = new T.Mesh(outer, material),
+    deck = new T.Mesh(detail, material),
+    name = nameplate();
+  const wake = new T.Vector4();
+  group.add(hull, deck, name);
+  scene.add(group);
+  const party = deckParty(group, uniforms, invalidate),
+    lights = clubLights(group, uniforms);
+  return {
+    wake,
+    update(s, company, radio, height) {
+      const x = s.shipX - light.origin.value,
+        t = light.time.value,
+        dist = Math.hypot(s.shipX + 22 - s.cameraX, lane - s.cameraZ);
+      group.visible = dist < 655;
+      wake.set(x, lane, -1, 43);
+      if (!group.visible) return;
+      group.position.set(x, light.waterY.value + 0.068 * Math.sin(t * 0.78), lane);
+      group.rotation.set(
+        0.0065 * Math.sin(0.53 * t),
+        Math.PI,
+        0.0028 * Math.sin(0.72 * t + 0.4),
+        'YXZ'
+      );
+      uniforms.bands.value.set(radio.bass || 0, radio.mid || 0, radio.top || 0);
+      uniforms.resolution.value = height;
+      deck.visible = name.visible = dist < 167;
+      party.update(company, dist, radio);
+      lights.update(t, dist);
+    },
+    dispose() {
+      group.removeFromParent();
+      party.dispose();
+      lights.dispose();
+      name.material.map.dispose();
+      name.geometry.dispose();
+      name.material.dispose();
+      outer.dispose();
+      detail.dispose();
+      material.dispose();
+    },
+  };
+}

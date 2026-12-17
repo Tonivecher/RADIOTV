@@ -55,7 +55,7 @@ const vertexShader = `
 const fragmentShader = `
   uniform sampler2D planar, ripples;
   uniform vec3 warm,zenith,haze,sun;
-  uniform vec4 ships[2];
+  uniform vec4 ships[3];
   uniform float time,night,waterY,bank,origin;
   varying vec3 pos;
   varying vec4 projected;
@@ -143,7 +143,7 @@ const fragmentShader = `
       float froth=wake(p,497.,5.4,-95.,f.z)+wake(p,858.,-4.7,-68.,f.z)+wake(p,256.,6.2,-114.,f.z);
       result+=froth*mix(vec3(.44,.418,.392),vec3(.16,.211,.32),night);
     }
-    for(int i=0;i<2;i++){
+    for(int i=0;i<3;i++){
       vec4 hull=ships[i];
       vec2 uv=vec2((hull.x-p.x)*hull.z,abs(p.y-hull.y));
       float side=hull.w*.19;
@@ -153,7 +153,18 @@ const fragmentShader = `
         float crest=uv.y-spread-.83*f.z;
         float foam=exp(-abs(crest)/(.5+travel*.016))*(.67+.33*sin(crest*4.8+a.z));
         foam+=exp(-uv.y*.39)*smoothstep(hull.w*1.52,hull.w*2.15,travel)*1.41;
-        result*=1.-.49*(1.-smoothstep(side,side+1.24,uv.y))*(1.-smoothstep(hull.w,hull.w+2.,abs(uv.x)));
+        if(i==2){
+          float bow=smoothstep(1.7,22.,travel);
+          float keel=8.36*sqrt(bow);
+          float contact=(1.-smoothstep(keel,keel+1.85,uv.y))*smoothstep(1.,8.,travel);
+          result*=1.-.41*contact*(1.-smoothstep(73.,84.,travel));
+          foam+=.64*exp(-abs(uv.y-keel-.56*f.z)*1.44)*smoothstep(2.,6.,travel)*(1.-smoothstep(15.,34.,travel));
+          float prop=smoothstep(79.,89.,travel)*(1.-smoothstep(104.,157.,travel));
+          float edge=abs(uv.y-3.74-.051*(travel-82.)-.84*f.z);
+          foam+=prop*exp(-edge*.49)*(.86+.41*sin(uv.x*2.3+time*4.1+b.x));
+          foam+=.65*exp(-abs(uv.y-side-.7*f.z)*1.35)*smoothstep(18.,30.,travel)*(1.-smoothstep(64.,90.,travel));
+          result+=prop*vec3(.043,.12,.143)*exp(-edge*.6);
+        }else result*=1.-.49*(1.-smoothstep(side,side+1.24,uv.y))*(1.-smoothstep(hull.w,hull.w+2.,abs(uv.x)));
         result+=foam*(.85+.36*f.z)*(1.-smoothstep(18.,144.,travel))*mix(vec3(.48,.46,.43),vec3(.18,.24,.31),night);
       }
     }

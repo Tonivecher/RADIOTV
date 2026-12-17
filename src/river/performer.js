@@ -603,14 +603,14 @@ export function dancerPose(rig, id, beat, energy, accent = 0) {
     );
   }
 }
-export function performer(id, uniforms) {
+export function performer(id, uniforms, sharedGeometry) {
   const rig = Array.from({ length: 16 }, () => new M());
   const material = new T.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,
     uniforms: { ...uniforms, rig: { value: rig } },
   });
-  const mesh = new T.Mesh(wardrobe(id), material);
+  const mesh = new T.Mesh(sharedGeometry || wardrobe(id), material);
   return {
     mesh,
     rig,
@@ -619,7 +619,7 @@ export function performer(id, uniforms) {
       mesh.rotation.y = look + 0.31 * sin(beat * 0.41 + id * 0.78) + 0.17 * sin(beat * 0.24 + id);
     },
     dispose() {
-      mesh.geometry.dispose();
+      if (!sharedGeometry) mesh.geometry.dispose();
       material.dispose();
     },
   };

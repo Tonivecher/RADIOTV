@@ -98,9 +98,7 @@ export function readCompany(bytes) {
   return { mesh, distant, bind, rate, tracks };
 }
 
-export async function loadCompany(signal) {
-  const shape = new URL('./cast/company.bin', import.meta.url);
-  const cloth = new URL('./cast/wardrobe.webp', import.meta.url);
+export async function castFiles(shape, cloth, signal) {
   const response = async (url) => {
     const res = await fetch(url, { signal });
     if (!res.ok) throw new Error('Missing dancer asset');
@@ -125,11 +123,20 @@ export async function loadCompany(signal) {
     URL.revokeObjectURL(url);
   }
   if (signal.aborted) return;
-  const group = readCompany(data);
   const atlas = new T.Texture(image);
   atlas.flipY = false;
   atlas.anisotropy = 4;
   atlas.needsUpdate = true;
+  return { data, atlas };
+}
+
+export async function loadCompany(signal) {
+  const shape = new URL('./cast/company.bin', import.meta.url);
+  const cloth = new URL('./cast/wardrobe.webp', import.meta.url);
+  const files = await castFiles(shape, cloth, signal);
+  if (!files) return;
+  const { data, atlas } = files;
+  const group = readCompany(data);
   return {
     ...group,
     atlas,
@@ -141,47 +148,18 @@ export async function loadCompany(signal) {
   };
 }
 
-export function dancer(id, company, light) {
-  const [offset, height, width, swing, weight, px, py, span, lip] = programs[id];
+// Separate the track sampler from the costume, face and gesture rig.
+// The crowd can reuse the same motion data with a much lighter mesh.
+export function danceTrack(company, id) {
   const { size, clip } = company.tracks[id];
   const { rate, bind } = company;
   const rig = Array.from({ length: joints }, () => new T.Matrix4());
-  const hair = hairGuides(id);
-  const face = expression(id);
-  const body = carriageMotion(id, bind, rig);
-  const uniforms = {
-    ...light,
-    rig: { value: rig },
-    portrait: { value: id },
-    features: { value: new T.Vector4(px, py, span, lip) },
-    atlas: { value: company.atlas },
-    hairMid: { value: hair.mid },
-    hairEnd: { value: hair.end },
-    breath: { value: new T.Vector2() },
-    eyes: { value: face.eyes },
-    mouth: { value: face.mouth },
-    motion: { value: new T.Vector4() },
-  };
-  const material = new T.ShaderMaterial({
-    uniforms,
-    vertexShader: costumeVertex,
-    fragmentShader: costumeFragment,
-    side: T.DoubleSide,
-  });
-  const mesh = new T.Mesh(company.mesh, material);
-  mesh.name = 'Roof dancer ' + (id + 1);
-  mesh.scale.set(width, height, 1);
   const q = new T.Quaternion(),
     next = new T.Quaternion(),
     before = new T.Quaternion(),
     after = new T.Quaternion(),
     bindPoint = new T.Vector3();
-  const feet = [new T.Vector3(), new T.Vector3()];
-  const centre = new T.Vector3();
-  const gesture = handGesture(id, mesh, bind, rig);
-  function update(beat, energy, accent, heading, attention = 0, distance = 0) {
-    mesh.geometry = distance > 21 ? company.distant : company.mesh;
-    const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
+  function sample(t) {
     const frame = (t * rate) % size;
     const first = Math.floor(frame),
       fraction = frame - first;
@@ -225,6 +203,46 @@ export function dancer(id, company, light) {
             bindPoint.z
         );
     }
+  }
+  return { rig, sample };
+}
+
+export function dancer(id, company, light) {
+  const [offset, height, width, swing, weight, px, py, span, lip] = programs[id];
+  const { rig, sample } = danceTrack(company, id);
+  const { bind } = company;
+  const hair = hairGuides(id);
+  const face = expression(id);
+  const body = carriageMotion(id, bind, rig);
+  const uniforms = {
+    ...light,
+    rig: { value: rig },
+    portrait: { value: id },
+    features: { value: new T.Vector4(px, py, span, lip) },
+    atlas: { value: company.atlas },
+    hairMid: { value: hair.mid },
+    hairEnd: { value: hair.end },
+    breath: { value: new T.Vector2() },
+    eyes: { value: face.eyes },
+    mouth: { value: face.mouth },
+    motion: { value: new T.Vector4() },
+  };
+  const material = new T.ShaderMaterial({
+    uniforms,
+    vertexShader: costumeVertex,
+    fragmentShader: costumeFragment,
+    side: T.DoubleSide,
+  });
+  const mesh = new T.Mesh(company.mesh, material);
+  mesh.name = 'Roof dancer ' + (id + 1);
+  mesh.scale.set(width, height, 1);
+  const feet = [new T.Vector3(), new T.Vector3()];
+  const centre = new T.Vector3();
+  const gesture = handGesture(id, mesh, bind, rig);
+  function update(beat, energy, accent, heading, attention = 0, distance = 0) {
+    mesh.geometry = distance > 21 ? company.distant : company.mesh;
+    const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
+    sample(t);
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);
     uniforms.motion.value.set(phase, energy, accent * weight, breathe);
