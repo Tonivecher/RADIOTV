@@ -261,6 +261,19 @@ test('new database has no fabricated users, moments, messages or listeners', asy
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0);
 });
 
+test('vinyl spectrum follows the live 440 Hz fixture and rejects unrelated segments', async () => {
+  const { data: live } = await fetchJson('/api/radio/state');
+  const path = base + '/api/radio/spectrum/' + live.channelId + '/' + live.setId;
+  const response = await fetch(path + '/' + Math.floor(live.positionSec / 60));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+  const frames = new Uint8Array(await response.arrayBuffer());
+  assert.equal(frames.length, 60 * 25 * 3);
+  const [low, mid, high] = frames.slice(75, 78);
+  assert(mid > 20 && mid > 2 * low && mid > 2 * high);
+  assert.equal((await fetch(path + '/99999')).status, 404);
+});
+
 test('API contracts expose demoMode=false, audienceMetric=connections, and consistent archive counts', async () => {
   const [{ status: healthStatus, data: health }, { status: archiveStatus, data: archive }, { status: chStatus, data: channels }] =
     await Promise.all([

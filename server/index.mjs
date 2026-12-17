@@ -21,6 +21,7 @@ import {
   sanitizeSetRow,
 } from './db.mjs';
 import { computeHeatmap } from './waveform.mjs';
+import { SEGMENT_SEC, spectrumSegment } from './spectrum.mjs';
 import {
   fastFallbackAudioPath,
   getCachedAudioInfo,
@@ -789,6 +790,33 @@ async function handleRadioStreamBySet(req, res, setMatch) {
   return streamAudioFile(req, res, setRow);
 }
 
+async function handleSpectrum(res, [, channel, setId, part]) {
+  const live = getCurrentBroadcast(channel);
+  const segment = Number(part);
+  const start = segment * SEGMENT_SEC;
+  // Limit decoding to the current broadcast, with a small handoff/prefetch window.
+  if (live.setId !== setId || start >= live.durationSec ||
+      start > live.positionSec + 12 || start + SEGMENT_SEC < live.positionSec - 12) {
+    return sendJson(res, 404, { ok: false });
+  }
+  const set = getInternalSetById(setId);
+  const info = getCachedAudioInfo(set?.filepath);
+  if (!info) return sendJson(res, 404, { ok: false });
+  try {
+    const data = await spectrumSegment(info.key, info.ready ? info.targetPath : set.filepath, segment);
+    if (!data?.length) return sendJson(res, 503, { ok: false });
+    setCorsHeaders(res);
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': data.length,
+      'Cache-Control': 'private, max-age=60',
+    });
+    res.end(data);
+  } catch {
+    return sendJson(res, 503, { ok: false });
+  }
+}
+
 async function handleCreateMoment(req, res, ip) {
   const body = await readJsonBody(req);
   const authUser = extractAuthUser(req, body);
@@ -1110,6 +1138,8 @@ async function dispatchRequest(req, res) {
     if (pathname === '/api/radio/channels') return handleRadioChannels(req, res);
     if (pathname === '/api/radio/events') return handleRadioEvents(req, res, urlObj, ip);
     if (pathname === '/api/radio/archive') return handleRadioArchive(req, res);
+    const spectrum = /^\/api\/radio\/spectrum\/(ch-[a-z]+)\/(s-\d+)\/(\d{1,5})$/.exec(pathname);
+    if (spectrum && Object.hasOwn(CHANNELS, spectrum[1])) return handleSpectrum(res, spectrum);
   }
 
   if (method === 'POST') {
