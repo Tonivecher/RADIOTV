@@ -59,7 +59,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     previousYaw;
   const opening = prior;
   const lap = cycle(LAP, aspect);
-  assert(Math.abs(lap.angle - opening.angle + 8 * Math.PI) < 0.006);
+  assert(Math.abs(lap.angle - opening.angle + 6 * Math.PI) < 0.006);
   assert(Math.abs(lap.cameraX - opening.cameraX - STRIDE) < 0.14);
   assert.equal(opening.trainX, cycle(0, 1 / aspect).trainX, 'resize must not teleport train');
   for (let i = 1; i <= Math.ceil(10 * LAP * fps); i++) {
@@ -99,6 +99,11 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
       if (now.visible) {
         crossings++;
         assert(now.arcProgress >= 0);
+        // Both cab shots must pass between the two collectors.
+        if (now.soloist === 0 || now.soloist === 6) {
+          const x = now.trainX - now.cameraX;
+          assert(x > boothX && x < carDistance(6), 'camera crossed a pantograph');
+        }
         assert(now.trainX > now.cameraX && now.trainX - 141.75 < now.cameraX);
       } else {
         low++;
@@ -551,7 +556,7 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
     }
     assert.deepEqual(picks, [0, 1, 2, 3, 4, 5, 6]);
     assert(
-      sweeps.every((a) => Math.abs(a - Math.PI) < 0.1),
+      sweeps.every((a, i) => Math.abs(a - (i === 6 ? -Math.PI : Math.PI)) < 0.1),
       'each turn covers half a circle'
     );
     assert(

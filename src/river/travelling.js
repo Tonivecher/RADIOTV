@@ -94,13 +94,13 @@ function boundary(t) {
 }
 const blend = (a, b, t) => a + (b - a) * t;
 const boothAt = (i) => (i === 6 ? 7 * 20.25 - boothX : boothX + i * 20.25);
-// Follow every carriage in order. Alternate banks, always turning the lens
-// in the same direction. The third transfer pulls wide to reveal the river.
+// Follow every carriage in order. Alternate banks, then round the inboard
+// end of the mirrored rear cab to keep its collector behind the dancer.
 const arc = 1.86;
 const shots = [9.76];
 for (let i = 1; i < 7; i++) shots.push(shots[i - 1] + arc + (i === 3 ? 1.44 : 0.756));
 const finish = shots[6] + arc;
-const turns = 4 * tau;
+const turns = 3 * tau;
 const entry = [boundary(8.35), [shots[0], -boothAt(0), 0]];
 // Exit is on the braking ramp. Interpolate in wall time to keep the
 // longitudinal acceleration continuous as the camera drops under the bridge.
@@ -178,12 +178,13 @@ export function sequence() {
         const angular = (Math.PI * (smooth(u / 0.18) - smooth((u - 0.82) / 0.18))) / (0.82 * arc);
         const wave = Math.sin(alpha),
           c = Math.cos(alpha);
+        const turnSign = i === 6 ? -1 : 1;
         const radial = radius + 0.27 * wave * wave;
         lensDistance = radial;
-        cameraX = trainX - boothAt(i) - side * radial * wave + hand.x;
-        cameraSpeed = speed - side * angular * c * (radial + 0.54 * wave * wave);
+        cameraX = trainX - boothAt(i) - side * turnSign * radial * wave + hand.x;
+        cameraSpeed = speed - side * turnSign * angular * c * (radial + 0.54 * wave * wave);
         cameraZ = side * radial * c + hand.z;
-        angle = -i * Math.PI - alpha;
+        angle = -i * Math.PI - turnSign * alpha;
         eye = cameraHeight + hand.y + (0.16 + 0.075 * Math.cos(i)) * wave * wave;
         focus = 1;
       } else {
@@ -229,7 +230,7 @@ export function sequence() {
       cameraZ = blend(-distanceToBooth(6, mobile) + hand.z, cameraZ, leave);
       eye = blend(cameraHeight + hand.y, eye, leave);
       pitch = blend(-0.043, pitch, leave);
-      angle = blend(-Math.PI, angle, leave) - 3 * tau;
+      angle = blend(-Math.PI, angle, leave) - 2 * tau;
       focus = 1 - smooth((age - finish) / 0.73);
     }
     const distance = lensDistance ?? distanceToBooth(soloist, mobile);

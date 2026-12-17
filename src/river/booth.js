@@ -346,7 +346,7 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         room.visible = s.arrival > 0.001;
         if (!room.visible) continue;
         // A fixed mark on the deck, never a turntable that faces the lens.
-        const look = i * Math.PI - 0.83 + 0.25 * Math.cos(1.7 * id);
+        const look = i * Math.PI + room.scale.x * (-0.83 + 0.25 * Math.cos(1.7 * id));
         const attention = s.soloist === i ? s.focus : 0;
         frameMat.transparent = attention > 0 || s.arrival < 1;
         uniforms.focus.value = attention;
