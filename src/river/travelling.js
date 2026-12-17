@@ -138,7 +138,11 @@ function itinerary(n) {
       direction,
       sweep,
       yaw: -halfTurns * Math.PI,
-      heading: (bank === 1 ? 0 : Math.PI) - direction * (0.72 + 0.21 * variation),
+      // The fixed dance mark faces the middle of a half-orbit. A full
+      // orbit starts and ends at the front so both hand-offs stay readable.
+      heading:
+        (bank === 1 ? 0 : Math.PI) -
+        direction * (circle ? 0.14 * variation : Math.PI / 2 + 0.09 * variation),
       duration: sweep * (7.16 + 0.43 * variation),
       radius: 5.09 + 0.29 * variation,
       lift: 0.08 + 0.38 * Math.cos(1.92 * i + 2.013 * n),
@@ -317,9 +321,16 @@ export function sequence(firstTake = 0) {
         // Match tangent speed at both ends, including the second window.
         const ramp = sweep === 2 ? 0.095 : 0.165;
         const scale = (sweep * Math.PI) / (1 - ramp);
-        const alpha = scale * (integral(u, 0, ramp) - integral(u, 1 - ramp, 1));
+        // Spend less of a full turn behind the dancer. The sine retiming
+        // preserves both endpoints and the velocity at the hand-offs.
+        const phase = scale * (integral(u, 0, ramp) - integral(u, 1 - ramp, 1));
+        const bias = sweep === 2 ? 0.59 : 0;
+        const alpha = phase - bias * Math.sin(phase);
         const angular =
-          (scale * (smooth(u / ramp) - smooth((u - 1 + ramp) / ramp))) / shot.duration;
+          ((1 - bias * Math.cos(phase)) *
+            scale *
+            (smooth(u / ramp) - smooth((u - 1 + ramp) / ramp))) /
+          shot.duration;
         const wave = Math.sin(alpha),
           c = Math.cos(alpha);
         const arcLift = sweep === 2 ? (1 - c) * 0.5 : wave * wave;

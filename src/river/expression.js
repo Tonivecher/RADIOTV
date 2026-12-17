@@ -4,9 +4,55 @@ const { smoothstep: smooth, lerp } = MathUtils;
 const tau = Math.PI * 2;
 const rand = (i) => MathUtils.euclideanModulo(Math.sin(i * 12.9898 + 7.13) * 43758.5453, 1);
 
+// Coordinates measured in the existing portrait atlas. The eyes and lips
+// have different centres and slopes. Fit them separately before skinning.
+// [left and right pupils], [lip centre, half width, corner rise in pixels],
+// [cheek width, jaw taper, nose depth and eye separation adjustments in cm].
+const portraits = [
+  [
+    [149, 628, 286, 622],
+    [220, 779, 60, 11],
+    [0.18, -0.34, -0.16, 0.06],
+  ],
+  [
+    [596, 192, 734, 184],
+    [671, 342, 61, 12],
+    [0.08, 0.04, -0.24, 0.11],
+  ],
+  [
+    [153, 202, 291, 197],
+    [226, 354, 62, 15],
+    [-0.13, -0.39, 0.06, -0.07],
+  ],
+  [
+    [596, 626, 739, 621],
+    [670, 775, 65, 13],
+    [0.28, -0.12, -0.27, 0.14],
+  ],
+  [
+    [1040, 623, 1181, 620],
+    [1113, 773, 64, 13],
+    [0.04, -0.32, -0.05, -0.015],
+  ],
+  [
+    [1043, 193, 1177, 186],
+    [1114, 337, 61, 12],
+    [0.26, 0.06, -0.26, 0.07],
+  ],
+  [
+    [1484, 195, 1623, 192],
+    [1555, 343, 60, 11],
+    [-0.06, -0.19, -0.12, 0.03],
+  ],
+];
+
 // A glance holds on a target between two short saccades. Sample the clock directly
 // so a paused or backgrounded player never needs to catch up on blinks.
 export function expression(id) {
+  const [eyesPx, lipsPx, shape] = portraits[id];
+  const pupils = new Vector4(...eyesPx),
+    lipFit = new Vector4(...lipsPx),
+    profile = new Vector4(...shape);
   const eyes = new Vector4(),
     mouth = new Vector4();
   const seed = 19 * id + 1;
@@ -26,9 +72,10 @@ export function expression(id) {
     const move = smooth(f, 0.012, 0.087);
     const horizontal = lerp(rand(step + seed - 1), rand(step + seed), move) - 0.5;
     const vertical = lerp(rand(step + seed + 8), rand(step + seed + 9), move) - 0.5;
-    const meet = attention * smooth(Math.cos(yaw), 0.34, 0.93);
-    const x = horizontal * (0.38 - 0.24 * meet) - 0.36 * meet * Math.sin(yaw);
-    const y = vertical * (0.19 - 0.11 * meet) - 0.28 * meet * pitch;
+    const interest = 0.24 + 0.76 * smooth(Math.sin(cycle * 0.88 + seed), -0.73, 0.65);
+    const meet = interest * attention * smooth(Math.cos(yaw), 0.54, 0.97);
+    const x = horizontal * (0.48 - 0.34 * meet) - 0.62 * meet * Math.sin(yaw);
+    const y = vertical * (0.23 - 0.15 * meet) - 0.42 * meet * MathUtils.clamp(pitch, -0.36, 0.36);
     const smile = smooth(Math.sin(cycle * 0.97 + id + 0.6 * Math.sin(0.53 * cycle)), -0.8, 1);
     const lift = smooth(Math.cos(cycle * 1.3 + seed), 0.1, 1) * (0.49 + 0.38 * energy);
     const inhale = 0.5 + 0.5 * Math.sin(cycle * 1.71 + tilt);
@@ -40,7 +87,7 @@ export function expression(id) {
       0.64 * smile + 0.25 * lift
     );
   }
-  return { eyes, mouth, update };
+  return { eyes, mouth, pupils, lipFit, profile, update };
 }
 
 // Counter-rotate the chest and shoulders about the captured spine. Each

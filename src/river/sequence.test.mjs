@@ -68,10 +68,11 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
   for (let i = 1; i <= Math.ceil(10 * LAP * fps); i++) {
     const now = cycle(i / fps, aspect);
     const v = (now.cameraX - prior.cameraX) * fps;
+    const fullTurn = now.arcProgress >= 0 && now.shots[now.soloist].sweep === 2;
     slow = Math.min(v, slow);
     fast = Math.max(v, fast);
     assert(
-      v > 2.5 && v < (now.reveal || prior.reveal ? 88 : now.speed + 3.6),
+      v > 2.5 && v < (now.reveal || prior.reveal ? 88 : now.speed + (fullTurn ? 5.2 : 3.6)),
       'tracking speed must remain positive and close to line speed on the forward arcs'
     );
     if (lastSpeed !== undefined)
@@ -82,6 +83,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     lastSpeed = v;
     peakYaw = Math.max(peakYaw, Math.abs(now.angle - prior.angle) * fps);
     const yaw = (now.angle - prior.angle) * fps;
+    if (!fullTurn) assert(Math.abs(yaw) < 0.61, 'keep half turns and transfers slow');
     if (previousYaw !== undefined) assert(Math.abs(yaw - previousYaw) * fps < 0.88, 'abrupt pan');
     previousYaw = yaw;
     assert(Math.abs(now.roll) < 0.008);
@@ -127,7 +129,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     }
     prior = now;
   }
-  assert(peakYaw < 0.61 && passages === 10 && crossings === 90 && low === 10);
+  assert(peakYaw < 0.87 && passages === 10 && crossings === 90 && low === 10);
   console.log(
     '10 laps',
     aspect,
@@ -415,12 +417,23 @@ assert(
 // The arm transitions run on wall time while the body follows the music.
 // Only the dancer in burgundy has the prop. Everyone has independent facial motion.
 const blinks = new Set();
+const profiles = new Set();
 for (let id = 0; id < 7; id++) {
   const time = { value: 0 };
   const actor = dancer(id, company, { time });
   const roll = actor.mesh.getObjectByName('Rolled paper');
   const smoke = actor.mesh.getObjectByName('Drifting smoke');
   const { eyes, mouth, breath } = actor.mesh.material.uniforms;
+  const { pupils, lipFit, profile } = actor.mesh.material.uniforms;
+  profiles.add(profile.value.toArray().join(','));
+  const [left, ly, right, ry] = pupils.value.toArray();
+  const [cx, cy, width, rise] = lipFit.value.toArray();
+  assert(left < cx && cx < right && right - left > 124 && Math.abs(ly - ry) < 14);
+  assert(cy - ly > 130 && width >= 56 && rise >= 8);
+  assert(
+    Math.floor(cx / 443.5) === Math.floor(left / 443.5) &&
+      Math.floor(cy / 443.5) === Math.floor(ry / 443.5)
+  );
   let firstBlink = -1,
     lowSmile = Infinity,
     highSmile = -Infinity;
@@ -435,6 +448,15 @@ for (let id = 0; id < 7; id++) {
   }
   assert(firstBlink >= 0 && highSmile - lowSmile > 0.4);
   blinks.add(firstBlink);
+  // A turn across the lens changes gaze, never the pose or the blink clock.
+  actor.update(7, 0.45, 0.2, 0, 1, 5);
+  const head = actor.rig[5].elements;
+  const centre = actor.mesh.rotation.y + Math.atan2(head[8], head[10]);
+  actor.update(7, 0.45, 0.2, 0, 1, 5, centre - 0.28);
+  const glance = eyes.value.clone();
+  actor.update(7, 0.45, 0.2, 0, 1, 5, centre + 0.28);
+  assert(eyes.value.y > glance.y && eyes.value.x === glance.x);
+  assert.equal(centre, actor.mesh.rotation.y + Math.atan2(head[8], head[10]));
   if (id !== 6) {
     assert(!roll && !smoke && actor.mesh.children.length === 0);
     actor.dispose();
@@ -485,6 +507,7 @@ for (let id = 0; id < 7; id++) {
   actor.dispose();
 }
 assert.equal(blinks.size, 7);
+assert.equal(profiles.size, 7);
 console.log(
   'Gestures: independent faces, one prop, wrist continuity, contact, visibility and disposal'
 );
@@ -579,14 +602,21 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
     const picks = [];
     const holds = [];
     const sweeps = [];
+    const behind = Array(7).fill(0);
+    const facing = Array(7).fill(0);
     let priorYaw, firstPan;
     const target = new Vector3();
     for (let frame = 0; frame < 60 * LAP; frame++) {
       const s = run(lap * LAP + frame / 60, aspect);
       target.set(-carDistance(s.soloist), floorHeight + 1.08, 0);
       const { yaw, pitch } = followBooth(s, target, aspect, aspect < 1 ? 1 : 0, 0);
+      const shot = s.shots[s.soloist];
+      const fullTurn = s.arcProgress >= 0 && shot.sweep === 2;
       if (priorYaw !== undefined)
-        assert(Math.abs(yaw - priorYaw) * 60 < 0.63, 'sudden correction on hand-off');
+        assert(
+          Math.abs(yaw - priorYaw) * 60 < (fullTurn ? 0.9 : 0.63),
+          'sudden correction on hand-off'
+        );
       priorYaw = yaw;
       assert(s.fov > 6 && s.fov < (s.reveal ? 75 : 49));
       assert(Math.abs(s.fov - oldZoom) < (s.reveal ? 0.18 : 0.15), 'abrupt lens change');
@@ -600,6 +630,11 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
       }
       active = s.arcProgress >= 0;
       if (!active) continue;
+      // Measure where the camera actually is in the booth frame.
+      const bearing = Math.atan2(s.cameraX - s.trainX + carDistance(s.soloist), s.cameraZ);
+      const front = Math.cos(bearing - shot.heading);
+      if (front < Math.cos((125 * Math.PI) / 180)) behind[s.soloist] += 1 / 60;
+      if (front > 0.5) facing[s.soloist] += 1 / 60;
       holds[holds.length - 1] += 1 / 60;
       sweeps[holds.length - 1] = firstPan - yaw;
       const depth = Math.hypot(s.cameraX - s.trainX + carDistance(s.soloist), s.cameraZ);
@@ -612,6 +647,14 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
     }
     assert.deepEqual(picks, [0, 1, 2, 3, 4, 5, 6]);
     const arcs = sweeps.map((a) => Math.round(Math.abs(a) / Math.PI));
+    assert(
+      behind.every((seconds, i) => (arcs[i] === 1 ? seconds === 0 : seconds < 2.8)),
+      'clear the rear sector promptly'
+    );
+    assert(
+      facing.every((seconds, i) => seconds > holds[i] * 0.48),
+      'favour the front and three-quarter views'
+    );
     assert.deepEqual([...arcs].sort(), [1, 1, 1, 1, 1, 2, 2]);
     assert(arcs[0] === 1 && arcs[6] === 1 && sweeps[0] > 0 && sweeps[6] < 0);
     assert(

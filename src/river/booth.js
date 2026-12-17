@@ -349,13 +349,23 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         room.visible = s.arrival > 0.001;
         if (!room.visible) continue;
         // A fixed mark on the deck, never a turntable that faces the lens.
-        const look = (s.shots?.[i].heading ?? i * Math.PI) + 0.18 * Math.cos(1.7 * id);
+        const look = (s.shots?.[i].heading ?? i * Math.PI) + 0.08 * Math.cos(1.7 * id);
         const attention = s.soloist === i ? s.focus : 0;
         frameMat.transparent = attention > 0 || s.arrival < 1;
         uniforms.focus.value = attention;
         const relative =
           s.cameraX - s.trainX - room.position.x * coaches[i].scale.x - coaches[i].position.x;
-        actor.update(beat, energy, accent, look, attention, Math.hypot(relative, s.cameraZ));
+        const distance = Math.hypot(relative, s.cameraZ);
+        actor.update(
+          beat,
+          energy,
+          accent,
+          look,
+          attention,
+          distance,
+          attention ? Math.atan2(relative, s.cameraZ) : look,
+          attention ? Math.atan2(s.eye - floorHeight - 1.62, distance) : 0
+        );
         if (attention) {
           subject.copy(actor.centre || defaultCentre);
           subject.applyMatrix4(room.matrix).applyMatrix4(coaches[i].matrix);

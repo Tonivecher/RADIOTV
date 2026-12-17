@@ -13,14 +13,14 @@ const scale = 1 / 10000;
 // Each performer has one complete take. Positive swing delays the offbeat,
 // negative swing anticipates it. Downbeats remain nailed to the audio clock.
 const programs = [
-  // starting beat, height, build, swing, weight, eye centre (px), pupil span, mouth line
-  [9, 1.02, 1.04, 0.045, 0.97, 217, 626, 136, 779],
-  [21, 0.99, 1.015, 0.082, 0.72, 665, 188, 137, 342],
-  [14, 1.01, 1.065, -0.035, 1.17, 222, 199, 139, 354],
-  [15, 1.025, 1, 0.019, 0.66, 667, 623, 144, 776],
-  [5, 1.015, 1.055, 0.055, 0.89, 1111, 621, 141, 772],
-  [4, 1, 1.025, -0.052, 1.05, 1110, 190, 135, 338],
-  [15, 1.025, 1.045, 0.008, 0.47, 1553, 194, 139, 343],
+  // starting beat, height, build, swing, weight
+  [9, 1.02, 1.04, 0.045, 0.97],
+  [21, 0.99, 1.015, 0.082, 0.72],
+  [14, 1.01, 1.065, -0.035, 1.17],
+  [15, 1.025, 1, 0.019, 0.66],
+  [5, 1.015, 1.055, 0.055, 0.89],
+  [4, 1, 1.025, -0.052, 1.05],
+  [15, 1.025, 1.045, 0.008, 0.47],
 ];
 const headerWords = 6 + programs.length;
 const headerBytes = Uint32Array.BYTES_PER_ELEMENT * headerWords;
@@ -208,7 +208,7 @@ export function danceTrack(company, id) {
 }
 
 export function dancer(id, company, light) {
-  const [offset, height, width, swing, weight, px, py, span, lip] = programs[id];
+  const [offset, height, width, swing, weight] = programs[id];
   const { rig, sample } = danceTrack(company, id);
   const { bind } = company;
   const hair = hairGuides(id);
@@ -218,7 +218,9 @@ export function dancer(id, company, light) {
     ...light,
     rig: { value: rig },
     portrait: { value: id },
-    features: { value: new T.Vector4(px, py, span, lip) },
+    pupils: { value: face.pupils },
+    lipFit: { value: face.lipFit },
+    profile: { value: face.profile },
     atlas: { value: company.atlas },
     hairMid: { value: hair.mid },
     hairEnd: { value: hair.end },
@@ -239,7 +241,16 @@ export function dancer(id, company, light) {
   const feet = [new T.Vector3(), new T.Vector3()];
   const centre = new T.Vector3();
   const gesture = handGesture(id, mesh, bind, rig);
-  function update(beat, energy, accent, heading, attention = 0, distance = 0) {
+  function update(
+    beat,
+    energy,
+    accent,
+    heading,
+    attention = 0,
+    distance = 0,
+    bearing = heading,
+    elevation = 0
+  ) {
     mesh.geometry = distance > 21 ? company.distant : company.mesh;
     const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
     sample(t);
@@ -249,8 +260,12 @@ export function dancer(id, company, light) {
     const time = light.time?.value ?? 0;
     body(time, t, energy, attention);
     const head = rig[5].elements;
-    face.update(time, energy, attention, Math.atan2(head[8], head[10]), head[9]);
     mesh.rotation.y = heading + 0.14 * Math.sin(t * 0.267 + id) + 0.065 * breathe;
+    // Express the camera direction in the dancer's rotating head frame.
+    // The eyes can meet the lens briefly without making the body follow it.
+    const delta = mesh.rotation.y - bearing;
+    const yaw = Math.atan2(head[8], head[10]) + delta;
+    face.update(time, energy, attention, yaw, head[9] - elevation);
     const bend = accent * weight * 0.013 + (0.45 + 0.55 * energy) * 0.008 * Math.cos(phase - 0.33);
     hair.update(time, mesh.quaternion, rig, distance);
     gesture.update(time, distance, bend, 0.003 * breathe);
