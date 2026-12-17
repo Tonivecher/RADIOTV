@@ -5,7 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { safeStorage } from '../utils/storage';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useSpatialMotion } from './SpatialMotion';
-import MetroHero from './ui/scroll-locked-video-hero';
+import MetroHero, { CITY_POSTER } from './ui/scroll-locked-video-hero';
 import '../styles/boot-preloader.css';
 
 interface BootPreloaderProps {
@@ -44,8 +44,6 @@ function Icon({ name }: { name: keyof typeof icons }) {
     </svg>
   );
 }
-
-const POSTER = '/media/evening-poster.jpg';
 
 export function BootPreloader({
   isStateLoaded,
@@ -150,10 +148,7 @@ export function BootPreloader({
               document.fonts.load('200 28px "PP Editorial Old"', 'ToniVecherRadio 0123456789'),
               document.fonts.load('300 28px "PP Editorial Old"', 'Вагон Три волны Звук'),
               document.fonts.load('400 16px "Lay Grotesk Trial"', 'ToniVecherRadio 0123456789'),
-              document.fonts.load('500 20px "Lay Grotesk Trial"', 'DeepTech Live'),
-              document.fonts.load('400 20px Manrope', 'Основной'),
-              document.fonts.load('500 20px Manrope', 'Настройте звук'),
-              document.fonts.load('400 16px Inter', 'Музыка на вечер'),
+              document.fonts.load('500 16px Inter', 'Музыка на вечер'),
             ]);
             loaded = faces.every(
               (group) =>
@@ -223,7 +218,8 @@ export function BootPreloader({
       }
     };
 
-    poster.src = POSTER;
+    poster.decoding = 'async';
+    poster.src = CITY_POSTER;
     return () => {
       active = false;
       poster.onload = null;

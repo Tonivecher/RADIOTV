@@ -1,208 +1,201 @@
-import * as THREE from 'three';
 import { getReactiveAudioEnergy } from '../../audio/reactiveTelemetry';
 
-// The same folded surface carries both the bright filaments and their softer reflection.
-const ribbonVertex = `
-  uniform float seconds, travel, energy, aspect, layer;
-  uniform vec2 pointer;
-  varying vec2 coord;
-  varying float edge, luster;
-  void main() {
-    float x = position.x;
-    float v = position.y;
-    float s = abs(x);
-    float t = seconds * .52 + travel * 3.8;
-    float side = smoothstep(.07,.82,s);
-    float bend = sin(x*4.8 + v*1.35 + t + layer*.85);
-    float phase = x*7.7 - t*1.3 + v*1.7 + layer;
-    float curl = cos(phase + .45*bend);
-    float z = side * (.052*curl + v*.073) + travel*.33;
-    float height = mix(.72,1.05,smoothstep(.45,1.7,aspect));
-    float crest = .135*bend + .081*curl + v*.10 + .044*sin(x*12. - v*2. + t);
-    float dx = x - pointer.x;
-    float touch = exp(-dx*dx*6.) * pointer.y;
-    float y = -.218 + .018*sin(x*8. + t) + side*.10
-      + (.16+.84*side) * crest * height * (1. + energy*.42)
-      + touch*.105 - layer*.065 + .155*travel;
-    gl_Position = vec4(x + pointer.x*.038*side, y, 0., 1.-z);
-    edge = side;
-    coord = uv;
-    luster = .5+.5*cos(phase - .6*bend + v*2.);
-  }
-`;
+const clamp = (n: number) => Math.min(1, Math.max(0, n));
+const smooth = (x: number) => {
+  const t = clamp(x);
+  return t * t * (3 - 2 * t);
+};
 
-const ribbonFragment = `
-  uniform float seconds, travel, layer, energy, strands;
-  varying vec2 coord;
-  varying float edge, luster;
-  void main() {
-    float v = coord.y;
-    float n = v*strands;
-    // Keep fine lines stable at grazing angles and with low-res frame buffers.
-    float pixel = max(.001, fwidth(n));
-    float distancePx = abs(fract(n+.5)-.5)/pixel;
-    float wire = (1.-smoothstep(.0,.95,distancePx)) * (1.-smoothstep(.38,1.05,pixel));
-    float envelope = smoothstep(.0,.24,v)*smoothstep(.0,.36,1.-v);
-    float flow = sin(17.*coord.x - seconds*1.15 + 3.*v + travel*5.);
-    float highlights = pow(.5+.5*flow,5.);
-    vec3 cool = mix(vec3(.26,.41,1.),vec3(.69,.58,1.),v);
-    vec3 warm = mix(vec3(.99,.33,.13),vec3(1.,.80,.48),v);
-    vec3 color = mix(cool,warm,smoothstep(.30,.73,coord.x + .05*v));
-    color = mix(color, vec3(1.,.92,.85), .38*luster*luster);
-    float intensity = (.30+.70*edge)*(.68+.32*luster + .38*highlights + energy*.21);
-    float glow = .095 + .08*highlights + .092*luster*luster;
-    gl_FragColor = vec4(color*(glow + wire*.68)*intensity*envelope*(1.-layer*.62),1.);
+// Soft backlit reflections are generated once, then projected across the original
+// wet window glass. The main 3D stage keeps the only WebGL context.
+function reflectionStrip(poster: HTMLImageElement | null) {
+  const strip = document.createElement('canvas');
+  strip.width = 1536;
+  strip.height = 384;
+  const g = strip.getContext('2d');
+  if (!g) return strip;
+  if (poster?.naturalWidth) {
+    // Use the cloud and tower section, mirrored at the join so the skyline loops.
+    for (let i = 0; i < 2; i++) {
+      g.save();
+      if (i) { g.translate(strip.width, 0); g.scale(-1, 1); }
+      g.drawImage(poster, 0, poster.naturalHeight * .05, poster.naturalWidth * .595,
+        poster.naturalHeight * .416, 0, 0, 768, 384);
+      g.restore();
+    }
   }
-`;
+  let seed = 8945;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 182; i++) {
+    const x = random() * strip.width;
+    const y = 282 + random() * 84;
+    const r = 1.5 + random() * 3;
+    g.fillStyle = random() > .3 ? '#ffcd7d' : '#cbe1ff';
+    g.globalAlpha = .32 + random() * .6;
+    g.fillRect(x, y, r * 2.4, r);
+  }
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'destination-in';
+  const fade = g.createLinearGradient(0, 0, 0, 384);
+  fade.addColorStop(0, 'transparent');
+  fade.addColorStop(.55, '#fff');
+  fade.addColorStop(.81, '#fff');
+  fade.addColorStop(1, 'transparent');
+  g.fillStyle = fade;
+  g.fillRect(0, 0, 1536, 384);
+  return strip;
+}
 
-// Passing lights are projected onto the glass, using the cover crop of the original film.
-const reflectionFragment = `
-  varying vec2 coord;
-  uniform float aspect, seconds, travel;
-  uniform vec2 pointer;
-  void main() {
-    vec2 p = (coord-.5)*vec2(min(1.,aspect*.5625),min(1.,1.77778/aspect));
-    float x = p.x + pointer.x*.009;
-    float v = p.y;
-    float glass = smoothstep(.0,.02,abs(x)-.033) * smoothstep(.0,.02,.157-abs(x))
-                + smoothstep(.0,.022,abs(x)-.296);
-    glass *= smoothstep(-.18,-.07,v)*smoothstep(-.40,-.22,-v);
-    float phase = fract(.137*seconds - .18*travel + .38)*1.62-.81;
-    float beam = exp(-pow(abs((x-phase)*6.),2.));
-    float streak = exp(-abs((x-phase)*47.));
-    vec3 light = mix(vec3(.34,.52,1.), vec3(1.,.60,.26), smoothstep(-.22,.19,x));
-    vec3 c = light * (beam*.235 + streak*.10) * (.135+glass) * exp(-abs(v-.13)*5.);
-    float glint = exp(-abs(v-.08)*38.) * exp(-abs(x-phase)*5.5);
-    c += light * glint * (.05+.36*glass);
-    gl_FragColor = vec4(c,1.);
-  }
-`;
+function flareSprite(color: string) {
+  const sprite = document.createElement('canvas');
+  sprite.width = sprite.height = 192;
+  const g = sprite.getContext('2d');
+  if (!g) return sprite;
+  const fill = g.createRadialGradient(96, 96, 0, 96, 96, 96);
+  fill.addColorStop(0, color);
+  fill.addColorStop(.1, color + 'd4');
+  fill.addColorStop(.32, color + '64');
+  fill.addColorStop(.67, color + '1d');
+  fill.addColorStop(1, color + '00');
+  g.fillStyle = fill;
+  g.fillRect(0, 0, 192, 192);
+  return sprite;
+}
 
-export function createMetroLights(canvas: HTMLCanvasElement, host: HTMLElement) {
-  let renderer: THREE.WebGLRenderer;
-  try {
-    const context = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
-    if (!context) return;
-    renderer = new THREE.WebGLRenderer({ canvas, context });
-  } catch {
-    // The film, scrubbing and all controls work independently of the light pass.
-    return;
-  }
-  const scene = new THREE.Scene();
-  const camera = new THREE.Camera();
-  const point = new THREE.Vector2();
-  const uniforms = {
-    seconds: { value: 0 }, pointer: { value: new THREE.Vector2() },
-    travel: { value: 0 }, aspect: { value: 1 }, energy: { value: 0 }, strands: { value: 28 },
+export function createMetroLights(canvas: HTMLCanvasElement, host: HTMLElement, poster: HTMLImageElement | null = null) {
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const g: CanvasRenderingContext2D = context;
+  const amber = flareSprite('#ffad54');
+  const pearl = flareSprite('#ffe4b9');
+  const steel = flareSprite('#99c9fb');
+  let city = reflectionStrip(poster);
+  let progress = 0, seconds = 0, previous = 0;
+  let raf = 0, idle = 0, paused = false, disposed = false;
+  let cursorX = 0, cursorY = 0, x = 0, y = 0, energy = 0;
+  const light = (sprite: HTMLCanvasElement, cx: number, cy: number, w: number, h: number, strength: number) => {
+    g.globalAlpha = clamp(strength);
+    g.drawImage(sprite, cx - w, cy - h, w * 2, h * 2);
   };
-  const makeLayer = (geometry: THREE.PlaneGeometry, vertexShader: string, fragmentShader: string, layer: number) => {
-    const material = new THREE.ShaderMaterial({
-      vertexShader, fragmentShader, uniforms: { ...uniforms, layer: { value: layer } },
-      transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
-    });
-    material.forceSinglePass = true;
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.frustumCulled = false;
-    scene.add(mesh);
-    return mesh;
-  };
-  const pane = makeLayer(new THREE.PlaneGeometry(2, 2),
-    'varying vec2 coord; void main(){coord=uv; gl_Position=vec4(position.xy,0.,1.);}', reflectionFragment, 0);
-  const surface = new THREE.PlaneGeometry(2.8, 2, 180, 48);
-  const silk = makeLayer(surface, ribbonVertex, ribbonFragment, 0);
-  const reflection = makeLayer(surface, ribbonVertex, ribbonFragment, 1);
-  // Sparse specks follow the ribbon, slightly out of focus on either side of the glass.
-  const seeds = new Float32Array(250 * 3);
-  for (let i = 0; i < seeds.length; i++) seeds[i] = (Math.sin(i * 43.873) * 124.3) % 1;
-  const sparks = new THREE.BufferGeometry();
-  sparks.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
-  const flecks = new THREE.ShaderMaterial({
-    uniforms,
-    vertexShader: `
-      uniform float seconds, travel, aspect;
-      uniform vec2 pointer;
-      varying vec3 tint;
-      void main() {
-        float t = seconds*.33;
-        float z = position.z;
-        float x = position.x*1.14+.042*cos(t+z*7.) + pointer.x*.023;
-        float y = -.176 + position.y*(.22+.13*z) + sin(x*5.+t+z*.4)*.117 + .06*cos(t+z*8.);
-        float focus = .5+.5*sin(z*23.+t);
-        gl_Position = vec4(x,y+.13*travel,0.,1.-travel*.46);
-        gl_PointSize = (2.6+11.*pow(abs(z),10.))*(.84+.16*focus);
-        tint = mix(vec3(.58,.68,1.),vec3(1.,.71,.32),smoothstep(-.4,.42,x))
-          * (.18+.42*focus) * smoothstep(.08,.72,abs(x));
-      }`,
-    fragmentShader: `
-      varying vec3 tint;
-      void main() {
-        vec2 p = gl_PointCoord-.5;
-        gl_FragColor = vec4(tint * exp(-dot(p,p)*17.),1.);
-      }`,
-    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-  });
-  const dust = new THREE.Points(sparks, flecks);
-  dust.frustumCulled = false;
-  scene.add(dust);
-  let progress = 0;
-  let previous = 0;
-  let raf = 0;
-  let paused = false;
+
   function paint(now: number) {
     raf = 0;
-    const dt = paused || !previous ? 0 : Math.min(.06, (now - previous) / 1000);
+    if (disposed || document.hidden) return;
+    const dt = paused || !previous ? 0 : Math.min(.09, (now - previous) / 1000);
     previous = now;
-    uniforms.seconds.value += dt;
-    uniforms.pointer.value.lerp(point, 1 - Math.exp(-dt * 4.3));
-    uniforms.energy.value += (getReactiveAudioEnergy(now / 1000).level - uniforms.energy.value) * (1 - Math.exp(-dt * 6));
-    uniforms.travel.value = progress;
-    renderer.render(scene, camera);
-    if (!document.hidden && !paused && progress < .72) raf = requestAnimationFrame(paint);
+    seconds += dt;
+    const k = 1 - Math.exp(-dt * 4.1);
+    x += (cursorX - x) * k;
+    y += (cursorY - y) * k;
+    if (!paused) energy += (getReactiveAudioEnergy(now / 1000).level - energy) * k;
+    const w = canvas.width, h = canvas.height;
+    const s = Math.max(w / 1280, h / 720) * (1 + progress * .055);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.setTransform(s, 0, 0, s, w / 2, h / 2);
+    const shift = seconds * 91 + x * 14 + progress * 160;
+    const near = 1 - smooth((progress - .07) / .31);
+    const phase = ((shift * 5.3 + 630) % 1920 + 1920) % 1920 - 960;
+    const sweep = .78 + energy * .29;
+    const bleed = smooth((progress - .255) / .17) * (1 - smooth((progress - .45) / .36));
+
+    if (near > 0) {
+      // Apertures follow the outer door leaves as they slide apart.
+      const offset = smooth((progress - .13) / .41) * 317;
+      g.save();
+      g.beginPath();
+      for (const dir of [-1, 1]) {
+        const c = dir * (136 + offset);
+        if (typeof g.roundRect === 'function') {
+          g.roundRect(c - 79, -272, 158, 385, 35);
+          g.roundRect(dir > 0 ? 391 : -682, -269, 291, 371, 24);
+        } else {
+          g.rect(c - 79, -272, 158, 385);
+          g.rect(dir > 0 ? 391 : -682, -269, 291, 371);
+        }
+      }
+      g.clip();
+      const left = -((shift + 1140) % 1472);
+      g.globalAlpha = near * .56;
+      for (let i = -1; i < 2; i++) g.drawImage(city, left + i * 1472, -255 + y * 4, 1472, 368);
+      g.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 10; i++) {
+        const u = 920 - ((i * 193.1 + 480 + shift * 3.2) % 1840);
+        const v = 12 + y * 3 + Math.sin(i * 35.8) * 29;
+        const color = i % 4 === 1 ? steel : amber;
+        light(color, u, v, 136, 29, near * .34 * sweep);
+        light(color, u, v, 44, 5, near * .56 * sweep);
+        light(pearl, u, v, 29, 1.9, near * .84);
+        light(color, u - 4, v + 35, 29, 84, near * .14);
+      }
+      light(amber, -phase, -45, 154, 285, near * .53);
+      light(pearl, -phase, -56, 20, 200, near * .19);
+      g.restore();
+      light(steel, -phase, -33, 248, 513, near * .14);
+      light(amber, -phase + 7, 45, 95, 393, near * .16);
+      light(amber, -phase + 21, 278, 156, 56, near * .21);
+    }
+    if (bleed > 0) {
+      const centre = 92 * progress;
+      light(amber, centre, -56, 528, 487, .24 * bleed);
+      light(pearl, centre, -65, 367, 18, .16 * bleed);
+      light(amber, centre, 285, 230, 160, .24 * bleed);
+    }
+    g.globalAlpha = 1;
+    if (!paused && progress < .38) {
+      // Cap the idle reflection pass on high-refresh screens.
+      idle = window.setTimeout(() => { idle = 0; wake(); }, 22);
+    }
   }
+
   function wake() {
-    if (!raf && !document.hidden) raf = requestAnimationFrame(paint);
+    window.clearTimeout(idle);
+    if (!disposed && !raf && !document.hidden) raf = requestAnimationFrame(paint);
   }
   function resize() {
     const { clientWidth: w, clientHeight: h } = host;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.65, Math.sqrt(2300000 / Math.max(1,w*h)));
-    renderer.setSize(Math.max(1, w*dpr), Math.max(1, h*dpr), false);
-    uniforms.aspect.value = w / Math.max(1,h);
-    uniforms.strands.value = Math.min(34,Math.max(14,Math.round(h * dpr / 27)));
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.25, Math.sqrt(1050000 / Math.max(1, w * h)));
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
     wake();
   }
   function aim(e: PointerEvent) {
-    point.set((2 * e.clientX / host.clientWidth - 1), 1 - 2 * e.clientY / host.clientHeight);
+    cursorX = 2 * e.clientX / host.clientWidth - 1;
+    cursorY = 1 - 2 * e.clientY / host.clientHeight;
   }
-  function center() { point.set(0,0); }
+  function center() { cursorX = cursorY = 0; }
+  function cityReady() { city = reflectionStrip(poster); wake(); }
+  function visibility() {
+    previous = 0;
+    if (document.hidden) {
+      window.clearTimeout(idle);
+      cancelAnimationFrame(raf);
+      raf = 0;
+    } else wake();
+  }
   const observer = new ResizeObserver(resize);
   observer.observe(host);
+  if (!poster?.complete) poster?.addEventListener('load', cityReady, { once: true });
   host.addEventListener('pointermove', aim, { passive: true });
   host.addEventListener('pointerleave', center);
-  document.addEventListener('visibilitychange', wake);
+  document.addEventListener('visibilitychange', visibility);
   resize();
   return {
     setProgress(value: number) {
+      const wasVisible = progress < .82;
       progress = value;
-      canvas.style.opacity = String(1 - THREE.MathUtils.smoothstep(value, .08, .72));
-      if (value < .72) wake();
+      if (wasVisible || value < .82) wake();
     },
-    pause(value: boolean) {
-      paused = value;
-      previous = 0;
-      wake();
-    },
+    pause(value: boolean) { paused = value; previous = 0; wake(); },
     dispose() {
+      disposed = true;
+      window.clearTimeout(idle);
       cancelAnimationFrame(raf);
       observer.disconnect();
+      poster?.removeEventListener('load', cityReady);
       host.removeEventListener('pointermove', aim);
       host.removeEventListener('pointerleave', center);
-      document.removeEventListener('visibilitychange', wake);
-      sparks.dispose();
-      flecks.dispose();
-      pane.geometry.dispose();
-      surface.dispose();
-      for (const mesh of [pane, silk, reflection]) mesh.material.dispose();
-      renderer.dispose();
+      document.removeEventListener('visibilitychange', visibility);
     },
   };
 }

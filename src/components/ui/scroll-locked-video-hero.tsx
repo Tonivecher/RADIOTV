@@ -41,7 +41,6 @@ const DEFAULT_DESKTOP_FRAMES_BASE = '/media/metro-frames/desktop';
 const DEFAULT_MOBILE_FRAMES_BASE = '/media/metro-frames/mobile';
 const DEFAULT_DESKTOP_COUNT = 64;
 const DEFAULT_MOBILE_COUNT = 48;
-const DEFAULT_POSTER = '/media/metro-entry-poster.jpg';
 const DEFAULT_SIGNATURE = {
   name: 'tonivecher.online',
   url: 'https://radio.tonivecher.online',
@@ -93,29 +92,48 @@ function drawImageProp(
   ctx.drawImage(img, cx, cy, cw, ch, x, y, w, h);
 }
 
-/**
- * Build progressive hydration order:
- * 1) frame 0 and final/reduced-motion frame first for instant first paint,
- * 2) coarse stride-4 keyframes for immediate smooth scrubbing,
- * 3) remaining intermediate frames in order.
- */
-function buildLoadOrder(count: number): number[] {
-  const seen = new Set<number>();
-  const order: number[] = [];
-  const push = (idx: number) => {
-    if (idx >= 0 && idx < count && !seen.has(idx)) {
-      seen.add(idx);
-      order.push(idx);
-    }
-  };
+export const CITY_POSTER = '/media/drift-poster.webp';
 
-  push(0);
-  push(Math.round((count - 1) * 0.92));
-  push(count - 1);
-  for (let i = 0; i < count; i += 4) push(i);
-  for (let i = 2; i < count; i += 4) push(i);
-  for (let i = 0; i < count; i += 1) push(i);
-  return order;
+// Inner pair of doors, measured in the original 16:9 frame before the cover crop.
+// Each sample is [frame, half aperture, headroom, sill] on the 64-frame master.
+// Mobile is sampled from the same take at 48 frames.
+const OPENING = [
+  [17, 0, .195, .878], [20, .012, .185, .895], [23, .024, .17, .908],
+  [26, .065, .17, .923], [28, .096, .163, .949], [30, .13, .15, .965],
+  [32, .156, .142, .983], [34, .18, .133, 1], [36, .194, .115, 1],
+  [38, .212, .088, 1], [40, .231, .052, 1], [42, .243, 0, 1],
+  [44, .274, 0, 1], [46, .344, 0, 1], [48, .403, 0, 1],
+  [49, .453, 0, 1], [50, .51, 0, 1],
+];
+
+function revealCity(layer: HTMLElement, progress: number, w: number, h: number) {
+  const frame = progress * 63;
+  if (frame <= OPENING[0][0]) {
+    layer.style.visibility = 'hidden';
+    return;
+  }
+  const i = OPENING.findIndex(([key]) => key >= frame);
+  const a = OPENING[i > 0 ? i - 1 : OPENING.length - 1];
+  const b = OPENING[i > 0 ? i : OPENING.length - 1];
+  const u = (frame - a[0]) / Math.max(1, b[0] - a[0]);
+  const lerp = (n: number) => a[n] + (b[n] - a[n]) * u;
+  const scale = 1 + .055 * progress;
+  const boxW = Math.max(w, h * 16 / 9) * scale;
+  const boxH = Math.max(h, w * 9 / 16) * scale;
+  const x = Math.max(0, w * .5 - lerp(1) * boxW);
+  const y = Math.max(0, h * .5 + (lerp(2) - .5) * boxH);
+  const bottom = Math.max(0, h * .5 - (lerp(3) - .5) * boxH);
+  layer.style.visibility = 'visible';
+  layer.style.clipPath = `inset(${y.toFixed(2)}px ${x.toFixed(2)}px ${bottom.toFixed(2)}px)`;
+  // Match the visible opening even when portrait cropping makes the jambs
+  // leave the viewport long before they do in the original landscape shot.
+  const glide = clamp((progress - .26) / .74, 0, 1);
+  const cover = 1 - 2 * Math.min(x / w, y / h, bottom / h);
+  const zoom = Math.max(.81 + .26 * glide, cover + .004);
+  layer.style.setProperty('--view-scale', zoom.toFixed(4));
+  layer.style.setProperty('--jamb', x.toFixed(2) + 'px');
+  layer.style.setProperty('--edge-opacity', String(clamp(x / 32, 0, 1)));
+  layer.style.opacity = String(clamp((frame - 17) / 3, 0, 1));
 }
 
 export default function MetroHero({
@@ -123,7 +141,7 @@ export default function MetroHero({
   mobileFramesBase = DEFAULT_MOBILE_FRAMES_BASE,
   desktopFrameCount = DEFAULT_DESKTOP_COUNT,
   mobileFrameCount = DEFAULT_MOBILE_COUNT,
-  posterSrc = DEFAULT_POSTER,
+  posterSrc,
   title = 'CAR 4:20',
   scrollHint = 'SCROLL DOWN',
   scrollSubHint = 'Scroll down to open the doors',
@@ -145,12 +163,15 @@ export default function MetroHero({
 }: MetroHeroProps) {
   const sectionRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const horizonRef = useRef<HTMLDivElement>(null);
+  const cityRef = useRef<HTMLImageElement>(null);
   const lightRef = useRef<HTMLCanvasElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
   const hintRef = useRef<HTMLDivElement>(null);
   const taglineRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
+  const titleParts = /^(.*?)\s+(\d+):(\d+)$/.exec(title);
 
   const [seqConfig] = useState(() => {
     const isMobile =
@@ -160,6 +181,7 @@ export default function MetroHero({
       : { base: framesBase, count: desktopFrameCount, isMobile: false };
   });
 
+  const coverPoster = posterSrc || frameUrl(seqConfig.base, 0);
   const actions = useRef({ onReset, onMoved, onUnlock, onArrive, canUnlock, fastForward, still });
   actions.current = { onReset, onMoved, onUnlock, onArrive, canUnlock, fastForward, still };
   const controls = useRef<{ wake: () => void; reset: () => void; pause: (value: boolean) => void } | null>(null);
@@ -175,7 +197,7 @@ export default function MetroHero({
     const canvas: HTMLCanvasElement = canvasEl;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
-    const lights = lightRef.current ? createMetroLights(lightRef.current, section) : undefined;
+    const lights = lightRef.current ? createMetroLights(lightRef.current, section, cityRef.current) : undefined;
     lights?.pause(actions.current.still);
     const frameCount = seqConfig.count;
     const frames: Array<HTMLImageElement | null> = new Array(frameCount).fill(null);
@@ -216,7 +238,7 @@ export default function MetroHero({
       const blend = Boolean(frames[base] && next && desired !== base);
       const idx = blend ? base : findNearestReady(Math.round(desired));
       if (idx === -1) return;
-      if (!force && desired === lastDrawnIndex && !needsRedraw) return;
+      if (!force && !needsRedraw && lastDrawnIndex === (blend ? desired : idx)) return;
       const img = frames[idx];
       if (!img) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -227,14 +249,15 @@ export default function MetroHero({
         ctx.globalAlpha = 1;
       }
       lastDrawnIndex = blend ? desired : idx;
+      if (horizonRef.current) revealCity(horizonRef.current, lastDrawnIndex / (frameCount - 1), cssW, cssH);
       needsRedraw = false;
     };
 
     const syncCanvasSize = () => {
       const nextW = canvas.clientWidth || window.innerWidth;
       const nextH = canvas.clientHeight || window.innerHeight;
-      // Source WebP frames are 1280px/720px; capping DPR at 1.25 avoids 8MP Retina software blits.
-      const nextDpr = Math.max(1, Math.min(1.25, window.devicePixelRatio || 1));
+      // Bound the frame buffer independently from CSS size on larger displays.
+      const nextDpr = Math.min(1.5, window.devicePixelRatio || 1, Math.sqrt(2100000 / Math.max(1, nextW * nextH)));
       const bufW = Math.max(1, Math.round(nextW * nextDpr));
       const bufH = Math.max(1, Math.round(nextH * nextDpr));
       if (canvas.width !== bufW) canvas.width = bufW;
@@ -243,7 +266,7 @@ export default function MetroHero({
       cssH = nextH;
       dpr = nextDpr;
       needsRedraw = true;
-      const desired = Math.round(clamp(currentProgress, 0, 1) * (frameCount - 1));
+      const desired = clamp(currentProgress, 0, 1) * (frameCount - 1);
       drawFrameIndex(desired, true);
     };
 
@@ -251,11 +274,46 @@ export default function MetroHero({
     const ro = new ResizeObserver(syncCanvasSize);
     ro.observe(canvas);
 
-    // Progressive WebP ImageSequence loader: fetch frame 0 immediately, then hydrate remaining
-    // frames with bounded concurrency after a brief yield so API state and <audio> are never starved.
-    const order = buildLoadOrder(frameCount);
-    let cursor = 0;
+    // The closed carriage needs only its first frame. Prewarm a sparse set of
+    // door positions while idle, then fill in the sequence on the first input.
+    const queued = new Set<number>();
+    const pending = new Map<number, HTMLImageElement>();
+    let fullSequence = false;
     let firstPainted = false;
+    let hydrateTimer = 0;
+
+    function requestSequence() {
+      if (fullSequence || disposed) return;
+      fullSequence = true;
+      window.clearTimeout(hydrateTimer);
+      const nearest = Math.round(targetProgress * (frameCount - 1));
+      const ordered = [nearest, nearest + 1, nearest - 1, frameCount - 1];
+      for (const step of [4, 2, 1]) {
+        for (let i = 0; i < frameCount; i += step) ordered.push(i);
+      }
+      queued.clear();
+      enqueue(ordered);
+    }
+
+    function enqueue(order: number[]) {
+      for (const idx of order) {
+        if (idx >= 0 && idx < frameCount && !frames[idx] && !queued.has(idx)) {
+          queued.add(idx);
+        }
+      }
+      pump();
+    }
+
+    function pump() {
+      if (disposed || document.hidden) return;
+      const cap = fullSequence ? (seqConfig.isMobile ? 3 : 4) : 1;
+      while (pending.size < cap && queued.size) {
+        const idx: number = queued.values().next().value!;
+        queued.delete(idx);
+        if (frames[idx] || pending.has(idx)) continue;
+        void loadImage(idx).finally(pump);
+      }
+    }
     const loadImage = (idx: number): Promise<void> =>
       new Promise((resolve) => {
         if (disposed) {
@@ -264,7 +322,11 @@ export default function MetroHero({
         }
         const img = new Image();
         img.decoding = 'async';
-        img.onload = () => {
+        img.fetchPriority = idx === 0 ? 'high' : fullSequence ? 'auto' : 'low';
+        pending.set(idx, img);
+        img.onload = async () => {
+          if (fullSequence || idx === 0) await img.decode().catch(() => {});
+          pending.delete(idx);
           if (disposed) {
             resolve();
             return;
@@ -277,38 +339,25 @@ export default function MetroHero({
             const desired = Math.round(clamp(currentProgress, 0, 1) * (frameCount - 1));
             drawFrameIndex(desired, true);
           } else {
-            const desired = Math.round(clamp(currentProgress, 0, 1) * (frameCount - 1));
-            if (Math.abs(idx - desired) < Math.abs(lastDrawnIndex - desired) || lastDrawnIndex === -1) {
+            const desired = clamp(currentProgress, 0, 1) * (frameCount - 1);
+            if (Math.abs(idx - desired) < 1 || Math.abs(idx - desired) < Math.abs(lastDrawnIndex - desired)) {
               needsRedraw = true;
               scheduleFrame();
             }
           }
           resolve();
         };
-        img.onerror = () => resolve();
+        img.onerror = () => { pending.delete(idx); resolve(); };
         img.src = frameUrl(seqConfig.base, idx);
       });
 
-    let hydrateTimer = 0;
-    const startHydration = async () => {
-      if (order.length > 0) {
-        const firstIdx = order[cursor++];
-        await loadImage(firstIdx);
-      }
-      if (disposed) return;
-      hydrateTimer = window.setTimeout(() => {
-        if (disposed) return;
-        const concurrency = seqConfig.isMobile ? 2 : 3;
-        const workers = Array.from({ length: concurrency }, async () => {
-          while (!disposed && cursor < order.length) {
-            const nextIdx = order[cursor++];
-            await loadImage(nextIdx);
-          }
-        });
-        void Promise.all(workers);
-      }, 280);
-    };
-    void startHydration();
+    function warmDoors() {
+      if (disposed || fullSequence || actions.current.still) return;
+      enqueue([.17, .31, .48, .62, .78, 1].map(n => Math.round(n * (frameCount - 1))));
+    }
+    enqueue([0]);
+    hydrateTimer = window.setTimeout(warmDoors, 760);
+    document.addEventListener('visibilitychange', pump);
 
     function engageLock() {
       if (locked || typeof document === 'undefined') return;
@@ -348,7 +397,7 @@ export default function MetroHero({
       rafId = requestAnimationFrame(frame);
     };
     controls.current = {
-      wake: scheduleFrame,
+      wake: () => { requestSequence(); scheduleFrame(); },
       reset: () => {
         unlocked = false;
         rideStart = null;
@@ -357,7 +406,10 @@ export default function MetroHero({
         lastTime = 0;
         scheduleFrame();
       },
-      pause: (value) => lights?.pause(value),
+      pause: (value) => {
+        lights?.pause(value);
+        if (!value && !fullSequence) warmDoors();
+      },
     };
 
     function addDelta(deltaY: number, distanceScale: number) {
@@ -383,6 +435,7 @@ export default function MetroHero({
 
       if (!rafId) lastTime = 0;
       targetProgress = clamp(targetProgress + deltaY / distanceScale, 0, 1);
+      if (targetProgress > 0) requestSequence();
       scheduleFrame();
       return true;
     }
@@ -487,7 +540,7 @@ export default function MetroHero({
           from = currentProgress;
         }
         // Include time to see the skyline before handing over to the live stage.
-        const duration = Math.max(300, 2250 * (1 - from));
+        const duration = Math.max(300, 2320 * (1 - from));
         const elapsed = now - rideStart;
         const u = Math.min(1, elapsed / duration);
         currentProgress = from + (1 - from) * (u * .44 + .56 * u * u * (3 - 2 * u));
@@ -515,6 +568,14 @@ export default function MetroHero({
       controls.current = null;
       lights?.dispose();
       window.clearTimeout(hydrateTimer);
+      document.removeEventListener('visibilitychange', pump);
+      for (const img of pending.values()) {
+        img.onload = img.onerror = null;
+        img.removeAttribute('src');
+      }
+      pending.clear();
+      queued.clear();
+      frames.fill(null);
       ro.disconnect();
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onWindowKeyDown);
@@ -548,9 +609,13 @@ export default function MetroHero({
     <div ref={sectionRef} tabIndex={-1} role="dialog" aria-modal="true"
       aria-labelledby="moscow-intro-title" aria-busy={ariaBusy} onKeyDown={onKeyDown}
       className={className} style={style} data-clean={clean || undefined} data-still={still || undefined}>
-      <div className="metro-film" aria-hidden="true" style={{ backgroundImage: `url("${posterSrc}")` }}>
+      <div className="metro-film" aria-hidden="true" style={{ backgroundImage: `url("${coverPoster}")` }}>
         <canvas ref={canvasRef} className="metro-frames" style={{ opacity: ready ? 1 : 0 }} />
         <div className="metro-grade" />
+        <div ref={horizonRef} className="metro-horizon">
+          <img ref={cityRef} src={CITY_POSTER} alt="" decoding="async"
+            onError={(event) => { event.currentTarget.hidden = true; }} />
+        </div>
         <canvas ref={lightRef} className="metro-light" />
       </div>
       <div className="metro-overlay" inert={clean}>
@@ -560,11 +625,10 @@ export default function MetroHero({
         </div>
         <div className="metro-headline" ref={titleRef}>
           <h1 id="moscow-intro-title" aria-label={title} className="moscow-intro__title-text num-tabular">
-            {title.split(':').map((part, index) => (
-              <React.Fragment key={index}>
-                {index > 0 && <span className="moscow-intro__title-colon">:</span>}{part}
-              </React.Fragment>
-            ))}
+            {titleParts ? <>
+              <span className="metro-car-label">{titleParts[1]}</span>
+              <span className="metro-time">{titleParts[2]}<span className="moscow-intro__title-colon">:</span>{titleParts[3]}</span>
+            </> : title}
           </h1>
         </div>
         <div className="metro-arrival" ref={taglineRef}>
