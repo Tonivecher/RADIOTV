@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process';
 import {
   getEvidenceFilePath,
   loadPlaywright,
-  solvePow,
   writeEvidenceJson,
 } from './helpers.mjs';
 
@@ -79,21 +78,13 @@ for (const channel of state.channels) {
 }
 checks.push('three-public-streams-range-and-metadata');
 
-const challenge = await (await fetch(`${origin}/api/auth/challenge`)).json();
-const nonce = solvePow(challenge.prefix, challenge.difficulty);
-const badLogin = await fetch(`${origin}/api/auth/login`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    callsign: 'smoke_no_create',
-    pin: '0000',
-    challengeId: challenge.challengeId,
-    nonce,
-  }),
-});
-assert.equal(badLogin.status, 400);
-assert((await badLogin.json()).error.includes('PIN'));
-checks.push('default-pin-rejected-without-writing-user');
+async function openStudio(page) {
+  const stage = page.locator('.drift-stage');
+  await stage.locator('.drift-menu-toggle').click();
+  await stage.locator('.drift-open-studio').click();
+  await stage.waitFor({ state: 'hidden' });
+  await page.locator('.drift-back').waitFor();
+}
 
 const browser = await chromium.launch({
   headless: true,
@@ -103,8 +94,17 @@ const browser = await chromium.launch({
 const errors = [];
 
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 1000 },
+    serviceWorkers: 'block',
+  });
   page.on('pageerror', (error) => errors.push(error.message));
+  await page.route('**/*', (route) => {
+    const method = route.request().method();
+    if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return route.continue();
+    errors.push(`Public smoke blocked an unexpected ${method} request`);
+    return route.abort('blockedbyclient');
+  });
 
   await page.goto(`${origin}/`);
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
@@ -113,6 +113,13 @@ try {
   await enterQuietBtn.waitFor({ state: 'visible', timeout: 30000 });
   await enterQuietBtn.click();
   await page.locator('.moscow-intro').waitFor({ state: 'detached', timeout: 15000 });
+  await page.locator('.drift-stage .drift-play').waitFor();
+  await openStudio(page);
+  await page.locator('.drift-back').click();
+  await page.locator('.drift-stage .drift-play').waitFor();
+  await openStudio(page);
+  assert(await page.evaluate(() => [...document.querySelectorAll('audio')].every((el) => el.paused)));
+  checks.push('public-muted-drift-studio-round-trip');
 
   await page.locator('.chat-online-pill').waitFor();
   const label = await page.locator('.chat-online-pill').innerText();
@@ -140,19 +147,38 @@ try {
     return Boolean(audio && !audio.paused && audio.currentTime > 0 && !audio.error);
   });
 
-  await page.locator('.channel-lens-row').nth(1).focus();
-  await page.locator('.channel-lens-row').nth(1).click();
-  await page.waitForFunction(() => {
-    const audio = document.querySelector('audio');
-    return Boolean(
-      audio &&
-        (audio.currentSrc.includes('ch-deep') ||
-          audio.currentSrc.includes('/media/') ||
-          audio.currentSrc.includes('media-pl.tonivecher.online')) &&
-        audio.readyState >= 2 &&
-        !audio.error
-    );
+  const previousPath = await page.evaluate(() => new URL(document.querySelector('audio').currentSrc).pathname);
+  const deep = page.locator('.channel-lens-row').nth(1);
+  await deep.focus();
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => {
+      const url = new URL(res.url());
+      return res.ok() && url.pathname === '/api/radio/state' && url.searchParams.get('channel') === 'ch-deep';
+    }),
+    deep.click(),
+  ]);
+  const next = await response.json();
+  assert.equal(next.channelId, 'ch-deep');
+  // Match the selected broadcast across media mirrors without retaining signed query strings.
+  const sources = next.broadcast.streamUrls.map(({ url }) => {
+    const source = new URL(url, origin);
+    return source.origin + source.pathname;
   });
+  const sample = await page.waitForFunction(({ previousPath, sources }) => {
+    const audio = document.querySelector('audio');
+    if (!audio?.currentSrc || audio.paused || audio.error || audio.seeking || audio.readyState < 2) return false;
+    const url = new URL(audio.currentSrc);
+    const source = url.origin + url.pathname;
+    if (url.pathname === previousPath || !sources.includes(source)) return false;
+    return { source, time: audio.currentTime };
+  }, { previousPath, sources });
+  await page.waitForFunction(({ source, time }) => {
+    const audio = document.querySelector('audio');
+    if (!audio?.currentSrc || audio.paused || audio.error || audio.seeking || audio.readyState < 2) return false;
+    const url = new URL(audio.currentSrc);
+    return url.origin + url.pathname === source && audio.currentTime > time + 0.15;
+  }, sample);
+  await sample.dispose();
 
   const portal = page.locator('.channel-transition-portal');
   if (await portal.isVisible()) {

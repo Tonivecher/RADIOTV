@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   getEvidenceFilePath,
   loadPlaywright,
+  solvePow,
   writeEvidenceJson,
 } from './helpers.mjs';
 
@@ -171,7 +172,20 @@ async function enterEther(page) {
     .evaluate((node) => !node.closest('[inert]')), 'The main door control must unlock without a scroll');
   await enterQuietBtn.click();
   await page.locator('.moscow-intro').waitFor({ state: 'detached', timeout: 15000 });
-  await page.waitForSelector('.chat-composer__input');
+  await page.locator('.drift-stage .drift-play').waitFor();
+  assert(await page.evaluate(() => {
+    const audio = [...document.querySelectorAll('audio')];
+    return audio.length === 2 && audio.every((el) => el.paused);
+  }), 'Muted entry must preserve both idle audio elements');
+}
+
+async function openStudio(page) {
+  const stage = page.locator('.drift-stage');
+  await stage.locator('.drift-menu-toggle').click();
+  await stage.locator('.drift-open-studio').click();
+  await stage.waitFor({ state: 'hidden' });
+  await page.locator('.drift-back').waitFor();
+  await page.locator('.chat-composer__input').waitFor();
 }
 
 const contextA = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
@@ -197,11 +211,50 @@ for (const page of [pageA, pageB]) {
 }
 
 try {
-  await Promise.all([enterEther(pageA), enterEther(pageB)]);
+  await check('muted entry opens Drift with a rendered scene or its fallback', async () => {
+    await Promise.all([enterEther(pageA), enterEther(pageB)]);
+    const stage = pageA.locator('.drift-stage');
+    await pageA.locator('.drift-stage[data-render="fallback"], .drift-stage canvas.drift-world')
+      .first().waitFor();
+    await stage.locator('.drift-train').waitFor();
+    await stage.locator('.drift-form-toggle').waitFor();
+    await stage.locator('.drift-menu-toggle').click();
+    await stage.locator('.drift-sky').first().waitFor();
+    assert.equal(await stage.locator('.drift-channel').count(), 3);
+    assert.equal(await stage.locator('.drift-channel[aria-pressed="true"]').count(), 1);
+    await stage.locator('.drift-menu-toggle').click();
+    await stage.locator('.drift-clean').click();
+    await stage.locator('.drift-reveal').click();
+    await stage.locator('.drift-play').waitFor();
+  });
+
+  await check('Drift and studio share the same playing audio and return controls', async () => {
+    await pageA.locator('.drift-play').click();
+    const direct = await pageA.locator('audio').first().elementHandle();
+    const playing = (el) => el.isConnected && !el.paused && !el.error && el.readyState >= 2;
+    await pageA.waitForFunction(playing, direct);
+    for (const [index, id] of [[1, 'ch-deep'], [2, 'ch-afterglow'], [0, 'ch-main']]) {
+      const stop = pageA.locator('.drift-channel').nth(index);
+      await stop.click();
+      await pageA.waitForFunction(({ audio, id }) =>
+        audio.currentSrc.includes(id) && !audio.paused && audio.readyState >= 2 && !audio.error,
+        { audio: direct, id });
+      assert.equal(await stop.getAttribute('aria-pressed'), 'true');
+    }
+    await Promise.all([openStudio(pageA), openStudio(pageB)]);
+    assert(await direct.evaluate(playing), 'Opening the studio interrupted playback');
+    await pageA.locator('.drift-back').click();
+    await pageA.locator('.drift-stage .drift-play').waitFor();
+    assert(await direct.evaluate(playing), 'Returning to Drift interrupted playback');
+    await pageA.locator('.drift-play').click();
+    await pageA.waitForFunction(() => [...document.querySelectorAll('audio')].every((el) => el.paused));
+    await direct.dispose();
+    await openStudio(pageA);
+  });
 
   await check('car can be revisited, decluttered, rewound, cancelled or skipped without starting audio', async () => {
     const intro = pageA.locator('.moscow-intro');
-    await stableClick(pageA.locator('.island-links button'));
+    await stableClick(pageA.locator('.island-links button:not(.drift-back)'));
     await intro.locator('.moscow-intro__secondary').waitFor();
     await intro.locator('.moscow-intro__scroll-pill--interactive').click();
     await pageA.locator('.moscow-intro--riding').waitFor({ timeout: 5000 });
@@ -227,6 +280,8 @@ try {
     await pageA.waitForFunction(() => [...document.querySelectorAll('audio')].every((el) => el.paused));
     await intro.locator('.metro-skip').click();
     await intro.waitFor({ state: 'detached' });
+    await pageA.locator('.drift-stage').waitFor({ state: 'hidden' });
+    await pageA.locator('.drift-back').waitFor();
     assert.equal(await pageA.locator('.radio-content').getAttribute('inert'), null);
   });
 
@@ -371,6 +426,22 @@ try {
     );
     await pageA.unroute('**/api/auth/me');
     await stableClick(pageA.locator('.auth-modal__close'));
+  });
+
+  await check('the test server rejects the default PIN', async () => {
+    const challenge = await (await fetch(base + '/api/auth/challenge')).json();
+    const response = await fetch(base + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        callsign: 'smoke_no_create',
+        pin: '0000',
+        challengeId: challenge.challengeId,
+        nonce: solvePow(challenge.prefix, challenge.difficulty),
+      }),
+    });
+    assert.equal(response.status, 400);
+    assert((await response.json()).error.includes('PIN'));
   });
 
   await check('named account requires PIN; quick login creates a separate guest', async () => {
