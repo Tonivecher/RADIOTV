@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { trackingTime } from './travelling.js';
 import { wheelbase, axleOffset } from './coach.js';
 
 // A brief spray at a joint. World-space trajectories stay behind as the
@@ -100,11 +101,12 @@ export function wheelSparks(group, pitch) {
         // Front bogie on approach, then a different axle on the return leg.
         const inset = (pitch - wheelbase) / 2;
         events.length = 0;
-        events.push([8.05 + random() * 1.24, inset - axleOffset, 1]);
-        if (random() > 0.52) events.push([11.82 + random() * 0.86, pitch - inset + axleOffset, 1]);
+        events.push([trackingTime(8.05 + random() * 1.24), inset - axleOffset, 1]);
+        if (random() > 0.52)
+          events.push([trackingTime(11.82 + random() * 0.86), pitch - inset + axleOffset, 1]);
         const car = random() > 0.5 ? 3 : 4;
         events.push([
-          car === 3 ? 21.3 + random() : 23.62 + random(),
+          trackingTime(car === 3 ? 21.3 + random() : 23.62 + random()),
           car * pitch + inset + axleOffset,
           -1,
         ]);

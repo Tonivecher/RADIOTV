@@ -5,7 +5,7 @@ import { createCity } from './city.js';
 import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
-import { sequence } from './travelling.js';
+import { sequence, followBooth } from './travelling.js';
 import { lens } from './lens.js';
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -154,24 +154,15 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
       fleet.update(s, fx.rate, radio);
       lights.update(s);
     }
-    // Dampen the head movement in carriage space. Filtering world positions
-    // would lag behind by metres at train speed, especially on slower phones.
+    // Hold the frame relative to the carriage floor. The shoulders can
+    // follow the dance without panning down on every dip or cropping heels.
     let yaw = s.angle,
       pitch = s.pitch;
     if (s.focus > 0) {
       if (trackedCar !== s.soloist) track.copy(fleet.subject);
       trackedCar = s.soloist;
-      track.lerp(fleet.subject, 1 - Math.exp(-dt * 6.4));
-      const dx = x - front - track.x,
-        dz = s.cameraZ - track.z;
-      const distance = Math.hypot(dx, dz);
-      const span = 2 * Math.tan((s.fov * Math.PI) / 360);
-      const panTo = Math.atan2(dx, dz) + span * aspect * ((1 - portrait) * 0.053 + pan * 0.15);
-      const rise =
-        Math.atan2(track.y - s.eye, distance) -
-        (s.horizon - (s.soloist === 3 ? 0.274 : 0.326) - portrait * 0.045) * span;
-      yaw += s.focus * Math.atan2(Math.sin(panTo - yaw), Math.cos(panTo - yaw));
-      pitch += s.focus * (rise - pitch);
+      track.lerp(fleet.subject, 1 - Math.exp(-dt * 3.2));
+      ({ yaw, pitch } = followBooth(s, track, aspect, portrait, pan));
     } else trackedCar = -1;
     camera.rotation.set(pitch, yaw, s.roll, 'YXZ');
     camera.fov = s.fov;

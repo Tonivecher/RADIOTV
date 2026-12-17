@@ -1,17 +1,35 @@
+import { floorHeight } from './booth.js';
+
 // Metres, seconds and radians. Each lap advances a whole number of spans,
 // keeping the low crossing midway between the piers even after a resize.
 export const GAP = 7;
-export const LAP = 38;
+// Keep the train at line speed and let the camera travel alongside for
+// another 24 bridge spans. Only the relative motion is retimed. The empty
+// crossing under the bridge still lasts seven seconds.
+const routeDuration = 38;
+const extraDistance = 24 * 32;
 const tau = 2 * Math.PI,
-  angularSpeed = tau / LAP;
+  angularSpeed = tau / routeDuration;
 const stride = 32 * 32,
   cruise = 4,
   speed = 46.5;
+const extraTime = extraDistance / speed;
+export const LAP = routeDuration + extraTime;
+export const STRIDE = stride + extraDistance;
+const startRamp = 4,
+  endRamp = 30 + extraTime,
+  ramp = 4;
+const anchor = startRamp + ramp / 2;
+const pace = 1 - extraTime / (endRamp - startRamp - ramp);
+
+// Convert shot cues on the constant-speed part of the track to seconds.
+// The two ramps are outside every wheel-spark and helicopter cue.
+export const trackingTime = (cue) => anchor + (cue - anchor) / pace;
 const A = 1.4,
   B = 9.6,
   C = 25.9,
   D = 32.1;
-const gain = (stride - cruise * LAP) / ((C + D - A - B) * 0.5);
+const gain = (stride - cruise * routeDuration) / ((C + D - A - B) * 0.5);
 const lead = 253,
   under = 3,
   longitudinal = 28;
@@ -150,15 +168,23 @@ const tiltKeys = [
 ];
 const blend = (a, b, t) => a + (b - a) * t;
 export function sequence() {
-  const opening = 7.24;
+  const opening = trackingTime(7.24);
   return (t, aspect, drag = 0, ambient = t) => {
     const clock = t + opening;
     const number = Math.floor(clock / LAP);
-    const age = clock - number * LAP;
-    const wait = age >= LAP - GAP ? LAP - age : 0;
+    const elapsed = clock - number * LAP;
+    const wait = elapsed >= LAP - GAP ? LAP - elapsed : 0;
+    const lag =
+      (1 - pace) *
+      (integral(elapsed, startRamp, startRamp + ramp) - integral(elapsed, endRamp - ramp, endRamp));
+    const rate =
+      1 -
+      (1 - pace) *
+        (smooth((elapsed - startRamp) / ramp) - smooth((elapsed - endRamp + ramp) / ramp));
+    const age = elapsed - lag;
     const mobile = 1 - smooth((aspect - 0.5) / 0.56);
     const hand = operator(ambient);
-    const start = startX + number * stride;
+    const start = startX + number * STRIDE + speed * lag;
     const trainX = start - lead + speed * age;
     const phase = (age + under) * angularSpeed;
     // Slow down along the flanks, with a continuous tangent on both crossings.
@@ -180,11 +206,11 @@ export function sequence() {
     const rear = smooth((age - 17.73) / 2.14) * (1 - smooth((age - 21.71) / 2.15));
     const tail = smooth((age - 23.86) / 1.95) * (1 - smooth((age - 27.53) / 1.94));
     const close = front + rear + tail;
-    // Frame the waist, then drift to a face, leaving room for hands and the
-    // radio controls on portrait screens. No cuts or resets at the train gaps.
-    const first = smooth((age - 9.53) / 1.58) * (1 - smooth((age - 12.46) / 1.54));
-    const middle = smooth((age - 18.84) / 1.35) * (1 - smooth((age - 21.03) / 1.26));
-    const last = smooth((age - 24.79) / 1.32) * (1 - smooth((age - 27.06) / 1.31));
+    // Hold each dancer in a full-length shot. Let go of the previous
+    // carriage before aiming at the next, even at the last, shorter crossing.
+    const first = smooth((age - 9.28) / 1.42) * (1 - smooth((age - 12.83) / 1.4));
+    const middle = smooth((age - 18.51) / 1.25) * (1 - smooth((age - 21.56) / 1.41));
+    const last = smooth((age - 24.47) / 1.12) * (1 - smooth((age - 27.36) / 1.28));
     const focus = first + middle + last;
     const soloist = age < 16 ? 0 : age < 23.8 ? 3 : 5;
     const centre = 11.2 + soloist * 20.25;
@@ -206,7 +232,7 @@ export function sequence() {
     }
     // Look past the travelling centre to find the approaching cab. Continue
     // the same sight line across the clock wrap, including the empty span.
-    const approach = wait ? age - LAP : age;
+    const approach = wait ? age - routeDuration : age;
     const acquire = smooth((approach + 5.6) / 4.9) * (1 - smooth((approach - 9) / 4));
     const behind = lead + offset(approach) - speed * approach;
     const follow = 5 * Math.log1p(Math.exp(behind / 5));
@@ -244,28 +270,28 @@ export function sequence() {
         key
       ) + hand.tilt;
     const aimDistance = Math.hypot(cameraX - trainX + centre, cameraZ);
-    const dolly = first * smooth((age - 10.1) / 1.65) + middle * 0.79 + last * 0.94;
-    const framing =
-      1.29 + mobile * 0.45 - 0.36 * dolly + middle * 0.48 + (number % 3 === 2 ? first * 0.36 : 0);
+    // Vertical coverage at the booth in metres. Leave clear space for
+    // raised arms, heels, and the two rows of controls on narrow screens.
+    const framing = 2.95 + mobile * 0.58 + Math.max(0, 0.47 - aspect) * 4;
     const portraitFov = (360 / Math.PI) * Math.atan(framing / (2 * aimDistance));
-    eye = blend(eye, 5.147 + 0.49 * focus - Math.tan(pitch) * aimDistance + hand.y, close);
+    eye = blend(eye, 5.147 + 0.09 * focus - Math.tan(pitch) * aimDistance + hand.y, close);
     return {
       index: number % 3,
       number,
       visible: !wait,
       wait,
-      age,
+      age: elapsed,
       trainX,
       speed,
       cameraX,
-      cameraSpeed,
+      cameraSpeed: speed + (cameraSpeed - speed) * rate,
       cameraZ,
       eye,
       angle,
       pitch,
       horizon: 0.514 + 0.045 * mobile,
       roll: hand.roll + 0.005 * Math.sin(2 * phase),
-      arrival: smooth(age / 1.26) * smooth((LAP - GAP - age) / 0.35),
+      arrival: smooth(age / 1.26) * smooth((routeDuration - GAP - age) / 0.35),
       fov: blend(field - 4.4 * close, portraitFov, focus),
       focus,
       soloist,
@@ -273,4 +299,24 @@ export function sequence() {
       overpass: top,
     };
   };
+}
+
+// A coach can still be several metres off axis at the beginning of a shot.
+// Limit that correction so picking up its dancer never reverses the pan.
+export function followBooth(s, track, aspect, portrait, pan) {
+  const dx = s.cameraX - s.trainX - track.x;
+  const dz = s.cameraZ - track.z;
+  const distance = Math.hypot(dx, dz);
+  const span = 2 * Math.tan((s.fov * Math.PI) / 360);
+  const panTo = Math.atan2(dx, dz) + span * aspect * (pan * 0.15 - portrait * 0.035);
+  const error = Math.atan2(Math.sin(panTo - s.angle), Math.cos(panTo - s.angle));
+  const limit = 0.13;
+  const correction =
+    Math.abs(error) < limit
+      ? error
+      : Math.sign(error) * (limit + 0.07 * Math.tanh((Math.abs(error) - limit) / 0.07));
+  const centre = floorHeight + 0.9 + 0.12 * (track.y - floorHeight - 1.61);
+  const screenY = 0.448 + portrait * 0.064;
+  const rise = Math.atan2(centre - s.eye, distance) - Math.atan((s.horizon - screenY) * span);
+  return { yaw: s.angle + s.focus * correction, pitch: blend(s.pitch, rise, s.focus) };
 }

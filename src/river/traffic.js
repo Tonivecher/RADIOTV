@@ -1,6 +1,9 @@
 import * as T from 'three';
+import { STRIDE, trackingTime } from './travelling.js';
 import { Batch } from './coach.js';
 
+const crossingCue = 16.59;
+const crossingTime = trackingTime(crossingCue);
 const dark = 0x18202d,
   enamel = 0xe7ded0,
   red = 0xb83c24,
@@ -252,9 +255,14 @@ export function harbourTraffic(scene, light) {
       sail(1, 403, 7.3, -43, 2144, 14, s.cameraX, origin, t);
       // One crossing every other train. Once launched, flight time and rotor
       // speed belong to the city clock, even when the listener stops the train.
-      if (s.number % 2 === 0 && s.number !== take && s.age >= 8 && s.age < 23) {
+      if (
+        s.number % 2 === 0 &&
+        s.number !== take &&
+        s.age >= crossingTime - 8 &&
+        s.age < crossingTime + 6.4
+      ) {
         take = s.number;
-        crossing = t + (16.59 - s.age);
+        crossing = t + (crossingTime - s.age);
       }
       const dt = t - crossing;
       aircraft.visible = take >= 0 && Math.abs(dt) < 6.4;
@@ -262,7 +270,7 @@ export function harbourTraffic(scene, light) {
       const direction = take % 4 === 0 ? -1 : 1;
       const dx = -11,
         dz = direction * 31;
-      const x = take * 1024 + 514 + dx * dt;
+      const x = take * STRIDE + 514 + s.speed * (crossingTime - crossingCue) + dx * dt;
       const y = 23 + 0.14 * dt * dt + 1.8 * Math.max(0, Math.abs(dt) - 2.4) ** 3;
       aircraft.position.set(x - origin, y, dz * dt);
       aircraft.rotation.set(

@@ -7,7 +7,7 @@ import { harbourTraffic } from './traffic.js';
 import { pulseGrid, beatClock } from './beat.js';
 import { boothX, clearance, floorHeight, roofStudios } from './booth.js';
 import { wheelSparks } from './sparks.js';
-import { sequence, LAP, GAP } from './travelling.js';
+import { sequence, LAP, GAP, STRIDE, trackingTime, followBooth } from './travelling.js';
 import { illumination, DAY_SECONDS } from './illumination.js';
 assert.equal(GAP, 7);
 for (const ratio of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
@@ -30,7 +30,7 @@ for (const ratio of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     assert.equal(next.index, (i + 1) % 3);
     assert(Math.abs(next.age - 0.0001) < 1e-6);
     assert(next.cameraX - next.trainX > 230);
-    const side = cycle(t + 7.86, ratio);
+    const side = cycle(t + trackingTime(7.86), ratio);
     assert(Math.hypot(side.cameraX - side.trainX, side.cameraZ) < 48);
   }
   console.log(
@@ -58,9 +58,9 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
   const opening = prior;
   const lap = cycle(LAP, aspect);
   assert(Math.abs(lap.angle - opening.angle + 2 * Math.PI) < 0.006);
-  assert(Math.abs(lap.cameraX - opening.cameraX - 1024) < 0.14);
+  assert(Math.abs(lap.cameraX - opening.cameraX - STRIDE) < 0.14);
   assert.equal(opening.trainX, cycle(0, 1 / aspect).trainX, 'resize must not teleport train');
-  for (let i = 1; i <= 360 * fps; i++) {
+  for (let i = 1; i <= Math.ceil(10 * LAP * fps); i++) {
     const now = cycle(i / fps, aspect);
     const v = (now.cameraX - prior.cameraX) * fps;
     slow = Math.min(v, slow);
@@ -100,16 +100,16 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     if (prior.visible && now.visible)
       assert(Math.abs((now.trainX - prior.trainX) * fps - now.speed) < 1e-6);
     if (!prior.visible && now.visible) passages++;
-    if (now.visible && now.age <= 8.5) {
+    if (now.visible && now.age <= trackingTime(8.5)) {
       const k = 2 * Math.tan((now.fov * Math.PI) / 360) * aspect;
       const u = 0.5 - Math.tan(Math.atan2(now.cameraX - now.trainX, now.cameraZ) - now.angle) / k;
       assert(u > 0.09 && u < 0.82, 'approaching cab should stay in the shot');
     }
     prior = now;
   }
-  assert(peakYaw < 0.43 && passages >= 9 && high >= 9 && low >= 9);
+  assert(peakYaw < 0.26 && passages >= 9 && high >= 9 && low >= 9);
   console.log(
-    '360 s',
+    '10 laps',
     aspect,
     'tracking range',
     slow.toFixed(2),
@@ -337,6 +337,43 @@ for (let id = 0; id < 7; id++) {
 }
 assert.equal(looks.size, 7);
 assert.equal(poses.size, 7);
+
+// The arm transitions run on wall time while the body follows the music.
+// Check both directions of wrist roll and contact with a moving head.
+const delays = new Set();
+for (let id = 0; id < 7; id++) {
+  const time = { value: 0 };
+  const actor = dancer(id, company, { time });
+  const roll = actor.mesh.getObjectByName('Rolled paper');
+  const smoke = actor.mesh.getObjectByName('Drifting smoke');
+  const side = id % 2 ? -1 : 1;
+  const prev = new Vector3();
+  let first = -1;
+  for (let frame = 0; frame < 60 * 31; frame++) {
+    time.value = frame / 60;
+    actor.update(time.value * 2.08, 0.69, 0.34, 0, 1, 6);
+    assert(roll.visible && smoke.visible);
+    if (frame) assert(prev.distanceTo(roll.position) < 0.11, 'wrist jump');
+    prev.copy(roll.position);
+    if (roll.material.uniforms.heat.value < 0.9) continue;
+    if (first < 0) first = frame;
+    const m = actor.mesh.material.uniforms.motion.value;
+    const bend = 0.013 * m.z + (0.45 + 0.55 * m.y) * 0.008 * Math.cos(m.x - 0.33);
+    probe.set(0, -0.039, 0).applyQuaternion(roll.quaternion).add(roll.position);
+    part.set(side * 0.009, 1.544, 0.062).applyMatrix4(actor.rig[5]);
+    part.y -= bend;
+    assert(part.distanceTo(probe) < 0.005, 'missed lip contact');
+  }
+  assert(first > 0);
+  delays.add(first);
+  actor.update(1, 0, 0, 0, 0, 40);
+  assert(!roll.visible && !smoke.visible);
+  actor.dispose();
+  assert.equal(actor.mesh.children.length, 0);
+}
+assert.equal(delays.size, 7);
+console.log('Gestures: wrist continuity, contact, independent timing, visibility and disposal');
+
 let released = 0;
 const ensemble = roofStudios(
   cars,
@@ -375,23 +412,41 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
     let active = false,
       oldZoom = run(lap * LAP, aspect).fov;
     const picks = [];
+    const holds = [];
+    let priorYaw;
+    const target = new Vector3();
     for (let frame = 0; frame < 60 * LAP; frame++) {
       const s = run(lap * LAP + frame / 60, aspect);
+      target.set(-boothX - s.soloist * 20.25, floorHeight + 1.61, 0);
+      const { yaw, pitch } = followBooth(s, target, aspect, aspect < 1 ? 1 : 0, 0);
+      if (priorYaw !== undefined)
+        assert(Math.abs(yaw - priorYaw) * 60 < 0.45, 'sudden correction on hand-off');
+      priorYaw = yaw;
       assert(s.fov > 6 && s.fov < 49);
       assert(Math.abs(s.fov - oldZoom) < 0.62, 'abrupt lens change');
       oldZoom = s.fov;
       if (s.focus === 1 && !active) {
         picks.push(s.soloist);
+        holds.push(0);
         const actor = (s.number + s.soloist) % 7;
         if (aspect === 1.6) leads.set(actor, (leads.get(actor) || 0) + 1);
       }
       active = s.focus === 1;
       if (!active) continue;
+      holds[holds.length - 1] += 1 / 60;
       const depth = Math.hypot(s.cameraX - s.trainX + boothX + s.soloist * 20.25, s.cameraZ);
       const span = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
-      assert(span > 0.9 && span < 2.1 && s.visible && s.arrival === 1);
+      const yAtHeight = (height) =>
+        s.horizon -
+        (Math.tan(Math.atan2(floorHeight + height - s.eye, depth) - pitch) * depth) / span;
+      assert(yAtHeight(1.82) > 0.09 && yAtHeight(0) < 0.82, 'head and heels in frame');
+      assert(span > 2.9 && span < 3.9 && s.visible && s.arrival === 1);
     }
     assert.deepEqual(picks, [0, 3, 5]);
+    assert(
+      holds.every((duration) => duration >= 3 && duration < 4),
+      'full-length tracking time'
+    );
   }
 }
 assert.equal(leads.size, 7);

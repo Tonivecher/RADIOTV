@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { handGesture } from './gesture.js';
 import { costumeVertex, costumeFragment } from './costume.js';
 
 // Shared, retargeted female skeleton and seven dance takes, adapted from
@@ -167,6 +168,7 @@ export function dancer(id, company, light) {
     bindPoint = new T.Vector3();
   const feet = [new T.Vector3(), new T.Vector3()];
   const eyes = new T.Vector3();
+  const gesture = handGesture(id, mesh, bind, rig);
   const gaze = new T.Quaternion(),
     pivot = new T.Vector3(),
     delta = new T.Matrix4();
@@ -244,6 +246,8 @@ export function dancer(id, company, light) {
       delta.makeRotationFromQuaternion(gaze).setPosition(pivot.sub(bindPoint));
       skull.premultiply(delta);
     }
+    const bend = accent * weight * 0.013 + (0.45 + 0.55 * energy) * 0.008 * Math.cos(phase - 0.33);
+    gesture.update(light.time?.value ?? 0, distance, bend, 0.003 * breathe);
     eyes
       .set(0, 1.61, 0.043)
       .applyMatrix4(rig[5])
@@ -256,5 +260,15 @@ export function dancer(id, company, light) {
       feet[i].applyMatrix4(rig[bone]).multiply(mesh.scale).applyQuaternion(mesh.quaternion);
     }
   }
-  return { mesh, rig, feet, eyes, update, dispose: () => material.dispose() };
+  return {
+    mesh,
+    rig,
+    feet,
+    eyes,
+    update,
+    dispose() {
+      gesture.dispose();
+      material.dispose();
+    },
+  };
 }
