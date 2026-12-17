@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { sequence, shot, GAP } from './travelling.js';
+import { Group } from 'three';
+import { wheelSparks } from './sparks.js';
+import { sequence, LAP, GAP } from './travelling.js';
 import { illumination, DAY_SECONDS } from './illumination.js';
 assert.equal(GAP, 7);
 for (const ratio of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
-  const len = 141.75,
-    a = shot(ratio, len),
-    cycle = sequence(len);
+  const cycle = sequence();
   let t = 0;
   const first = cycle(t, ratio);
   for (let i = 0; i < 9; i++) {
-    const exit = t + a.clear - (i ? 0 : first.age);
+    const exit = t + (LAP - GAP) - (i ? 0 : first.age);
     const end = cycle(exit - 0.0001, ratio);
     assert.equal(end.index, i % 3);
     assert(end.visible);
@@ -32,15 +32,13 @@ for (const ratio of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     'gap',
     GAP,
     '9 passes + pauses checked; first tail clears at',
-    (a.clear - first.age).toFixed(3)
+    (LAP - GAP - first.age).toFixed(3)
   );
 }
 
 // Follow the projection through multiple cycles and both rendering-origin seams.
 for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
-  const len = 141.75,
-    view = shot(aspect, len),
-    cycle = sequence(len);
+  const cycle = sequence();
   let prior = cycle(0, aspect),
     lastSpeed,
     slow = Infinity,
@@ -48,28 +46,62 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     peakYaw = 0,
     passages = 0;
   const fps = 60;
+  let high = 0,
+    low = 0,
+    previousYaw;
+  const opening = prior;
+  const lap = cycle(LAP, aspect);
+  assert(Math.abs(lap.angle - opening.angle + 2 * Math.PI) < 0.006);
+  assert(Math.abs(lap.cameraX - opening.cameraX - 1024) < 0.14);
+  assert.equal(opening.trainX, cycle(0, 1 / aspect).trainX, 'resize must not teleport train');
   for (let i = 1; i <= 360 * fps; i++) {
     const now = cycle(i / fps, aspect);
     const v = (now.cameraX - prior.cameraX) * fps;
     slow = Math.min(v, slow);
     fast = Math.max(v, fast);
-    assert(v > 3.32 && v < 24.71, 'dolly must always travel forward at a gentle speed');
+    assert(
+      v > 2.5 && v < now.speed,
+      'tracking camera must keep moving without overtaking the train'
+    );
     if (lastSpeed !== undefined)
       assert(Math.abs(v - lastSpeed) * fps < 10.9, 'sudden change of camera velocity');
     lastSpeed = v;
     peakYaw = Math.max(peakYaw, Math.abs(now.angle - prior.angle) * fps);
-    assert(Math.abs(now.roll) < 0.0025);
+    const yaw = (now.angle - prior.angle) * fps;
+    if (previousYaw !== undefined) assert(Math.abs(yaw - previousYaw) * fps < 0.26, 'abrupt pan');
+    previousYaw = yaw;
+    assert(Math.abs(now.roll) < 0.008);
+    assert(Math.abs(now.pitch - prior.pitch) * fps < 0.06);
+    assert(now.eye > -7, 'water clearance');
+    if (Math.abs(now.cameraZ) < 4) {
+      // Clear the overhead supply and masts or fly below the girders.
+      if (now.eye > 0) assert(now.eye > 9);
+      else {
+        const pier = Math.abs(now.cameraX - 32 * Math.round(now.cameraX / 32));
+        assert(now.eye < -3.4 && pier > 8, 'underpass clearance');
+      }
+    }
+    if (prior.cameraZ > 0 && now.cameraZ <= 0) {
+      high++;
+      assert(now.visible && now.eye > 12);
+      assert(now.trainX > now.cameraX && now.trainX - 141.75 < now.cameraX);
+    }
+    if (prior.cameraZ < 0 && now.cameraZ >= 0) {
+      low++;
+      assert(!now.visible && now.eye < -5);
+    }
     assert(Math.abs(now.horizon - prior.horizon) * fps < 0.011);
     if (prior.visible && now.visible)
       assert(Math.abs((now.trainX - prior.trainX) * fps - now.speed) < 1e-6);
     if (!prior.visible && now.visible) passages++;
-    if (now.visible && now.age <= 7.04) {
-      const u = 0.5 - Math.tan(Math.atan2(now.cameraX - now.trainX, now.cameraZ) - now.angle) / view.k;
+    if (now.visible && now.age <= 8.5) {
+      const k = 2 * Math.tan((now.fov * Math.PI) / 360) * aspect;
+      const u = 0.5 - Math.tan(Math.atan2(now.cameraX - now.trainX, now.cameraZ) - now.angle) / k;
       assert(u > 0.09 && u < 0.82, 'approaching cab should stay in the shot');
     }
     prior = now;
   }
-  assert(peakYaw < 0.094 && passages >= 18);
+  assert(peakYaw < 0.43 && passages >= 9 && high >= 9 && low >= 9);
   console.log(
     '360 s',
     aspect,
@@ -81,7 +113,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     'deg/s'
   );
 }
-const hold = sequence(141.75);
+const hold = sequence();
 const start = hold(0, 1.6, 0, 0),
   later = hold(0, 1.6, 0, 3.8);
 assert(start.visible && later.visible);
@@ -90,6 +122,38 @@ assert.equal(later.age, start.age);
 assert.notEqual(later.eye, start.eye);
 assert.notEqual(later.roll, start.roll);
 assert.deepEqual(hold(0, 1.6, 0, 3.8), later);
+
+// Only two or three short, spatially attached sprays per pass, on both rails.
+const group = new Group();
+const spray = wheelSparks(group, 20.25);
+const [sparks] = group.children;
+for (let number = 0; number < 12; number++) {
+  let bursts = 0,
+    active = 0;
+  const sides = new Set();
+  for (let frame = 0; frame < LAP * 60; frame++) {
+    const age = frame / 60;
+    const state = hold(number * LAP + age - start.age, 1.6);
+    const wasVisible = sparks.visible;
+    spray.update(state, 1);
+    if (!sparks.visible) continue;
+    if (!wasVisible) bursts++;
+    active++;
+    const { axle, side } = sparks.material.uniforms;
+    sides.add(side.value);
+    const wheel = axle.value % 20.25;
+    assert([2.11, 4.39, 15.86, 18.14].some((v) => Math.abs(v - wheel) < 1e-6));
+    assert(state.visible && state.cameraZ * side.value > 0);
+    spray.update(state, 0);
+    assert(!sparks.visible);
+    spray.update(state, 1);
+  }
+  assert(bursts === 2 || bursts === 3);
+  assert(sides.size === 2 && active / 60 < 1.8);
+}
+spray.dispose();
+assert.equal(group.children.length, 0);
+console.log('Wheel sparks: placement, cadence, stop and disposal verified');
 
 // Compare the complete lighting rig across a wrap and across a pause.
 // Time continues for the city and the river when only the sky is paused.

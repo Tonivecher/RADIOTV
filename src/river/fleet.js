@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { wheelSparks } from './sparks.js';
 import { bodies, makeAtlas, headlights, wheelbase } from './coach.js';
 
 const vertexShader = `
@@ -111,7 +112,7 @@ const fragmentShader = `
    }
    if(id>5.5&&id<7.5&&tex.x>0.){
      vec2 st=tex;
-     if(orientation<0.)st.x=(floor(st.x*4.)+.5)*.5-st.x;
+     if((orientation<0.) != (local.z<0. && id<6.5))st.x=(floor(st.x*4.)+.5)*.5-st.x;
      if(id>6.5){
        st.y=st.y/3.+(2.-route)/12.;
        atlasDX.y/=3.;atlasDY.y/=3.;
@@ -157,7 +158,8 @@ function pose(mesh, i, distance) {
     rear = suspension(center - wheelbase * 0.5);
   const slope = (front - rear) / wheelbase;
   const roll = 0.0035 * Math.sin(0.086 * center - 0.71) + 0.00125 * Math.sin(0.152 * center + 0.86);
-  const lateral = 0.0047 * Math.sin(0.086 * center - 0.39) + 0.0018 * Math.sin(0.132 * center + 1.6);
+  const lateral =
+    0.0047 * Math.sin(0.086 * center - 0.39) + 0.0018 * Math.sin(0.132 * center + 1.6);
   // The body origin is at one end. Restore the centre height after pitch,
   // with the opposite offset for the mirrored trailing cab.
   mesh.position.y = (front + rear) * 0.5 + mesh.scale.x * slope * pitch * 0.5;
@@ -197,6 +199,7 @@ export function createFleet(scene, light) {
   fixed.name = 'Bogie frames and current collectors';
   fixed.matrixAutoUpdate = false;
   group.add(fixed);
+  const sparks = wheelSparks(group, pitch);
   scene.add(group);
   return {
     group,
@@ -205,7 +208,9 @@ export function createFleet(scene, light) {
     headCab: coaches[0],
     tailCab: coaches[count - 1],
     taillights: headlights.map(([x, y, z]) => [-length - x, y, z]),
-    update(index, speed = 0, distance = group.position.x) {
+    update(state, rate) {
+      const { index, speed, trainX: distance } = state;
+      sparks.update(state, rate);
       for (let i = 0; i < count; i++) pose(coaches[i], i, distance);
       material.visible = arrival.value > 0;
       material.transparent = arrival.value < 1;
@@ -214,6 +219,7 @@ export function createFleet(scene, light) {
       uniforms.velocity.value = speed;
     },
     dispose() {
+      sparks.dispose();
       group.removeFromParent();
       cab.dispose();
       car.dispose();

@@ -1,25 +1,26 @@
-// Distances in metres, angles in radians. A train crosses a moving field of
-// view. The camera travels forward along the viaduct, including between trains.
+// Metres, seconds and radians. Each lap advances a whole number of spans,
+// keeping the low crossing midway between the piers even after a resize.
 export const GAP = 7;
-const speed = 46.5,
-  cruise = 3.45,
-  tracking = 24.6;
+export const LAP = 38;
+const tau = 2 * Math.PI,
+  angularSpeed = tau / LAP;
+const stride = 32 * 32,
+  cruise = 4,
+  speed = 46.5;
+const A = 1.4,
+  B = 9.6,
+  C = 25.9,
+  D = 32.1;
+const gain = (stride - cruise * LAP) / ((C + D - A - B) * 0.5);
+const lead = 253,
+  under = 3,
+  longitudinal = 28;
+const startX = -80 + under * cruise - longitudinal;
 const clamp = (t) => Math.max(0, Math.min(t, 1));
 const smooth = (t) => {
   t = clamp(t);
   return t * t * (3 - 2 * t);
 };
-const lerp = (a, b, f) => a + (b - a) * f;
-const A = 1.55,
-  B = 6.9,
-  C = 8.55,
-  D = 11.6;
-const enter = (A + B) * 0.5,
-  exit = (C + D) * 0.5;
-const travel = (tracking - cruise) * (exit - enter);
-const passTime = 7.04;
-const headStart = (speed - cruise) * passTime - (tracking - cruise) * (passTime - enter);
-
 // Integral of a cubic velocity ramp. Position, velocity and acceleration are
 // continuous even when one rendered frame straddles the end of a pass.
 function integral(t, a, b) {
@@ -28,26 +29,6 @@ function integral(t, a, b) {
   const q = (t - a) / (b - a);
   return (b - a) * q * q * q * (1 - 0.5 * q);
 }
-export function shot(aspect, length) {
-  const mobile = 1 - smooth((aspect - 0.5) / 0.56);
-  const field = 38 + mobile * 1.6;
-  const k = 2 * Math.tan((field * Math.PI) / 360) * aspect;
-  const z = lerp(25.9, 21.5, mobile);
-  const far = Math.atan2(255, z + 2) - Math.atan(k * 0.285);
-  const near = Math.min(far - 0.052, lerp(0.847, 1.14, mobile));
-  const c = Math.cos(near),
-    s = Math.sin(near);
-  // Solve the horizontal perspective projection for the centre of the cab.
-  function at(u, z) {
-    const b = (u - 0.5) * k;
-    return (z * (b * c - s)) / (c + b * s);
-  }
-  const cab = at(0.728 - 0.052 * mobile, z);
-  const last = Math.max(at(1, z - 1.6), at(1, z + 1.6));
-  const clear = (headStart + travel + length + last - cab) / (speed - cruise);
-  return { field, far, near, z, cab, mobile, clear, k };
-}
-
 // A shoulder-mounted camera has a much slower body sway than a wrist tremor.
 // Superpose smooth, incommensurate motions; never inject random offsets per frame.
 export function operator(t) {
@@ -63,59 +44,62 @@ export function operator(t) {
   };
 }
 
-export function sequence(length) {
-  const initial = passTime - 0.17;
-  let age = initial,
-    wait = 0,
-    number = 0,
-    prev = null,
-    elapsed = 0;
+// The travelling centre follows the cab, then lets the train gain ground
+// so the return leg runs along the far side of the passing coaches.
+function offset(t) {
+  return cruise * t + gain * (integral(t, A, B) - integral(t, C, D));
+}
+
+export function sequence() {
+  const opening = 7.24;
   return (t, aspect, drag = 0, ambient = t) => {
-    const view = shot(aspect, length);
-    let delta = prev === null ? 0 : Math.max(0, t - prev);
-    prev = t;
-    elapsed += delta;
-    // Preserve the phase on resize and carry frame overshoot across both events.
-    if (wait > 0) {
-      if (delta >= wait) {
-        delta -= wait;
-        wait = 0;
-        number++;
-        age = 0;
-      } else {
-        wait -= delta;
-        delta = 0;
-      }
-    }
-    if (wait === 0) {
-      age += delta;
-      while (age >= view.clear + GAP) {
-        age -= view.clear + GAP;
-        number++;
-      }
-      if (age >= view.clear) {
-        wait = GAP - (age - view.clear);
-        age = view.clear;
-      }
-    }
-    const rest = wait > 0;
-    const p = clamp(age / 7.42);
-    const near = rest ? smooth(wait / GAP) : smooth(p * (0.73 + 0.27 * p));
-    const advance = (tracking - cruise) * (integral(age, A, B) - integral(age, C, D));
-    const cameraSpeed =
-      cruise + (tracking - cruise) * (smooth((age - A) / (B - A)) - smooth((age - C) / (D - C)));
-    const base = -118 + cruise * elapsed + number * travel;
+    const clock = t + opening;
+    const number = Math.floor(clock / LAP);
+    const age = clock - number * LAP;
+    const wait = age >= LAP - GAP ? LAP - age : 0;
+    const mobile = 1 - smooth((aspect - 0.5) / 0.56);
     const hand = operator(ambient);
-    const cameraX = base + advance + hand.x;
-    const trainX = base + view.cab - headStart + (speed - cruise) * age;
-    const angle = lerp(view.far, view.near, near) + hand.yaw + drag * view.k * 0.22;
-    const cameraZ = view.z + 2.05 * (1 - near) + hand.z;
-    const eye = lerp(4.12, 3.21, near) + 0.115 * Math.sin(ambient * 0.347) + hand.y;
-    const horizon = lerp(0.487, 0.506, near) + view.mobile * 0.043 + hand.tilt;
+    const start = startX + number * stride;
+    const trainX = start - lead + speed * age;
+    const phase = (age + under) * angularSpeed;
+    // Slow down along the flanks, with a continuous tangent on both crossings.
+    const orbit = Math.PI / 2 - phase + 0.24 * (1 - Math.cos(2 * phase));
+    const turn = angularSpeed * (1 - 0.48 * Math.sin(2 * phase));
+    const top = ((1 - Math.cos(phase)) * 0.5) ** 4;
+    const dive = Math.exp(-11.8 * (1 - Math.cos(phase)));
+    const radius = 27.5 + 6.5 * top + 5.5 * dive + 3.2 * Math.sin(phase + 2.4) + mobile * 3;
+    const dx = longitudinal * Math.sin(orbit);
+    const cameraX = start + offset(age) + dx + hand.x;
+    const cameraZ = radius * Math.cos(orbit) + hand.z;
+    const cameraSpeed =
+      cruise +
+      gain * (smooth((age - A) / (B - A)) - smooth((age - C) / (D - C))) -
+      longitudinal * Math.cos(orbit) * turn;
+    const eye = 3.55 + 10.1 * top - 9.32 * dive + 0.32 * Math.sin(phase * 2) + hand.y;
+
+    // Look past the travelling centre to find the approaching cab. Continue
+    // the same sight line across the clock wrap, including the empty span.
+    const approach = wait ? age - LAP : age;
+    const acquire = smooth((approach + 5.6) / 4.9) * (1 - smooth((approach - 9) / 4));
+    const behind = lead + offset(approach) - speed * approach;
+    const follow = 5 * Math.log1p(Math.exp(behind / 5));
+    const sightX = dx + follow;
+    const aim = Math.atan2(sightX, cameraZ);
+    const delta = Math.atan2(Math.sin(aim - orbit), Math.cos(aim - orbit));
+    const field = 38 + mobile * 2.6 + 7 * dive + 4 * top;
+    const angle =
+      orbit +
+      delta * acquire +
+      0.235 * dive -
+      tau * number +
+      hand.yaw +
+      drag * aspect * 0.44 * Math.tan((field * Math.PI) / 360);
+    const distance = Math.hypot(dx + follow * acquire, cameraZ);
+    const pitch = Math.atan2(2.15 - eye, distance) * (0.73 - 0.47 * dive) + hand.tilt;
     return {
       index: number % 3,
       number,
-      visible: !rest,
+      visible: !wait,
       wait,
       age,
       trainX,
@@ -125,12 +109,12 @@ export function sequence(length) {
       cameraZ,
       eye,
       angle,
-      horizon,
-      roll: hand.roll,
-      arrival: rest ? 0 : smooth(age / 1.26),
-      fov: view.field,
-      near,
-      clear: view.clear,
+      pitch,
+      horizon: 0.514 + 0.045 * mobile,
+      roll: hand.roll + 0.005 * Math.sin(2 * phase),
+      arrival: smooth(age / 1.26) * smooth((LAP - GAP - age) / 0.35),
+      fov: field,
+      overpass: top,
     };
   };
 }

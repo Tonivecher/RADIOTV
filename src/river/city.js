@@ -65,10 +65,10 @@ const bankProjection = `
 attribute float station;
 uniform float time,bank,distant;
 float onBank(vec4 data){
-  if(data.w!=0.)return cameraPosition.x+mod(time*data.w+data.z+530.-bank,1664.)-1240.;
+  if(data.w!=0.)return cameraPosition.x+mod(time*data.w+data.z+122.-bank,1664.)-832.;
   if(station< -15000.)return cameraPosition.x;
   if(station< -5000.)return cameraPosition.x-distant;
-  return cameraPosition.x+mod(station-bank+1240.,1664.)-1240.-station;
+  return cameraPosition.x+mod(station-bank+832.,1664.)-832.-station;
 }`;
 const vertex = `
 attribute vec4 info;
@@ -134,7 +134,7 @@ void main(){
     base=vTone;
   }else{
     base+=vTone*.062;
-    if(vWorld.y< -5.8&&abs(vWorld.z+170.)<1.){
+    if(vWorld.y< -5.8&&abs(abs(vWorld.z)-170.)<1.){
       // Downlights catch the seams in the stone quay wall.
       vec2 delta=vec2(mod(vWorld.x-cameraPosition.x+bank+742.,26.)-13.,vWorld.y+6.53);
       float ledge=smoothstep(.0,.45,-vWorld.y-5.8);
@@ -217,7 +217,8 @@ export function createCity(scene, light) {
     const ww = Math.min(501, w * (style === 0 ? 5.4 : 5.1)),
       hh = Math.min(501, Math.round(h / 3.6) * 16);
     const u = ((tile % 4) * 512 + 5 + Math.floor(random() * (502 - ww))) / 2048;
-    const v = (Math.floor(tile / 4) * 512 + 5 + Math.floor((random() * (502 - hh)) / 16) * 16) / 2048;
+    const v =
+      (Math.floor(tile / 4) * 512 + 5 + Math.floor((random() * (502 - hh)) / 16) * 16) / 2048;
     const glass = style === 1 || style === 2 ? 0.95 : 0.33;
     const k = tiles ? random() : phase;
     pos.push(x0, y, z0, x1, y, z1, x1, y + h, z1, x0, y + h, z0);
@@ -230,11 +231,10 @@ export function createCity(scene, light) {
     indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
   };
   function block(x, y, z, w, h, d, c, style = -1, phase = 0, speed = 0) {
-    // Only the two elevations facing the river are visible.
+    // The camera can look back along either bank.
     wall(x - w / 2, z + d / 2, x + w / 2, z + d / 2, y, h, c, style, phase, speed);
     wall(x + w / 2, z + d / 2, x + w / 2, z - d / 2, y, h, c, style, phase, speed);
-    if (x > -0.5 * w - 160 || (z < -160 && z > -730))
-      wall(x - w / 2, z - d / 2, x - w / 2, z + d / 2, y, h, c, style, phase, speed);
+    wall(x - w / 2, z - d / 2, x - w / 2, z + d / 2, y, h, c, style, phase, speed);
     if (z > 0) wall(x + w / 2, z - d / 2, x - w / 2, z - d / 2, y, h, c, style, phase, speed);
     if (y + h > 7) return;
     const start = pos.length / 3;
@@ -278,7 +278,9 @@ export function createCity(scene, light) {
   }
 
   function district(x, z, w, h, d, repeat = false) {
-    const c = [bronze, gray, slate, [0.67, 0.53, 0.42], [0.37, 0.35, 0.37]][Math.floor(random() * 5)];
+    const c = [bronze, gray, slate, [0.67, 0.53, 0.42], [0.37, 0.35, 0.37]][
+      Math.floor(random() * 5)
+    ];
     const style = Math.floor(random() * 4);
     block(x, base, z, w, h, d, c, style);
     if (random() < 0.74) {
@@ -338,7 +340,16 @@ export function createCity(scene, light) {
         block(x, y, z, w * a, dy, w * a * 0.78, c, 2);
         block(x, y + dy - 0.62, z, w * a + 0.81, 0.75, w * a * 0.78 + 0.63, bronze);
         if (j === 2)
-          block(x, y + dy - 1.6, z, w * a + 0.45, 0.62, w * a * 0.78 + 0.47, [0.89, 0.64, 0.34], -2);
+          block(
+            x,
+            y + dy - 1.6,
+            z,
+            w * a + 0.45,
+            0.62,
+            w * a * 0.78 + 0.47,
+            [0.89, 0.64, 0.34],
+            -2
+          );
       }
       block(x, offset, z, 1.3, 5, 1.3, bronze);
       block(x, offset + 5, z, 0.74, 12, 0.73, gray);
@@ -445,7 +456,8 @@ export function createCity(scene, light) {
     hull(-0.75, -8.31, 0, 10.6, 1.45, 3.98, deck);
     hull(-0.95, -7.77, 0, 10.47, 0.97, 4.02, dark);
     for (let i = 0; i < 9; i++) {
-      if (i !== 5) hull(-5.46 + i * 1.12, -7.69, 2.025, 0.94, 0.64, 0.04, [0.94, 0.704, 0.42], true);
+      if (i !== 5)
+        hull(-5.46 + i * 1.12, -7.69, 2.025, 0.94, 0.64, 0.04, [0.94, 0.704, 0.42], true);
       hull(-5.99 + i * 1.12, -7.77, 2.045, 0.061, 1, 0.08, gray);
     }
     hull(-1, -6.91, 0, 11.06, 0.27, 4.61, deck);
@@ -497,6 +509,49 @@ export function createCity(scene, light) {
     }
     anchor(x);
   }
+  // The return along the north shore opens onto a denser skyline with
+  // an illuminated ferry quay. Share the original atlas and draw calls.
+  block(0, -19, 298, 1870, 13.16, 256, slate);
+  block(0, -6.27, 170, 1870, 0.48, 0.58, gray);
+  block(0, -8.28, 170, 1870, 0.39, 0.39, dark);
+  anchor(-20000);
+  for (let x = -819; x < 845; x += 26) {
+    block(x, base, 171, 0.16, 6.1, 0.16, dark);
+    block(x, 0.22, 170.6, 0.22, 0.14, 1.24, gray);
+    lamp(x, 0.16, 169.92, 3.9, white);
+    lamp(x, -6.42, 169.57, 3.4, amber);
+    block(x, -9.6, 169.62, 0.46, 3.62, 0.6, dark);
+    anchor(x);
+  }
+  for (let row = 0; row < 5; row++) {
+    for (let x = -810; x < 830;) {
+      const w = range(18, 53);
+      const skyline = 0.62 + 0.38 * Math.sin(x * 0.037 + row * 0.24);
+      district(
+        x,
+        212 + row * 75 + range(0, 29),
+        w,
+        range(13, 25 + row * 15) * skyline + row * 4,
+        range(16, 34),
+        true
+      );
+      x += w + range(4, 23);
+    }
+  }
+  for (let row = 0; row < 3; row++) {
+    for (let a = -1.54; a < 1.55; a += range(0.034, 0.058)) {
+      const r = 980 + row * 172 + range(-52, 48);
+      district(
+        r * Math.cos(a),
+        r * Math.sin(a),
+        range(32, 57),
+        range(18, 78) * (0.75 + 0.23 * Math.cos(a * 14)),
+        range(24, 49)
+      );
+    }
+  }
+  block(1050, -20, 0, 400, 14.16, 660, slate);
+  anchor();
   const geo = new T.BufferGeometry(),
     pts = new T.BufferGeometry();
   const attr = (geo, name, data, count) =>

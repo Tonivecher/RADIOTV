@@ -136,6 +136,29 @@ class Batch {
     this.uv = [];
     this.index = [];
   }
+  // Reflect just the side fittings. Reverse the winding for back-face culling.
+  mark() {
+    return [this.kind.length, this.index.length];
+  }
+  opposite([first, element]) {
+    const end = this.kind.length,
+      last = this.index.length,
+      offset = end - first;
+    for (let i = first; i < end; i++) {
+      const j = i * 3;
+      this.pos.push(this.pos[j], this.pos[j + 1], -this.pos[j + 2]);
+      this.norm.push(this.norm[j], this.norm[j + 1], -this.norm[j + 2]);
+      this.rgb.push(this.rgb[j], this.rgb[j + 1], this.rgb[j + 2]);
+      this.kind.push(this.kind[i]);
+      this.uv.push(this.uv[2 * i], this.uv[2 * i + 1]);
+    }
+    for (let i = element; i < last; i += 3)
+      this.index.push(
+        this.index[i] + offset,
+        this.index[i + 2] + offset,
+        this.index[i + 1] + offset
+      );
+  }
   add(geo, x, y, z, w, h, d, c, mat = 0, rot = null, tile = -1) {
     const base = this.pos.length / 3,
       att = geo.attributes;
@@ -155,7 +178,8 @@ class Batch {
         1 - (Math.floor(tile / 4) + 0.02 + 0.96 * (1 - att.uv.getY(i))) / 4
       );
     }
-    for (let i = 0; i < (a?.length ?? att.position.count); i++) this.index.push(base + (a ? a[i] : i));
+    for (let i = 0; i < (a?.length ?? att.position.count); i++)
+      this.index.push(base + (a ? a[i] : i));
   }
   box(x, y, z, w, h, d, c, k = 0, rot) {
     this.add(unit, x, y, z, w, h, d, c, k, rot);
@@ -188,9 +212,9 @@ class Batch {
 }
 function bogie(b, x, near) {
   b.box(x, 0.57, 0, 3.54, 0.48, 2.1, black);
-  for (const a of [-1.14, 1.14]) b.wheel(x + a, 0.43, -0.782, 0.43, 0.165, 0x41444a, 1);
+  const side = b.mark();
   for (let s of [-1, 1]) {
-    let xx = x + s * 1.14;
+    const xx = x + s * axleOffset;
     b.wheel(xx, 0.43, 0.78, 0.43, 0.18, 0x53545c, 1);
     b.wheel(xx, 0.43, 0.89, 0.357, 0.076, 0x23252b);
     b.wheel(xx, 0.43, 0.94, 0.18, 0.18, steel);
@@ -206,7 +230,7 @@ function bogie(b, x, near) {
   b.box(x, 0.86, 1.277, 2.919, 0.089, 0.056, 0x736b65, 1);
   for (let d of [-1, 1]) {
     b.box(x + d * 0.891, 0.59, 1.289, 0.071, 0.478, 0.071, 0x85694d, 1, [0, 0, d * 0.354]);
-    b.wheel(x + d * 1.14, 0.493, 1.301, 0.075, 0.035, 0x5e5c52, 1);
+    b.wheel(x + d * axleOffset, 0.493, 1.301, 0.075, 0.035, 0x5e5c52, 1);
     b.box(x + d * 0.53, 0.473, 1.26, 0.241, 0.386, 0.092, 0x252b37, 1);
     for (let j = 0; j < 4; j++)
       b.box(x + d * 0.53, 0.362 + 0.075 * j, 1.31, 0.252, 0.024, 0.049, 0x676875, 1);
@@ -215,6 +239,7 @@ function bogie(b, x, near) {
   b.box(x, 0.79, 1.18, 2, 0.073, 0.22, 0x737576, 1);
   b.box(x, 0.39, 1.1, 1.51, 0.22, 0.21, black);
   b.box(x, 0.61, 1.25, 0.84, 0.42, 0.12, iron);
+  b.opposite(side);
 }
 
 // Longitudinal loft. The windshield, seals, wipers and lamp clusters follow
@@ -386,6 +411,7 @@ function gangway(b, x, dir) {
 function coach(cab, separate) {
   const b = new Batch();
   shell(b, cab);
+  const side = b.mark();
   // An unbroken bright reveal along the waist catches the last grazing light.
   const end = cab ? -2.684 : -0.252,
     x = (-20.01 + end) / 2,
@@ -409,6 +435,8 @@ function coach(cab, separate) {
     if (i === 7) b.image(u, 1.764, 1.563, 1.318, 0.458, 13, 6);
   }
   b.image(-13.61, 1.378, 1.562, 0.749, 0.174, 14, 6);
+  if (!cab) b.image(-0.59, 1.832, 1.559, 0.395, 0.426, 15, 6);
+  b.opposite(side);
   for (const v of [-16.3, -4.71]) {
     b.bevel(v, 4.135, 0, 3.49, 0.329, 2.18, 0.114, 0x8e8f91, 1);
     b.box(v, 4.116, 1.11, 3.11, 0.146, 0.067, black);
@@ -417,11 +445,13 @@ function coach(cab, separate) {
     b.box(v, 4.036, 1.312, 3.92, 0.109, 0.131, 0x353c44);
   }
   for (let d of [-1, 1]) b.box(-11.29, 4.091, d * 0.924, 5.28, 0.092, 0.203, 0x636773, 1);
+  const equipment = b.mark();
   for (let i = 0; i < 4; i++)
     b.box(-11.94 + i * 1.13, 0.592, 0.89, 1.03, 0.582, 0.78, i % 2 ? 0x474850 : 0x303743);
   for (let n = 0; n < 27; n++) b.box(-12.4 + n * 0.077, 0.69, 1.291, 0.026, 0.37, 0.056, 0x191b21);
   b.box(-10.23, 0.53, 1.16, 4.63, 0.036, 0.044, steel);
   b.box(-10.23, 0.81, 1.27, 5.94, 0.04, 0.055, iron);
+  b.opposite(equipment);
   gangway(b, -20.05, -1);
   if (!cab) gangway(b, -0.2, 1);
   if (!separate) {
@@ -431,7 +461,7 @@ function coach(cab, separate) {
   if (cab) {
     cabFront(b);
     if (!separate) collector(b, 0, 1);
-  } else b.image(-0.59, 1.832, 1.559, 0.395, 0.426, 15, 6);
+  }
   const geo = b.geometry();
   geo.computeBoundingBox();
   return geo;
@@ -521,6 +551,7 @@ function cabFront(b) {
   }
   b.box(-0.792, 0.427, 0, 0.319, 0.161, 2.51, 0x171b23);
   b.box(-0.725, 0.36, 0, 0.164, 0.067, 2.328, 0x66646a, 1);
+  const cabDoor = b.mark();
   b.box(-3.166, 2.314, 1.551, 1.002, 2.475, 0.056, black);
   b.box(-3.163, 2.312, 1.584, 0.934, 2.409, 0.041, red, 2);
   b.box(-3.161, 2.826, 1.612, 0.758, 1.175, 0.032, black);
@@ -528,6 +559,7 @@ function cabFront(b) {
   b.box(-3.479, 2.066, 1.626, 0.044, 0.229, 0.056, steel, 1);
   b.box(-3.178, 1.105, 1.583, 1.046, 0.072, 0.155, steel, 1);
   b.image(-2.167, 1.512, 1.561, 0.712, 0.204, 14, 6);
+  b.opposite(cabDoor);
   b.box(-2.91, 4.148, 0, 0.665, 0.203, 0.345, black);
   b.box(-2.91, 4.316, 0, 0.126, 0.305, 0.132, steel);
 }
@@ -548,6 +580,7 @@ function collector(b, origin, dir) {
   b.box(origin - dir * 7.583, 5.115, 0, 0.056, 0.055, 1.66, iron);
 }
 export const wheelbase = 13.75;
+export const axleOffset = 1.14;
 export function bodies(count = 0, pitch = 20.25) {
   if (!count) return [coach(true), coach(false)];
   // One fixed mesh for every wheelset and both current collectors. Only the

@@ -68,7 +68,7 @@ function lamps(fleet) {
     update(s) {
       for (const lamp of sprites) {
         const dx = s.cameraX - (lamp.userData.axial + s.trainX);
-        const distance = Math.hypot(dx, s.cameraZ);
+        const distance = Math.hypot(dx, s.cameraZ, s.eye - lamp.position.y);
         const facing = clamp(0.37 + (0.85 * (lamp.userData.tail ? -dx : dx)) / distance);
         const spread = lamp.userData.tail ? 1.23 : 2.41;
         lamp.scale.setScalar(spread * (1 + Math.max(0, distance - 24) * 0.018));
@@ -102,7 +102,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
   const river = createRiver(scene, u),
     lights = lamps(fleet),
     post = lens(renderer, u);
-  const run = (clocks.run ??= sequence(fleet.length));
+  const run = (clocks.run ??= sequence());
   let w = 0,
     h = 0,
     drag = 0,
@@ -144,14 +144,14 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     advance(ui.reduced ? 10 : dt, fx.time, radio.ch, portrait, fx.skyTime);
     u.arrival.value = s.arrival;
     camera.position.set(x, s.eye, s.cameraZ);
-    camera.rotation.set(0, s.angle, s.roll, 'YXZ');
+    camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
     camera.fov = s.fov;
     camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
     camera.updateMatrixWorld(true);
     fleet.group.visible = s.visible;
     fleet.group.position.set(front, 0, 0);
     if (s.visible) {
-      fleet.update(s.index, s.speed, s.trainX);
+      fleet.update(s, fx.rate);
       lights.update(s);
     }
     bridge.update(x, front, fleet.length);
@@ -159,7 +159,10 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     orb.visible = ui.showForm;
     const pos = fx.position(fx.time, w, h);
     fx.animate(dt);
-    const depth = 332 + 12 * Math.sin(fx.time * 0.149 + 0.5),
+    // Pull the sculpture nearer as the camera tilts down. Keep its silhouette
+    // above the water plane without changing its apparent size or hit area.
+    const drift = 332 + 12 * Math.sin(fx.time * 0.149 + 0.5),
+      depth = drift / (1 + 5.2 * s.overpass),
       frustum = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
     orb.position
       .set((pos.x / w - 0.5) * frustum * aspect, (s.horizon - pos.y / h) * frustum, -depth)
@@ -168,7 +171,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     u.strength.value = ui.showForm ? fx.energy : -3.2;
     orb.position.add(camera.position);
     orb.quaternion.copy(camera.quaternion);
-    orb.scale.setScalar(((frustum * fx.diameter) / (h * 4.85)) * (332 / depth));
+    orb.scale.setScalar(((frustum * fx.diameter) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     river.reflect(renderer, camera, w, h);
     post.render(scene, camera);

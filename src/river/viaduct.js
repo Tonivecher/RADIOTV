@@ -103,7 +103,18 @@ function span(detail) {
     b.fromArray(B);
     const length = a.distanceTo(b);
     q.setFromUnitVectors(up, b.sub(a).normalize());
-    add(baseBox, (A[0] + B[0]) * 0.5, (A[1] + B[1]) * 0.5, (A[2] + B[2]) * 0.5, r, length, r, c, k, q);
+    add(
+      baseBox,
+      (A[0] + B[0]) * 0.5,
+      (A[1] + B[1]) * 0.5,
+      (A[2] + B[2]) * 0.5,
+      r,
+      length,
+      r,
+      c,
+      k,
+      q
+    );
   }
   // Poured piers, coping, seating pads and waterline protection.
   box(0, -6.12, 0, 2.27, 7.08, 3.54, stone, 0);
@@ -149,13 +160,23 @@ function span(detail) {
   }
   for (let j = 0; j < 2; j++) box(0, 0.416 + j * 0.384, -2.288, 32, 0.039, 0.037, steel);
   if (detail) {
+    // Cross ties and stiffeners are visible from the river on the low pass.
+    for (let j = 0; j < 8; j++) {
+      const x = -14 + 4 * j;
+      box(x, -1.12, 0, 0.17, 0.78, 2.85, blue);
+      box(x, -1.53, 0, 0.32, 0.085, 2.95, steel);
+      line([x - 2, -1.56, -1.33], [x + 2, -1.56, 1.33], 0.105, steel);
+      line([x - 2, -1.56, 1.33], [x + 2, -1.56, -1.33], 0.105, steel);
+    }
     for (let i = 0; i < 6; i++) box(0, 5.81, -2.04 + 0.067 * i, 0.175, 0.21, 0.03, black);
     for (let i = 0; i < 16; i++) {
       const x = -15.92 + 2 * i;
-      box(x, -1.172, 1.709, 0.085, 0.934, 0.171, steel);
+      for (const side of [-1, 1]) {
+        box(x, -1.172, side * 1.709, 0.085, 0.934, 0.171, steel);
+        line([x, -1.43, side * 1.7], [x, -0.71, side * 2.238], 0.086, blue);
+      }
       box(x, -0.518, 2.475, 0.081, 0.485, 0.08, blue);
       box(x, 0.238, -2.28, 0.046, 1.24, 0.064, steel);
-      line([x, -1.43, 1.7], [x, -0.71, 2.238], 0.086, blue);
       for (const z of [-0.782, 0.782]) box(x, -0.138, z, 0.141, 0.09, 0.364, brown);
     }
     for (let i = 0; i < 48; i++)
@@ -163,8 +184,10 @@ function span(detail) {
     for (let s of [-1, 1]) {
       box(0, -5.735, s * 1.735, 0.319, 6.34, 0.138, 0x59514e, 0);
       box(s * 0.823, -5.805, 1.806, 0.076, 6.216, 0.099, 0x504b49, 0);
-      box(s * 8, -0.348, 2.437, 0.62, 0.18, 0.155, black);
-      box(s * 8, -0.341, 2.521, 0.458, 0.089, 0.035, 0xff943b, 3);
+      for (const side of [-1, 1]) {
+        box(s * 8, -0.348, 2.437 * side, 0.62, 0.18, 0.155, black);
+        box(s * 8, -0.341, 2.521 * side, 0.458, 0.089, 0.035, 0xff943b, 3);
+      }
       box(s * 0.7, -2.279, 2.38, 0.14, 0.461, 0.062, black);
       box(s * 0.7, -2.25, 2.413, 0.083, 0.167, 0.022, 0xd99047, 3);
     }
@@ -194,7 +217,7 @@ export function createBridge(scene, light, invalidate) {
     uniforms: { ...light, patina: { value: map }, consist: { value: range } },
   });
   const parts = [span(true), span(false)].map((g, i) => {
-    const m = new T.InstancedMesh(g, mat, i ? 33 : 10);
+    const m = new T.InstancedMesh(g, mat, i ? 62 : 10);
     m.frustumCulled = false;
     scene.add(m);
     return m;
@@ -208,8 +231,11 @@ export function createBridge(scene, light, invalidate) {
         const m = parts[i];
         if (m.userData.anchor === anchor) continue;
         m.userData.anchor = anchor;
-        for (let j = 0; j < m.count; j++)
-          m.setMatrixAt(j, matrix.makeTranslation((anchor + 2 - j - i * 10) * 32, 0, 0));
+        // Detail follows the camera. Extend the approach in both directions.
+        for (let j = 0; j < m.count; j++) {
+          const index = i === 0 ? j - 4 : j < 31 ? -5 - j : j - 25;
+          m.setMatrixAt(j, matrix.makeTranslation((anchor + index) * 32, 0, 0));
+        }
         m.instanceMatrix.needsUpdate = true;
       }
     },

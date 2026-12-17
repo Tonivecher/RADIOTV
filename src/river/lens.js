@@ -19,7 +19,7 @@ const final = `
  uniform sampler2D plate,glow;
  uniform vec2 pitch;
  uniform float night;
- uniform vec3 rail;
+ uniform vec4 rail;
  varying vec2 coord;
  float random(vec2 p){return fract(52.982*.999*fract(dot(p,vec2(.06711056,.00583715))));}
  void main(){
@@ -29,7 +29,7 @@ const final = `
    vec3 rgb=center.rgb;
    float speed=2.*(1.-center.a);
    if(speed>.055){
-     vec2 ray=vec2(rail.x,0.)+rail.y*(coord-vec2(.5,rail.z))/pitch;
+     vec2 ray=rail.xy+rail.z*(coord-vec2(.5,rail.w))/pitch;
      vec2 span=ray*speed*.004;
      span*=min(1.,6.4/max(.001,length(span)));
      vec2 dv=span*pitch;
@@ -64,7 +64,7 @@ export function lens(renderer, light) {
     plate: { value: image.texture },
     glow: { value: glow.texture },
     pitch,
-    rail: { value: new T.Vector3() },
+    rail: { value: new T.Vector4() },
     night: light.night,
   };
   function pass(f) {
@@ -90,7 +90,8 @@ export function lens(renderer, light) {
     render(scene, cam) {
       const m = cam.matrixWorldInverse.elements,
         p = cam.projectionMatrix.elements;
-      u.rail.value.set(m[0] * p[5] * image.height * 0.5, m[2], 0.5 - 0.5 * p[9]);
+      const focal = p[5] * image.height * 0.5;
+      u.rail.value.set(m[0] * focal, m[1] * focal, m[2], 0.5 - 0.5 * p[9]);
       renderer.setRenderTarget(image);
       renderer.render(scene, cam);
       renderer.setRenderTarget(glow);

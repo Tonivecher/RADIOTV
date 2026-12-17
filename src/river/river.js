@@ -9,11 +9,13 @@ function waveSlopes() {
   const field = new Float32Array(length),
     tmp = new Float32Array(length);
   let seed = 72663;
-  for (let i = 0; i < length; i++) field[i] = (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+  for (let i = 0; i < length; i++)
+    field[i] = (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
   for (let k = 0; k < 4; k++) {
     for (let i = 0; i < length; i++) {
       const row = i & ~mask;
-      tmp[i] = (field[row | ((i - 1) & mask)] + field[i] * 2 + field[row | ((i + 1) & mask)]) * 0.25;
+      tmp[i] =
+        (field[row | ((i - 1) & mask)] + field[i] * 2 + field[row | ((i + 1) & mask)]) * 0.25;
     }
     for (let i = 0; i < length; i++) {
       field[i] = (tmp[(i - n) & (length - 1)] + 2 * tmp[i] + tmp[(i + n) & (length - 1)]) * 0.25;
@@ -59,7 +61,7 @@ const fragmentShader = `
   vec3 layer(vec2 uv){return texture2D(ripples,uv).rgb*2.-1.;}
   float sq(float x){return x*x;}
   float wake(vec2 point,float phase,float speed,float lane,float foam){
-    float stern=cameraPosition.x+mod(time*speed+phase+530.-bank,1664.)-1240.;
+    float stern=cameraPosition.x+mod(time*speed+phase+122.-bank,1664.)-832.;
     float aft=(stern-point.x)*sign(speed);
     float travel=max(aft+6.,.001);
     float radius=abs(point.y-lane);
@@ -160,7 +162,12 @@ export function createRiver(scene, light) {
     mirrorVP: { value: vp },
     ripples: { value: waves },
   };
-  const material = new T.ShaderMaterial({ vertexShader, fragmentShader, uniforms, toneMapped: false });
+  const material = new T.ShaderMaterial({
+    vertexShader,
+    fragmentShader,
+    uniforms,
+    toneMapped: false,
+  });
   const geometry = new T.PlaneGeometry(10400, 10400);
   geometry.rotateX(-Math.PI / 2);
   const water = new T.Mesh(geometry, material);
@@ -189,8 +196,10 @@ export function createRiver(scene, light) {
     // Map the visible lower half to the upper mirror frustum.
     // Keep a small border around that crop for disturbed rays on the water.
     const proj = mirror.projectionMatrix.copy(camera.projectionMatrix);
-    const e = proj.elements,
-      span = T.MathUtils.clamp(1.27 - e[9], 0.82, 1.94);
+    const e = proj.elements;
+    // Looking down from above the train exposes more water than a level shot.
+    const down = Math.max(0, -camera.matrixWorld.elements[9]) * e[5];
+    const span = T.MathUtils.clamp(1.27 - e[9] + down, 0.82, 2.3);
     const sy = 2 / span;
     e[0] *= 0.92;
     e[8] *= 0.92;
