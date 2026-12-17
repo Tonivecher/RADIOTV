@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { Group } from 'three';
+import { Group, Vector3 } from 'three';
+import { pulseGrid, beatClock } from './beat.js';
+import { boothX, clearance, floorHeight, roofStudios } from './booth.js';
 import { wheelSparks } from './sparks.js';
 import { sequence, LAP, GAP } from './travelling.js';
 import { illumination, DAY_SECONDS } from './illumination.js';
@@ -184,3 +186,80 @@ for (let i = 1; i <= 4800; i++) {
   previous = current;
 }
 console.log('Daylight: 4800 continuous steps, independent pause, channel change and wrap verified');
+
+// Test onsets at the same 25 Hz sampling rate as the spectrum endpoint.
+function kickPattern(bpm) {
+  const samples = new Uint8Array(4500);
+  for (let i = 0; i < 1500; i++) {
+    const beat = ((i + 0.5) * bpm) / (25 * 60);
+    samples[3 * i] = Math.round(215 * Math.exp(-10 * (beat % 1)));
+    samples[3 * i + 1] = Math.round(122 * Math.exp(-8 * ((beat + 0.5) % 1)));
+  }
+  return samples;
+}
+assert.equal(pulseGrid(new Uint8Array(4500), 29), null);
+const dance = beatClock(),
+  audio = { paused: false, readyState: 4, currentTime: 0 };
+let previousBeat = 0;
+for (const bpm of [96, 125, 128, 144, 107]) {
+  const samples = kickPattern(bpm);
+  const grid = pulseGrid(samples, 9);
+  assert(grid && Math.abs(grid.hz * 60 - bpm) < 0.6);
+  const env = { rhythmData: () => samples };
+  for (let i = 0; i < 900; i++) {
+    audio.currentTime = 12 + i / 60;
+    const beat = dance(1 / 60, env, audio);
+    assert(beat > previousBeat && beat - previousBeat < 0.052, 'tempo change jumped a frame');
+    if (i > 640) {
+      const phase = beat - (audio.currentTime * bpm) / 60;
+      assert(Math.abs(phase - Math.round(phase)) < 0.055, 'missed the kick');
+    }
+    previousBeat = beat;
+  }
+}
+console.log('Beat tracking: onsets, changes of station, silence and phase checked');
+
+const cars = Array.from({ length: 7 }, () => new Group());
+cars[6].scale.x = -1;
+const booths = roofStudios(cars, { arrival: { value: 1 } });
+const floor = new Vector3(),
+  next = new Vector3();
+for (let pass = 0; pass < 7; pass++) {
+  const state = { number: pass, arrival: 1, index: pass % 3 };
+  booths.update(state, 46, {});
+  const cast = new Set();
+  for (const coach of cars) {
+    const box = coach.children[0];
+    assert.equal(box.position.x, -boothX);
+    assert.equal(box.position.y, floorHeight);
+    assert(floorHeight + clearance + 0.11 < 7.59, 'catenary clearance');
+    const actor = box.children.find((obj) => obj.material.uniforms.rig);
+    cast.add(actor);
+  }
+  assert.equal(cast.size, 7);
+  if (pass !== 0) continue;
+  // Sample the deformed vertices, including wrist jewellery and loose hair.
+  for (let sample = 0; sample < 64; sample++) {
+    booths.update(state, sample * 0.527, { bass: 1, mid: 1 });
+    for (const actor of cast) {
+      const rig = actor.material.uniforms.rig.value;
+      const { position, joint } = actor.geometry.attributes;
+      let low = Infinity;
+      for (let i = 0; i < position.count; i++) {
+        floor.fromBufferAttribute(position, i);
+        const bone = joint.getX(i);
+        if (bone > 0 && bone < 1) {
+          next.copy(floor).applyMatrix4(rig[1]);
+          floor.applyMatrix4(rig[0]).lerp(next, bone);
+        } else floor.applyMatrix4(rig[bone]);
+        assert(floor.y > -0.005 && floor.y < clearance - 0.03, 'limb crossed the floor or roof');
+        assert(floor.x * floor.x + floor.z * floor.z < 1.34 ** 2, 'limb crossed the glass');
+        low = Math.min(low, floor.y);
+      }
+      assert(low < 0.014, 'no foot planted');
+    }
+  }
+}
+booths.dispose();
+assert(cars.every((c) => c.children.length === 0));
+console.log('Seven dancers: glass, footing, equipment, actor changes and disposal checked');

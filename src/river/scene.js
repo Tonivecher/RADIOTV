@@ -1,5 +1,6 @@
 import { GrooveEnvelope } from '../audio/grooveEnvelope';
 import { radioDsp } from '../audio/dspEngine';
+import { beatClock } from './beat.js';
 import { harbour, contextFor } from './harbour.js';
 import { DAY_SECONDS } from './illumination.js';
 import { sculpture } from './sculpture.js';
@@ -44,7 +45,9 @@ function routeSpectrum(canvas, ui, r) {
       if (tick < 1 / 45) return;
       const audio = r.getActiveAudio();
       const bins =
-        audio && radioDsp.isAttachedTo(audio) ? radioDsp.getSpectrumAndMeters(r.playing).bins : null;
+        audio && radioDsp.isAttachedTo(audio)
+          ? radioDsp.getSpectrumAndMeters(r.playing).bins
+          : null;
       // In native audio mode the server provides three measured bands at 25 Hz.
       // A short, mirrored history pulls the recent signal away from the centre.
       cursor = (cursor + 3) % history.length;
@@ -196,6 +199,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   if (!gl) return null;
   host.appendChild(c);
   const envelope = new GrooveEnvelope();
+  const danceClock = beatClock();
   const ui = { ...initial };
   const radio = { ...initial, bass: 0, mid: 0, top: 0 };
   const signal = routeSpectrum(bars, ui, radio);
@@ -247,6 +251,7 @@ export function startScene(host, bars, initial, clocks, actions) {
         radio.mid = level[1];
         radio.top = level[2];
       } else radio.bass = radio.mid = radio.top = 0;
+      radio.beat = danceClock(delta, envelope, radio.playing ? radio.getActiveAudio() : null);
       // Avoid rescaling for isolated stalls such as first-time shader compilation.
       if (settle > 0) settle -= dt;
       else {

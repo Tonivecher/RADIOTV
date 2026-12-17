@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { roofStudios } from './booth.js';
 import { wheelSparks } from './sparks.js';
 import { bodies, makeAtlas, headlights, wheelbase } from './coach.js';
 
@@ -199,6 +200,7 @@ export function createFleet(scene, light) {
   fixed.name = 'Bogie frames and current collectors';
   fixed.matrixAutoUpdate = false;
   group.add(fixed);
+  const studios = roofStudios(coaches, light);
   const sparks = wheelSparks(group, pitch);
   scene.add(group);
   return {
@@ -208,7 +210,8 @@ export function createFleet(scene, light) {
     headCab: coaches[0],
     tailCab: coaches[count - 1],
     taillights: headlights.map(([x, y, z]) => [-length - x, y, z]),
-    update(state, rate) {
+    update(state, rate, radio = {}) {
+      studios.update(state, radio.beat ?? light.time.value * 2, radio);
       const { index, speed, trainX: distance } = state;
       sparks.update(state, rate);
       for (let i = 0; i < count; i++) pose(coaches[i], i, distance);
@@ -219,6 +222,7 @@ export function createFleet(scene, light) {
       uniforms.velocity.value = speed;
     },
     dispose() {
+      studios.dispose();
       sparks.dispose();
       group.removeFromParent();
       cab.dispose();

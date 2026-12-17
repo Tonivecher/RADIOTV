@@ -127,7 +127,7 @@ const p = new T.Vector3(),
   normalMat = new T.Matrix3(),
   tempScale = new T.Vector3();
 const euler = new T.Euler();
-class Batch {
+export class Batch {
   constructor() {
     this.pos = [];
     this.norm = [];
@@ -564,20 +564,25 @@ function cabFront(b) {
   b.box(-2.91, 4.316, 0, 0.126, 0.305, 0.132, steel);
 }
 function collector(b, origin, dir) {
-  // The raised collector meets the contact wire at rail height + 5.19 m.
-  for (const side of [-0.54, 0.54]) {
-    for (const base of [origin - dir * 8.15, origin - dir * 6.47]) {
-      b.box(base, 4.145, side, 0.225, 0.244, 0.234, 0x353942);
-      for (const y of [4.1, 4.17, 4.24]) b.wheel(base, y, side, 0.111, 0.285, iron);
+  // Double-jointed high-reach scissors clear the forward glass end wall.
+  const x = origin - dir * 7.26;
+  for (const z of [-0.54, 0.54]) {
+    for (const dx of [-0.84, 0.84]) {
+      b.box(x + dx, 4.145, z, 0.225, 0.244, 0.234, 0x353942);
+      for (const y of [4.1, 4.17, 4.24]) b.wheel(x + dx, y, z, 0.111, 0.285, iron);
     }
-    b.box(origin - dir * 7.3, 4.271, side, 2.035, 0.088, 0.109, steel);
-    b.box(origin - dir * 7.18, 4.492, side, 1.899, 0.072, 0.077, black, 1, [0, 0, 0.225 * dir]);
-    b.box(origin - dir * 6.97, 4.92, side, 1.52, 0.064, 0.061, iron, 1, [0, 0, -0.288 * dir]);
-    b.box(origin - dir * 7.024, 4.884, side, 1.48, 0.03, 0.051, black, 0, [0, 0, -0.213 * dir]);
-    b.wheel(origin - dir * 6.252, 4.71, side, 0.062, 0.1, iron);
+    b.box(x, 4.271, z, 2.035, 0.088, 0.109, steel);
+    for (const side of [-1, 1]) {
+      const arm = (dy, flip) => {
+        b.box(x, dy, z + side * 0.044, 2.25, 0.071, 0.061, iron, 1, [0, 0, side * flip * 0.792]);
+      };
+      arm(5.102, 1);
+      arm(6.7, -1);
+      b.wheel(x + side * 0.788, 5.9, z, 0.084, 0.144, steel);
+    }
   }
-  b.box(origin - dir * 7.7, 5.151, 0, 0.119, 0.078, 1.82, steel);
-  b.box(origin - dir * 7.583, 5.115, 0, 0.056, 0.055, 1.66, iron);
+  b.box(x, 7.503, 0, 1.77, 0.061, 1.16, steel);
+  for (const dx of [-0.48, 0.48]) b.box(x + dx, 7.556, 0, 0.086, 0.07, 1.86, iron);
 }
 export const wheelbase = 13.75;
 export const axleOffset = 1.14;

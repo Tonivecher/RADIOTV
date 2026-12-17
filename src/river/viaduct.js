@@ -143,20 +143,20 @@ function span(detail) {
   }
   for (let y of [-0.426, -0.523, -0.757]) box(0, y, 2.42, 32, 0.036, 0.046, 0x2a2523);
   // One catenary support per 32 m span, with a lightly sagging messenger wire.
-  box(0, 3.13, -2.36, 0.19, 7.44, 0.243, steel);
-  box(0, 3.3, -2.24, 0.099, 6.87, 0.066, blue);
+  box(0, 4.33, -2.36, 0.19, 9.84, 0.243, steel);
+  box(0, 4.5, -2.24, 0.099, 9.27, 0.066, blue);
   box(0, 0.15, -2.36, 0.485, 1.06, 0.525, steel);
-  box(0, 6.847, -2.36, 0.24, 0.115, 0.29, light);
-  line([0, 5.82, -2.36], [0, 5.63, 0.37], 0.089, steel);
-  line([0, 6.62, -2.36], [0, 5.69, 0.13], 0.048, steel);
-  line([0, 4.31, -2.36], [0, 5.69, -0.48], 0.08, steel);
-  line([0, 5.67, 0], [0, 5.207, 0], 0.04, black);
+  box(0, 9.247, -2.36, 0.24, 0.115, 0.29, light);
+  line([0, 8.22, -2.36], [0, 8.03, 0.37], 0.089, steel);
+  line([0, 9.02, -2.36], [0, 8.09, 0.13], 0.048, steel);
+  line([0, 7.53, -2.36], [0, 8.09, -0.48], 0.08, steel);
+  line([0, 8.07, 0], [0, 7.607, 0], 0.04, black);
   const thick = detail ? 0.025 : 0.059;
-  box(0, 5.199, 0, 32, thick, thick, 0x312c29, 2);
+  box(0, 7.599, 0, 32, thick, thick, 0x312c29, 2);
   for (let i = 0; i < 8; i++) {
-    const height = (x) => 5.58 + 0.39 * Math.pow(Math.abs(x - 4) * 0.25 - 1, 2);
+    const height = (x) => 7.98 + 0.39 * Math.pow(Math.abs(x - 4) * 0.25 - 1, 2);
     line([-16 + 4 * i, height(i), 0], [-12 + 4 * i, height(i + 1), 0], thick * 0.88, blue);
-    if (i % 2 === 0) line([-16 + 4 * i, 5.2, 0], [-16 + 4 * i, height(i), 0], thick * 0.76, blue);
+    if (i % 2 === 0) line([-16 + 4 * i, 7.6, 0], [-16 + 4 * i, height(i), 0], thick * 0.76, blue);
   }
   for (let j = 0; j < 2; j++) box(0, 0.416 + j * 0.384, -2.288, 32, 0.039, 0.037, steel);
   if (detail) {
@@ -168,7 +168,7 @@ function span(detail) {
       line([x - 2, -1.56, -1.33], [x + 2, -1.56, 1.33], 0.105, steel);
       line([x - 2, -1.56, 1.33], [x + 2, -1.56, -1.33], 0.105, steel);
     }
-    for (let i = 0; i < 6; i++) box(0, 5.81, -2.04 + 0.067 * i, 0.175, 0.21, 0.03, black);
+    for (let i = 0; i < 6; i++) box(0, 8.21, -2.04 + 0.067 * i, 0.175, 0.21, 0.03, black);
     for (let i = 0; i < 16; i++) {
       const x = -15.92 + 2 * i;
       for (const side of [-1, 1]) {

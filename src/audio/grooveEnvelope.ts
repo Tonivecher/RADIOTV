@@ -21,8 +21,18 @@ export class GrooveEnvelope {
   private follower = new Float32Array(3);
   readonly bands = new Float32Array(3);
 
+  // Share the existing analysis with the panoramic scene without starting a second fetch.
+  rhythmData(time: number) {
+    return this.blocks.get(Math.floor(time / PART));
+  }
+
+  get liveLevel() {
+    return this.raw;
+  }
+
   private request(index: number) {
-    if (this.pending.has(index) || this.blocks.has(index) || performance.now() < this.retryAt) return;
+    if (this.pending.has(index) || this.blocks.has(index) || performance.now() < this.retryAt)
+      return;
     const controller = new AbortController();
     this.pending.set(index, controller);
     const timeout = setTimeout(() => controller.abort(), 9000);

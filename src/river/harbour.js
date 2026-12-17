@@ -151,7 +151,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     fleet.group.visible = s.visible;
     fleet.group.position.set(front, 0, 0);
     if (s.visible) {
-      fleet.update(s, fx.rate);
+      fleet.update(s, fx.rate, radio);
       lights.update(s);
     }
     bridge.update(x, front, fleet.length);

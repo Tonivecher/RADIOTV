@@ -50,6 +50,95 @@ function offset(t) {
   return cruise * t + gain * (integral(t, A, B) - integral(t, C, D));
 }
 
+// Two travelling portraits in a continuous orbit. The keys specify the
+// along-track distance and relative velocity, so the lens can coast at a
+// dancer's pace, then clear the wire before crossing the roof.
+function spline(keys, t) {
+  let i = 1;
+  while (i < keys.length - 1 && t > keys[i][0]) i++;
+  const [a, x, v] = keys[i - 1],
+    [b, y, w] = keys[i];
+  const h = b - a,
+    u = clamp((t - a) / h);
+  const p = h * (v + w) - 2 * (y - x),
+    q = 3 * (y - x) - h * (2 * v + w);
+  return [x + u * (h * v + u * (q + u * p)), v + (u * (2 * q + 3 * p * u)) / h];
+}
+function boundary(t) {
+  const a = (t + under) * angularSpeed;
+  const o = Math.PI / 2 - a + 0.24 * (1 - Math.cos(2 * a));
+  const v = cruise + gain * (smooth((t - A) / (B - A)) - smooth((t - C) / (D - C)));
+  return [
+    t,
+    lead + offset(t) - speed * t + longitudinal * Math.sin(o),
+    v - speed - longitudinal * Math.cos(o) * angularSpeed * (1 - 0.48 * Math.sin(2 * a)),
+  ];
+}
+const track = [
+  boundary(8.35),
+  [11.1, -13.6, -1.3],
+  [12.35, -15.08, -1.43],
+  [16, -41.8, -12.1],
+  [19.25, -85.35, -10.9],
+  [21.3, -96.8, -0.82],
+  [24, -98.4, -0.54],
+  [26, -100, -1.02],
+  boundary(27.5),
+];
+const nearKeys = [
+  [7, 23.6, 1.8],
+  [8.25, 23.9, -4.75],
+  [10.45, 7.27, -5.27],
+  [11.52, 4.54, -0.54],
+  [12.25, 4.23, -0.15],
+  [13, 4.68, 2.4],
+  [14.16, 7.96, 2.24],
+  [16.1, 0, -6.7],
+];
+const farKeys = [
+  [18, 9, 3],
+  [19, 10.5, -1],
+  [21.35, 4.91, -0.32],
+  [22.75, 4.79, 0.25],
+  [24.1, 6.42, 2.24],
+  [26, 18.55, 7.8],
+  [28, 30, 1.1],
+];
+// Independent pan and tilt prevent a whip when the camera crosses a corner.
+const panKeys = [
+  [6, 1.22, -0.25],
+  [7, 0.914, -0.352],
+  [8.35, 0.377, -0.384],
+  [9.4, 0.052, -0.235],
+  [10, -0.091, -0.283],
+  [11, -0.418, -0.345],
+  [12.2, -0.767, -0.21],
+  [13.2, -0.922, -0.162],
+  [14.55, -1.233, -0.26],
+  [16, -1.571, -0.172],
+  [18.55, -1.93, -0.15],
+  [21.35, -2.355, -0.044],
+  [23, -2.331, -0.022],
+  [24, -2.399, -0.14],
+  [25, -2.595, -0.205],
+  [26.6, -2.85, -0.179],
+  [28, -3.153, -0.226],
+  [29, -3.38, -0.228],
+];
+const tiltKeys = [
+  [7, -0.043, -0.021],
+  [8.65, -0.084, -0.014],
+  [10.65, -0.044, 0.003],
+  [12.4, -0.072, -0.037],
+  [15.9, -0.205, -0.002],
+  [19.15, -0.098, 0.041],
+  [21.6, 0.01, 0.025],
+  [22.75, 0.023, -0.006],
+  [25, -0.02, -0.015],
+  [27, -0.029, 0.001],
+  [28, -0.028, 0],
+];
+const blend = (a, b, t) => a + (b - a) * t;
 export function sequence() {
   const opening = 7.24;
   return (t, aspect, drag = 0, ambient = t) => {
@@ -69,14 +158,33 @@ export function sequence() {
     const dive = Math.exp(-11.8 * (1 - Math.cos(phase)));
     const radius = 27.5 + 6.5 * top + 5.5 * dive + 3.2 * Math.sin(phase + 2.4) + mobile * 3;
     const dx = longitudinal * Math.sin(orbit);
-    const cameraX = start + offset(age) + dx + hand.x;
-    const cameraZ = radius * Math.cos(orbit) + hand.z;
-    const cameraSpeed =
+    let cameraX = start + offset(age) + dx + hand.x;
+    let cameraZ = radius * Math.cos(orbit) + hand.z;
+    let cameraSpeed =
       cruise +
       gain * (smooth((age - A) / (B - A)) - smooth((age - C) / (D - C))) -
       longitudinal * Math.cos(orbit) * turn;
-    const eye = 3.55 + 10.1 * top - 9.32 * dive + 0.32 * Math.sin(phase * 2) + hand.y;
+    let eye = 3.55 + 10.1 * top - 9.32 * dive + 0.32 * Math.sin(phase * 2) + hand.y;
 
+    const front = smooth((age - 8.38) / 2.15) * (1 - smooth((age - 13.32) / 2.51));
+    const rear = smooth((age - 18.01) / 3.04) * (1 - smooth((age - 24.7) / 2.92));
+    const close = front + rear;
+    if (age > 8.35 && age < 27.5) {
+      const [x, v] = spline(track, age);
+      cameraX = trainX + x + hand.x;
+      cameraSpeed = speed + v;
+    }
+    const a = age < 16;
+    const pass = a
+      ? smooth((age - 7) / 1.52) * (1 - smooth((age - 13.97) / 1.9))
+      : smooth((age - 18) / 1.3) * (1 - smooth((age - 25.75) / 2.04));
+    if (pass) {
+      cameraZ = blend(
+        cameraZ,
+        (a ? 1 : -1) * (spline(a ? nearKeys : farKeys, age)[0] + mobile * 1.22) + hand.z,
+        pass
+      );
+    }
     // Look past the travelling centre to find the approaching cab. Continue
     // the same sight line across the clock wrap, including the empty span.
     const approach = wait ? age - LAP : age;
@@ -87,7 +195,7 @@ export function sequence() {
     const aim = Math.atan2(sightX, cameraZ);
     const delta = Math.atan2(Math.sin(aim - orbit), Math.cos(aim - orbit));
     const field = 38 + mobile * 2.6 + 7 * dive + 4 * top;
-    const angle =
+    let angle =
       orbit +
       delta * acquire +
       0.235 * dive -
@@ -95,7 +203,29 @@ export function sequence() {
       hand.yaw +
       drag * aspect * 0.44 * Math.tan((field * Math.PI) / 360);
     const distance = Math.hypot(dx + follow * acquire, cameraZ);
-    const pitch = Math.atan2(2.15 - eye, distance) * (0.73 - 0.47 * dive) + hand.tilt;
+    const key = smooth((age - 7) / 1.32) * (1 - smooth((age - 26.32) / 1.59));
+    const yaw = orbit + delta * acquire;
+    const panAt = (t) => {
+      const side = 0.113 * smooth((t - 9.61) / 2.16) * (1 - smooth((t - 12.31) / 2.81));
+      const far = -0.11 * smooth((t - 18) / 3.45) * (1 - smooth((t - 24.65) / 3.22));
+      return spline(panKeys, t)[0] + mobile * (side + far);
+    };
+    const lens =
+      (panAt(age - 0.46) +
+        4 * panAt(age - 0.23) +
+        6 * panAt(age) +
+        4 * panAt(age + 0.23) +
+        panAt(age + 0.46)) /
+      16;
+    angle += key * (lens - yaw);
+    const pitch =
+      blend(
+        Math.atan2(2.15 - eye, distance) * (0.73 - 0.47 * dive),
+        spline(tiltKeys, age)[0],
+        key
+      ) + hand.tilt;
+    const aimDistance = Math.hypot(cameraX - trainX + (a ? 11.2 : 92.2), cameraZ);
+    eye = blend(eye, 5.223 - Math.tan(pitch) * aimDistance + hand.y, close);
     return {
       index: number % 3,
       number,
@@ -113,7 +243,8 @@ export function sequence() {
       horizon: 0.514 + 0.045 * mobile,
       roll: hand.roll + 0.005 * Math.sin(2 * phase),
       arrival: smooth(age / 1.26) * smooth((LAP - GAP - age) / 0.35),
-      fov: field,
+      fov: field + close * (1 + mobile * 4),
+      close,
       overpass: top,
     };
   };
