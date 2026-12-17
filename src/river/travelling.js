@@ -225,7 +225,7 @@ export function sequence() {
         key
       ) + hand.tilt;
     const aimDistance = Math.hypot(cameraX - trainX + (a ? 11.2 : 92.2), cameraZ);
-    eye = blend(eye, 5.223 - Math.tan(pitch) * aimDistance + hand.y, close);
+    eye = blend(eye, 5.147 - Math.tan(pitch) * aimDistance + hand.y, close);
     return {
       index: number % 3,
       number,
@@ -243,7 +243,8 @@ export function sequence() {
       horizon: 0.514 + 0.045 * mobile,
       roll: hand.roll + 0.005 * Math.sin(2 * phase),
       arrival: smooth(age / 1.26) * smooth((LAP - GAP - age) / 0.35),
-      fov: field + close * (1 + mobile * 4),
+      // Ease into a longer lens for the two portraits without touching the rail path.
+      fov: field - front * (3.4 - mobile * 1.8) - rear * (6.85 - mobile * 2.5),
       close,
       overpass: top,
     };

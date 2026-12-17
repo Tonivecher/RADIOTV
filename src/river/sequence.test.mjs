@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { readCompany, dancer } from './company.js';
 import { Group, Vector3 } from 'three';
 import { pulseGrid, beatClock } from './beat.js';
 import { boothX, clearance, floorHeight, roofStudios } from './booth.js';
@@ -263,3 +266,97 @@ for (let pass = 0; pass < 7; pass++) {
 booths.dispose();
 assert(cars.every((c) => c.children.length === 0));
 console.log('Seven dancers: glass, footing, equipment, actor changes and disposal checked');
+
+// Exercise the shipped asset separately from the procedural fallback above.
+const packed = gunzipSync(readFileSync(new URL('./cast/company.bin', import.meta.url)));
+const bytes = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength);
+assert.throws(() => readCompany(bytes.slice(0, 100)), /Truncated/);
+const company = readCompany(bytes);
+const { position, surface, joints, weights } = company.mesh.attributes;
+const soles = [];
+for (let i = 0; i < position.count; i++) {
+  const w = weights.getX(i) + weights.getY(i) + weights.getZ(i) + weights.getW(i);
+  assert(Math.abs(w - 1) < 1e-6, 'invalid skin weights');
+  if (surface.getX(i) === 4) soles.push(i);
+}
+assert(soles.length > 0 && company.tracks.length === 4);
+const poses = new Set(),
+  looks = new Set();
+const probe = new Vector3(),
+  part = new Vector3();
+for (let id = 0; id < 7; id++) {
+  const actor = dancer(id, company, {});
+  assert.equal(actor.mesh.geometry, company.mesh);
+  looks.add(actor.mesh.material.uniforms.portrait.value);
+  actor.update(0, 0.8, 0.2, 0);
+  poses.add(actor.rig[5].elements.join(','));
+  if (id < 4) {
+    // Include fractional sample times and the closure of every individual take.
+    const beats = company.tracks[id].size / company.rate;
+    for (let i = 0; i <= beats * 3; i++) {
+      const beat = i / 3 + 0.046;
+      actor.update(beat, 0.82, 0.4, 0);
+      const points = i % 12 === 0 ? null : soles;
+      let min = Infinity;
+      for (let j = 0; j < (points?.length ?? position.count); j++) {
+        const key = points ? points[j] : j;
+        probe.set(0, 0, 0);
+        const start = key * 22;
+        for (let l = 0; l < 4; l++) {
+          const w = weights.array[start + 18 + l];
+          if (w === 0) break;
+          part.fromBufferAttribute(position, key).multiplyScalar(0.0001);
+          probe.addScaledVector(
+            part.applyMatrix4(actor.rig[joints.array[start + 14 + l]]),
+            w / 255
+          );
+        }
+        probe.multiply(actor.mesh.scale);
+        assert(
+          probe.y < clearance - 0.04 && probe.x ** 2 + probe.z ** 2 < 1.32 ** 2,
+          'cast outside cabin'
+        );
+        min = Math.min(min, probe.y);
+      }
+      assert(min > -0.006 && min < 0.014, 'heel contact ' + id + ' ' + beat + ' ' + min);
+    }
+    const lastPose = actor.rig.map((m) => m.clone());
+    actor.update(0.046, 0.82, 0.4, 0);
+    for (let j = 0; j < actor.rig.length; j++) {
+      assert(
+        actor.rig[j].elements.every((v, k) => Math.abs(v - lastPose[j].elements[k]) < 1e-5),
+        'dance loop seam'
+      );
+    }
+  }
+  actor.dispose();
+}
+assert.equal(looks.size, 6);
+assert.equal(poses.size, 7);
+let released = 0;
+const ensemble = roofStudios(
+  cars,
+  { arrival: { value: 1 } },
+  {
+    castAssets: {
+      ...company,
+      dispose() {
+        released++;
+        company.mesh.dispose();
+      },
+    },
+  }
+);
+for (let i = 0; i < 7; i++) {
+  ensemble.update({ number: i, arrival: 1 }, 2.75, { bass: 0.8, mid: 0.4 });
+  const actors = cars.map((car) =>
+    car.children[0].children.find((el) => el.geometry === company.mesh)
+  );
+  assert(actors.every(Boolean) && new Set(actors).size === 7);
+}
+ensemble.dispose();
+assert.equal(released, 1);
+assert(cars.every((c) => !c.children.length));
+console.log(
+  'Roof portraits: six looks, seven dancers, four motion loops, shoe contact and shared mesh verified'
+);

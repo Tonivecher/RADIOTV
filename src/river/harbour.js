@@ -98,7 +98,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     disposeGulls = gulls(scene, u);
   const bridge = createBridge(scene, u, invalidate),
     city = createCity(scene, u),
-    fleet = createFleet(scene, u);
+    fleet = createFleet(scene, u, invalidate);
   const river = createRiver(scene, u),
     lights = lamps(fleet),
     post = lens(renderer, u);

@@ -169,7 +169,7 @@ function pose(mesh, i, distance) {
   mesh.updateMatrix();
 }
 
-export function createFleet(scene, light) {
+export function createFleet(scene, light, invalidate) {
   const group = new T.Group();
   group.name = 'Electric multiple unit';
   const [cab, car, gear] = bodies(count, pitch),
@@ -200,7 +200,7 @@ export function createFleet(scene, light) {
   fixed.name = 'Bogie frames and current collectors';
   fixed.matrixAutoUpdate = false;
   group.add(fixed);
-  const studios = roofStudios(coaches, light);
+  const studios = roofStudios(coaches, light, { invalidate });
   const sparks = wheelSparks(group, pitch);
   scene.add(group);
   return {

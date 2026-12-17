@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { Batch } from './coach.js';
 import { performer } from './performer.js';
+import { dancer, loadCompany } from './company.js';
 
 export const boothX = 11.2;
 export const floorHeight = 4.266,
@@ -159,7 +160,7 @@ const tones = [
   [0.41, 0.84, 0.83],
   [1, 0.71, 0.37],
 ];
-export function roofStudios(coaches, light) {
+export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
   const structure = pavilion(),
     panel = new T.BoxGeometry(deckWidth, clearance, deckDepth);
   const rooms = coaches.map((car, i) => {
@@ -189,13 +190,38 @@ export function roofStudios(coaches, light) {
     const windows = new T.Mesh(panel, glassMat);
     windows.position.y = clearance * 0.5;
     windows.renderOrder = 9;
-    const actor = performer(i, uniforms);
+    const actor = castAssets ? dancer(i, castAssets, uniforms) : performer(i, uniforms);
     room.add(new T.Mesh(structure, frameMat), actor.mesh, windows);
     car.add(room);
     return { actor, frameMat, glassMat, room, uniforms };
   });
   const shoe = new T.Vector3();
-  let cast = -1;
+  let cast = -1,
+    company = castAssets;
+  const controller = new AbortController();
+  if (!company && typeof window !== 'undefined') {
+    // The light rig also covers offline, unsupported decoders and failed requests.
+    loadCompany(controller.signal)
+      .then((result) => {
+        if (!result) return;
+        if (controller.signal.aborted) {
+          result.dispose();
+          return;
+        }
+        company = result;
+        rooms.forEach(({ actor, uniforms }, i) => {
+          const replacement = dancer(i, company, uniforms);
+          actor.mesh.parent.add(replacement.mesh);
+          actor.mesh.removeFromParent();
+          actor.dispose();
+          rooms[i].actor = replacement;
+        });
+        invalidate?.();
+      })
+      .catch(() => {
+        /* Keep the lightweight cast if the radio is on a weak connection. */
+      });
+  }
   return {
     update(s, beat, r) {
       // Change the pairing only in the seven-second interval between trains.
@@ -221,21 +247,25 @@ export function roofStudios(coaches, light) {
         const look = i < 2 ? -0.31 : Math.PI + 0.54;
         actor.update(beat, energy, accent, look);
         for (const side of [0, 1]) {
-          shoe
-            .set(0, -0.08, 0.04)
-            .applyMatrix4(actor.rig[9 + side * 6])
-            .applyQuaternion(actor.mesh.quaternion);
+          if (actor.feet) shoe.copy(actor.feet[side]);
+          else
+            shoe
+              .set(0, -0.08, 0.04)
+              .applyMatrix4(actor.rig[9 + side * 6])
+              .applyQuaternion(actor.mesh.quaternion);
           uniforms.feet.value.setComponent(side * 2, shoe.x).setComponent(side * 2 + 1, shoe.z);
         }
       }
     },
     dispose() {
+      controller.abort();
       for (const x of rooms) {
         x.room.removeFromParent();
         x.actor.dispose();
         x.frameMat.dispose();
         x.glassMat.dispose();
       }
+      company?.dispose();
       panel.dispose();
       structure.dispose();
     },
