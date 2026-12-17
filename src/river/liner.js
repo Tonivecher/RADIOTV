@@ -101,6 +101,14 @@ const fragment = `
         vec2 drift=floorUV+vec2(cos(time*.44),sin(time*.37))*2.45;
         float gobo=pow(.5+.5*cos(atan(drift.y,drift.x)*10.+time*.42+length(drift)),5.);
         c+=pool*(blue*.16*gobo+.077*disc*arc)*level;
+        // Broad moving pools under the two outer stage lights.
+        vec2 sweep=vec2(1.5*cos(time*.44),2.75*sin(time*.83));
+        vec2 left=floorUV-sweep+vec2(.45,2.4);
+        vec2 right=floorUV+sweep-vec2(.45,2.4);
+        vec3 wash=vec3(.16,.71,1.)*exp(-dot(left,left)*.32)
+                 +vec3(1.,.092,.27)*exp(-dot(right,right)*.27);
+        c+=wash*pool*(.16+.38*night)*(.57+.23*bands.x+.19*bands.y);
+
         vec2 seats=vec2(max(0.,abs(local.x+25.15)-6.71),abs(local.z)-8.38);
         c*=1.-.53*exp(-dot(seats,seats)*.83);
         c*=1.-.34*exp(-abs(length((local.xz+vec2(31.69,0.))/vec2(2.4,4.52))-1.)*7.);
@@ -191,12 +199,14 @@ function clubLights(group, uniforms) {
    varying vec3 p,n;
    varying float h,id;
    uniform vec3 bands,disc;
-   uniform float night;
+   uniform float night,time;
    void main(){
      float edge=clamp(dot(normalize(n),normalize(cameraPosition-p)),0.,1.);
-     vec3 light=mix(vec3(.27,.76,.98),.73*disc+.27*vec3(1.,.64,.29),id);
+     float shift=.5+.5*sin(.59*time);
+     vec3 rose=mix(vec3(1.,.125,.34),disc,.27+.34*shift);
+     vec3 light=mix(mix(vec3(.13,.83,1.),vec3(.48,.39,1.),shift),rose,id);
      float glow=pow(h,2.2)*.46+.184*h;
-     gl_FragColor=vec4(light,glow*sqrt(edge)*(.48+.65*night+.36*bands.y));
+     gl_FragColor=vec4(light,glow*sqrt(edge)*(.53+.68*night+.46*bands.y+.26*bands.x));
    }`,
     }),
     6
@@ -262,7 +272,7 @@ function clubLights(group, uniforms) {
         dir.set(
           -7.3 - 2.12 * Math.cos(time * 0.44 + i * 1.3),
           -3.86,
-          2.23 * Math.sin(time * 0.49 + i * 0.86) + z * 0.43
+          (2.84 + 0.92 * Math.sin(time * 0.58)) * Math.sin(time * 0.83 + i * 0.86) + z * 0.43
         );
         head.scale.set(1.03, dir.length(), 1.03);
         head.quaternion.setFromUnitVectors(down, dir.normalize());

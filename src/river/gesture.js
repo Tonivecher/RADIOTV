@@ -269,6 +269,10 @@ export function handGesture(id, mesh, bind, rig) {
       dispose() {},
     };
   }
+  return smokingGesture(mesh, bind, rig, 18.19, 7.62);
+}
+
+export function smokingGesture(mesh, bind, rig, cycle, delay) {
   const side = -1;
   const shoulder = side > 0 ? 11 : 24;
   const elbow = shoulder + 1,
@@ -307,8 +311,6 @@ export function handGesture(id, mesh, bind, rig) {
     from = new Vector3(),
     to = new Vector3();
   const base = new Vector3(0, 1, 0);
-  const cycle = 18.19;
-  const delay = 7.62;
   mesh.add(prop, mist.cloud);
   const previous = [new Quaternion(), new Quaternion(), new Quaternion()];
   let lastTime = -Infinity;
@@ -377,7 +379,7 @@ export function handGesture(id, mesh, bind, rig) {
     lastTime = t;
     for (let i = 0; i < 3; i++) previous[i].setFromRotationMatrix(rig[shoulder + i]);
     const exhale = smooth(time, 1.16, 1.43) * (1 - smooth(time, 1.87, 2.22));
-    mesh.material.uniforms.breath.value.set(heat, exhale);
+    mesh.material.uniforms.breath?.value.set(heat, exhale);
     articulate(t, mix);
     if (!prop.visible) return;
     prop.position.copy(grip).applyMatrix4(rig[wrist]);

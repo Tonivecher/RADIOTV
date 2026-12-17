@@ -2,6 +2,9 @@ import * as T from 'three';
 import { castFiles, danceTrack } from './company.js';
 import { performer } from './performer.js';
 import { Batch } from './coach.js';
+import { smokingGesture } from './gesture.js';
+import { partyMotion } from './partyMotion.js';
+import { partyEffects } from './partyEffects.js';
 import { floor } from './linerModel.js';
 
 // Seven adult Microsoft Rocketbox meshes (cast/LICENSE.txt). Skin weights
@@ -49,6 +52,7 @@ const vertex = `
   attribute vec4 weights,joints;
   attribute float cloth;
   uniform mat4 rig[42];
+  uniform float time,style,variant,energy;
   varying vec2 tex;
   varying float part;
   varying vec3 normalW,world,rest;
@@ -56,7 +60,14 @@ const vertex = `
     mat4 skin=rig[int(joints.x)]*weights.x+rig[int(joints.y)]*weights.y+
               rig[int(joints.z)]*weights.z+rig[int(joints.w)]*weights.w;
     rest=position*.0001;
-    vec4 p=modelMatrix*skin*vec4(rest,1.);
+    vec3 cut=rest;
+    if(style<4. && cloth>.5 && cloth<2.5){
+      float ends=(1.-smoothstep(1.34,1.64,rest.y))*(1.-smoothstep(-.156,-.091,rest.z));
+      float gust=time*(3.52+.37*style)+variant*1.73+rest.y*8.6;
+      cut.x+=ends*(.018+.016*energy)*sin(gust);
+      cut.z-=ends*.014*(.72+sin(gust*.84));
+    }
+    vec4 p=modelMatrix*skin*vec4(cut,1.);
     world=p.xyz;
     normalW=mat3(modelMatrix)*mat3(skin)*(normal-128.);
     tex=uv; part=cloth;
@@ -68,25 +79,125 @@ const fragment = `
   varying float part;
   varying vec3 normalW,world,rest;
   uniform sampler2D wardrobe;
-  uniform float night,time,energy,variant;
+  uniform float night,time,energy,variant,style;
   uniform vec3 tint,sun,warm,disc;
   void main(){
     vec4 diffuse=texture2D(wardrobe,tex);
-    if(part>1.5 && diffuse.a<.45)discard;
+    if(part>1.5 && part<2.5 && diffuse.a<.45)discard;
     vec3 n=normalize(normalW),v=normalize(cameraPosition-world);
     vec3 c=diffuse.rgb;
-    // Leave faces, arms and hands alone when varying a shirt or a dress.
-    float skin=smoothstep(.04,.19,c.r-c.b)*smoothstep(.24,.58,c.r)*smoothstep(.01,.08,c.r-c.g);
-    float clothing=(1.-skin)*(1.-step(.5,part))*smoothstep(.69,.94,rest.y);
+    // Tailor the clothes in bind space. Hems and piping follow the skin
+    // through every captured pose, independent of the viewing angle.
+    float x=abs(rest.x),y=rest.y;
+    float skin=0.,shine=.06,glow=0.;
+    vec3 coal=vec3(.048,.046,.078);
+    vec3 metal=vec3(.98,.84,.59);
     float value=dot(c,vec3(.29,.57,.14));
-    c=mix(c,tint*(.18+1.09*value),clothing*.93);
-    float hair=step(1.5,part);
-    float lift=smoothstep(.15,.43,value);
-    vec3 dye=mix(vec3(.33,.19,.09),vec3(.09,.043,.027),fract(variant*.38));
-    c=mix(c,dye*(.54+lift),hair*step(.5,variant)*.71);
-    if(part<.5 && variant>2.5 && value<.46){
-      float pattern=.5+.5*cos(rest.z*38.+4.*sin(55.*rest.x)+rest.y*62.);
-      c+=clothing*vec3(.096,.081,.072)*smoothstep(.76,.99,pattern);
+    vec3 tone=vec3(.78,.515,.363);
+    if(style==0.||style==2.||style==4.)tone=vec3(.834,.576,.445);
+    if(style==5.)tone=vec3(.537,.296,.183);
+    if(style==6.)tone=vec3(.393,.205,.135);
+    float front=smoothstep(-.006,.052,rest.z);
+    if(part<.5){
+      float seams=0.;
+      float shade=.875+.23*value;
+      float waist=1.008+.015*cos(19.*rest.x);
+      float shoulder=1.-smoothstep(.145,.173,x);
+      float torso=1.-smoothstep(.193,.24,x);
+      float inside=smoothstep(.096,.153,x);
+      float leg=(1.-step(waist,y))*torso;
+      if(style<3.5){
+        float crop=1.157+.014*sin(22.*rest.x+variant);
+        float neck=1.328+.022*cos(29.*x);
+        float strap=1.-smoothstep(.007,.012,abs(x-.101));
+        if(style==1.){neck=1.352-.047*front;strap=0.;}
+        if(style==2.){neck=1.342+rest.x*.58;strap=0.;crop+=.042*rest.x;}
+        if(style==3.){neck=1.325+.06*x;strap=1.-smoothstep(.014,.019,abs(x-.125+.32*(y-1.304)));}
+        float top=step(crop,y)*max(1.-step(neck,y),strap)*shoulder;
+        float piping=1.-smoothstep(.004,.012,abs(y-crop-.012));
+        float bottom=leg;
+        if(style!=2.)bottom*=step(style==1.?.691:.762,y);
+        float boot=1.-step(style==1.?.125:style==2.?.144:.429,y);
+        skin=(1.-max(bottom,boot))*(1.-top);
+        vec3 shorts=mix(coal,tint,.085);
+        if(style==2.)shorts=mix(coal,tint,.32);
+        if(style==0.&&variant>1.5)shorts=vec3(.74,.795,.87);
+        float trim=step(waist-.041,y)*bottom;
+        float band=smoothstep(.755,.77,y)*(1.-smoothstep(.788,.796,y))*bottom;
+        if(style==1.)band=step(.69,y)*(1.-step(.726,y))*bottom;
+        if(style==2.){
+          float line=1.-smoothstep(.006,.01,abs(rest.z+.03));
+          band=line*smoothstep(.132,.169,x)*smoothstep(.153,.21,y)*bottom;
+        }
+        vec3 suit=tint;
+        if(style==3.)suit=mix(coal,tint,.16);
+        if(variant==3.&&style!=3.)suit=mix(suit,metal,.29);
+        if(variant==1.||variant==4.){
+          float slash=1.-smoothstep(.006,.011,abs(y-1.246-.59*rest.x));
+          suit=mix(suit,coal,.84*slash);
+        }
+        if(style==1.)suit*=.86+.14*cos((x+.113*y)*219.);
+        c=mix(shorts,suit,top);
+        c=mix(c,mix(coal,tint,.23),trim);
+        seams=max(piping*top,band);
+        if(style==3.)seams=max(seams,strap*top);
+        c=mix(c,style==3.?tint:metal,.9*seams);
+        vec3 leather=variant>2.?vec3(.77,.78,.86):coal;
+        c=mix(c,leather,boot);
+        c*=shade;
+        float navel=exp(-10600.*dot(vec2(x,y-1.082),vec2(x,y-1.082)))*front;
+        tone*=1.-.153*exp(-780.*pow(abs(y-1.16),2.))*torso-.42*navel;
+        tone*=1.-.16*exp(-900.*pow(abs(y-1.38),2.))*inside*front;
+        c=mix(c,tone*(.965+.035*shade),skin);
+        shine=.058*skin+top*.43+.29*seams+.24*boot+.16*bottom;
+      }else{
+        float jersey=step(waist,y);
+        float tank=step(x,.118+.051*(1.-smoothstep(1.15,1.34,y)));
+        float neck=1.314+.14*smoothstep(.014,.107,x);
+        float top=tank*step(y,neck);
+        if(style==4.&&variant>1.)top=1.-smoothstep(.249,.266,x);
+        if(style==5.)top=0.;
+        if(style==6.&&variant>1.)top=1.-smoothstep(.19,.213,x);
+        float hem=style==5.?.624:0.;
+        float sock=step(y,style==5.?.254:.083);
+        float cuff=1.-smoothstep(.009,.021,abs(y-.244));
+        float pants=(1.-jersey)*step(hem,y)*torso;
+        skin=(1.-pants)*(1.-sock)*(1.-top*jersey);
+        vec3 cargo=mix(coal,tint,style==5.?.66:.125);
+        float tape=smoothstep(.135,.172,x)*step(.15,y)*pants*(1.-smoothstep(.017,.027,abs(rest.z+.027)));
+        cargo=mix(cargo,tint,.64*tape);
+        cargo*=.62+.58*value;
+        float belt=step(waist-.035,y)*pants;
+        cargo=mix(cargo,coal,belt);
+        float straps=step(.087,x)*step(1.38,y);
+        vec3 vest=mix(tint,coal,style==6.?.84:.19);
+        vest=mix(vest,tint,step(1.234,y)*step(y,1.281)*front+straps);
+        float rib=exp(-2300.*pow(abs(y-neck),2.))*top;
+        c=mix(cargo,vest*shade+rib*.23,jersey);
+        c=mix(c,vec3(.785,.799,.838)-.64*cuff,sock);
+        c=mix(c,mix(tint,coal,.33+.5*step(.044,y)),step(y,.112));
+        float muscle=front*torso*(.142*exp(-1450.*pow(abs(y-1.245),2.))+.161*exp(-900.*x*x));
+        tone*=1.-muscle-.093*front*exp(-2860.*pow(abs(y-1.094),2.));
+        c=mix(c,tone*(.965+.035*shade),skin);
+        shine=.092+.11*(1.-skin);
+      }
+    }else if(part<2.5){
+      float hair=step(1.5,part);
+      if(style==5.)c*=vec3(.658,.544,.476);
+      if(style==6.)c*=vec3(.88,.81,.76);
+      if(style==3.)c*=vec3(1.,.945,.873);
+      skin=1.-hair;
+      vec3 dye=mix(vec3(.091,.046,.037),vec3(.91,.67,.413),step(2.5,variant));
+      if(style==0.)dye=mix(vec3(.855,.663,.432),tint,variant==1.?.55:0.);
+      if(style==6.)dye=coal;
+      c=mix(c,dye*(.58+.6*value),hair*.68);
+      shine=.061;
+    }else{
+      c=coal;
+      if(part>3.5&&part<4.5){c=metal;shine=.89;}
+      if(part>4.5&&part<5.5){c=tint;glow=.55+.19*energy;}
+      if(part>5.5&&part<6.5){c=mix(coal,tint,.27+.115*n.y);shine=1.04;}
+      if(part>6.5)c=tone;
     }
     vec3 key=normalize(vec3(.48,.79,-.56)),rim=normalize(vec3(-.69,.55,.42));
     float spec=pow(max(0.,dot(n,normalize(key+v))),27.);
@@ -95,7 +206,9 @@ const fragment = `
     float spill=.55+.34*sin(world.z*.83+time*1.14)+energy*.31;
     vec3 lit=vec3(.42,.43,.48)+warm*max(0.,dot(n,sun))*(.63-.37*night)
       +gold*max(0.,dot(key,n))*.59+teal*max(0.,dot(rim,n))*spill;
-    c=c*lit+gold*spec*(.08+skin*.096)+edge*(teal*spill+gold*.34)*.51;
+    vec3 uv=mix(vec3(1.,.135,.36),vec3(.24,.313,1.),.5+.5*sin(.7*time+world.x*.722));
+    lit+=uv*max(0.,dot(n,rim))*(.36+.5*energy);
+    c=c*(lit+glow)+gold*spec*shine+edge*(teal*spill+uv*.415+gold*.24)*(.38+.45*shine);
     c+=disc*(.11+.18*night)*max(0.,-n.x)*spill;
     float wash=.5+.5*sin(time*.78+world.z*.97);
     c+=mix(teal,gold,wash)*(.07+.17*energy)*max(0.,n.y)*(.31+night);
@@ -110,6 +223,8 @@ export function guestList() {
   const add = (x, z, heading, level = floor) => {
     const i = list.length;
     list.push({
+      index: i,
+      role: level === floor ? 'dance' : 'balcony',
       x,
       y: level,
       z,
@@ -134,8 +249,44 @@ export function guestList() {
     for (let i = 0; i < 3; i++)
       add(-12.22 + 0.46 * Math.cos(i), side * (4.15 + 1.39 * i), -1.6 - 0.61 * side, 8.79);
   }
+  // Small groups by the bars and sofas. Toe out instead of facing dead-on so that
+  // guests can look from their partner to the dance floor mid-conversation.
+  let drink = 0;
+  function couple(x, z, dx, dz, side, offset, styles, seat = false) {
+    const length = Math.hypot(dx, dz);
+    for (const dir of [1, -1]) {
+      const second = dir === -1;
+      const hand = (seat ? 1 : -1) * side * dir;
+      const yaw = seat
+        ? (side === 1 ? Math.PI : 0) - 0.46 * hand
+        : Math.atan2(dx * dir, dz * dir) + 0.14 * hand;
+      add(x - dir * dx * 0.5, z - dir * dz * 0.5, yaw);
+      Object.assign(list.at(-1), {
+        role: 'lounge',
+        drink,
+        seat,
+        style: styles[+second],
+        hand,
+        offset,
+        second,
+        smoking: drink === 1,
+        toast: new T.Vector3(
+          x - (dir * 0.052 * dx) / length,
+          floor + 1.346,
+          z - (dir * 0.052 * dz) / length
+        ),
+      });
+      drink++;
+    }
+  }
+  for (const s of [1, -1]) {
+    couple(-27.06, s * 5.53, 0.28, s * 1.072, s, s === 1 ? -1.99 : 5.11, s === 1 ? [2, 3] : [0, 6]);
+    couple(-17.72, s * 5.91, -0.165, s * 1.13, s, s === 1 ? 8.23 : 2.86, s === 1 ? [6, 1] : [2, 4]);
+    couple(-25.15, s * 8.024, 1.32, 0, s, 8 + 4.25 * s, s === 1 ? [4, 1] : [5, 3], true);
+    couple(-20.3, s * 8.01, 1.32, 0, s, 6 + 3.46 * s, s === 1 ? [0, 5] : [1, 2], true);
+  }
   add(-15.93, 0, -Math.PI / 2, 5.318);
-  Object.assign(list.at(-1), { style: 4, take: 6, scale: 1.04 });
+  Object.assign(list.at(-1), { role: 'dj', style: 6, take: 6, scale: 1.04 });
   // Vary the grouping nearest the lens so that identical outfits do not
   // stand side by side or obscure the sightline to the mixing desk.
   [2, 4, 1, 5, 2, 0, 3].forEach((style, i) => {
@@ -143,13 +294,30 @@ export function guestList() {
   });
   list[27].style = 4;
   list[17].style = 6;
+  for (const [a, b] of [
+    [1, 8],
+    [4, 5],
+    [11, 18],
+    [15, 16],
+    [22, 29],
+    [23, 24],
+    [26, 33],
+    [31, 32],
+  ]) {
+    const u = list[a],
+      v = list[b];
+    u.heading = Math.atan2(v.x - u.x, v.z - u.z);
+    v.heading = u.heading + Math.PI;
+    u.partner = v.partner = true;
+    v.phase = u.phase + 0.235;
+  }
   list[30].heading = -0.52;
-  list[31].heading = 2.53;
-  list[33].heading = -1.24;
+  list[28].heading = 2.28;
+  list[34].heading = -1.87;
   return list;
 }
 
-const shirts = [0xf1d7aa, 0x337476, 0xb33540, 0x393e58, 0xdf784a, 0xe8edec, 0x4d889e, 0x693957];
+const shirts = [0x41ebd2, 0xe9f395, 0xff3d62, 0xa284ff, 0xff7435, 0xecf3ff, 0x37a6ff, 0xf24dba];
 // Project the main joints onto the deck. A single instanced pass paints
 // soft shadows for the whole party, including the feet and moving forearms.
 const limbs = [
@@ -322,6 +490,7 @@ export function deckParty(parent, light, invalidate) {
   parent.add(group);
   const spots = guestList();
   const shadows = deckShadows(spots.length);
+  const effects = partyEffects(group, spots.filter((s) => s.role === 'lounge').length);
   group.add(shadows.mesh);
   const controller = new AbortController();
   let atlas,
@@ -351,6 +520,7 @@ export function deckParty(parent, light, invalidate) {
   }
   function clear() {
     for (const actor of actors) {
+      if (!actor) continue;
       actor.mesh.removeFromParent();
       actor.dispose();
     }
@@ -361,8 +531,11 @@ export function deckParty(parent, light, invalidate) {
     fallback = !(company && shapes);
     // During download, build the procedural wardrobe only once per style.
     const shared = [];
+    const motion = fallback ? null : partyMotion(company.bind);
     actors = spots.map(({ x, y, z, style, take, scale }, i) => {
       let actor;
+      const spot = spots[i];
+      if (fallback && spot.seat) return null;
       if (fallback) {
         actor = performer(style, { ...light, energy, arrival: { value: 1 } }, shared[style]);
         shared[style] = actor.mesh.geometry;
@@ -383,23 +556,34 @@ export function deckParty(parent, light, invalidate) {
             rig: { value: rig },
             tint: { value: tint },
             variant: { value: Math.floor(i / 7) % 5 },
+            style: { value: style },
             wardrobe: { value: atlas },
             energy,
           },
         });
         const mesh = new T.Mesh(shapes[style], material);
-        const mixer = i === spots.length - 1 ? mixDesk(mesh, company.bind, rig) : null;
+        const smoke = spot.smoking ? smokingGesture(mesh, company.bind, rig, 16, 5.25) : null;
+        const mixer = spot.role === 'dj' ? mixDesk(mesh, company.bind, rig) : null;
         actor = {
           mesh,
-          update(beat, level, accent, heading) {
-            sample(beat);
-            if (mixer) return mixer.update(beat);
-            mesh.rotation.y =
-              heading +
-              0.165 * Math.sin(beat * 0.41 + style) +
-              0.076 * level * Math.cos(beat * 1.57);
+          update(groove, level, accent, heading, beat, distance) {
+            if (spot.role === 'lounge') {
+              const centre = motion.lounge(rig, mesh, spot, light.time.value, beat);
+              effects.place(spot.drink, mesh, centre);
+              smoke?.update(light.time.value, distance, 0, 0);
+              return;
+            }
+            sample(groove);
+            if (mixer) mixer.update(groove);
+            else
+              mesh.rotation.y =
+                heading +
+                0.165 * Math.sin(groove * 0.41 + style) +
+                0.076 * level * Math.cos(beat * 1.57);
+            motion.dance(rig, mesh, spot, beat, level, accent);
           },
           dispose() {
+            smoke?.dispose();
             mixer?.dispose();
             material.dispose();
           },
@@ -408,7 +592,7 @@ export function deckParty(parent, light, invalidate) {
       actor.mesh.position.set(x, y + 0.008, z);
       actor.mesh.scale.setScalar(scale * (style >= 4 ? 1.054 : 1));
       if (style >= 4) actor.mesh.scale.x *= 1.061;
-      actor.mesh.name = i === spots.length - 1 ? 'DJ' : 'Deck guest ' + (i + 1);
+      actor.mesh.name = spot.role === 'dj' ? 'DJ' : 'Deck guest ' + (i + 1);
       group.add(actor.mesh);
       return actor;
     });
@@ -424,11 +608,14 @@ export function deckParty(parent, light, invalidate) {
       for (let i = 0; i < actors.length; i++) {
         const { y, phase, heading } = spots[i];
         const who = actors[i];
+        if (!who) continue;
         const sway = Math.sin(0.14 * beat + i * 2.72);
         const groove = beat + phase + 0.083 * sway + 0.052 * Math.sin(Math.PI * beat + phase);
-        who.update(groove, energy.value, pulse, heading + 0.33 * sway);
+        const turn = spots[i].partner ? 0.57 * Math.sin(0.82 * beat + phase) : 0.383 * sway;
+        who.update(groove, energy.value, pulse, heading + turn, beat, distance);
         shadows.cast(who, fallback ? null : company.bind, y);
       }
+      effects.update(beat, !fallback, distance);
       shadows.flush();
     },
     dispose() {
@@ -436,6 +623,7 @@ export function deckParty(parent, light, invalidate) {
       clear();
       shapes?.forEach((g) => g.dispose());
       atlas?.dispose();
+      effects.dispose();
       shadows.dispose();
       group.removeFromParent();
     },

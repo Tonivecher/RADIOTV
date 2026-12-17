@@ -4,8 +4,10 @@ import { readDeck, guestList, deckParty } from './deck.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { readCompany, dancer } from './company.js';
-import { Group, Vector3 } from 'three';
+import { partyMotion } from './partyMotion.js';
+import { smokingGesture } from './gesture.js';
+import { readCompany, danceTrack, dancer } from './company.js';
+import { Group, Mesh, Vector3 } from 'three';
 import { harbourTraffic } from './traffic.js';
 import { pulseGrid, beatClock } from './beat.js';
 import { boothX, clearance, floorHeight, roofStudios } from './booth.js';
@@ -747,13 +749,89 @@ const buffer = deckBytes.buffer.slice(
 assert.throws(() => readDeck(buffer.slice(0, 40)), /Bad guest/);
 const guests = readDeck(buffer);
 const places = guestList();
-assert.equal(places.length, 42);
+assert.equal(places.length, 58);
+assert.equal(places.filter((p) => p.seat).length, 8);
+assert.equal(places.filter((p) => p.role === 'lounge').length, 16);
 assert.equal(new Set(places.map((p) => p.style)).size, 7);
 assert.equal(new Set(places.map((p) => p.take)).size, 7);
 for (const [i, p] of places.entries()) {
   for (const other of places.slice(i + 1)) {
     assert(Math.hypot(p.x - other.x, p.y - other.y, p.z - other.z) > 1.02, 'guest spacing');
   }
+}
+assert.equal(places.filter((p) => p.smoking).length, 1);
+assert.equal(places.filter((p) => p.partner).length, 16);
+assert.equal(places.filter((p) => p.role === 'dance').length, 35);
+const movement = partyMotion(company.bind);
+const positionAt = (rig, i) =>
+  new Vector3()
+    .fromArray(company.bind, 3 * i)
+    .multiplyScalar(0.0001)
+    .applyMatrix4(rig[i]);
+for (const spot of places.filter((p) => p.role === 'lounge')) {
+  const { rig } = danceTrack(company, spot.take);
+  const model = new Mesh(guests[spot.style], { uniforms: {} });
+  model.position.set(spot.x, spot.y + 0.008, spot.z);
+  model.scale.setScalar(spot.scale * (spot.style >= 4 ? 1.054 : 1));
+  if (spot.style >= 4) model.scale.x *= 1.061;
+  const smoke = spot.smoking ? smokingGesture(model, company.bind, rig, 16, 5.25) : null;
+  const straw = new Vector3(),
+    lip = new Vector3();
+  let sips = 0,
+    toasts = 0;
+  let previous;
+  for (let n = 0; n <= 32 * 30; n++) {
+    const t = n / 30,
+      clock = (t + spot.offset + 16) % 16;
+    const cup = movement.lounge(rig, model, spot, t, t * 2);
+    smoke?.update(t, 7, 0, 0);
+    const age = clock - (spot.second ? 2.04 : 0);
+    if (age >= 7.3 && age < 8.9) {
+      lip.set(0, 1.544, 0.066).applyMatrix4(rig[5]);
+      straw.set(0, 0.207, -0.063).add(cup);
+      assert(straw.distanceTo(lip) < 0.002, 'missed drink');
+      sips++;
+    }
+    if (!spot.seat && clock >= 5.41 && clock < 5.76) {
+      assert(
+        straw.copy(cup).applyMatrix4(model.matrix).distanceTo(spot.toast) < 0.002,
+        'missed toast'
+      );
+      toasts++;
+    }
+    const wrist = positionAt(rig, spot.hand === 1 ? 13 : 26);
+    assert(
+      Math.abs(wrist.distanceTo(cup) - Math.hypot(0.049, 0.008, 0.078)) < 1e-5,
+      'detached glass'
+    );
+    const free = positionAt(rig, spot.hand === 1 ? 26 : 13);
+    if (previous) assert(previous.distanceTo(free) < 0.088, 'gesture jump');
+    previous = free;
+  }
+  assert(sips && (spot.seat || toasts));
+  smoke?.dispose();
+  assert.equal(model.children.length, 0);
+}
+for (const spot of places.slice(0, 7)) {
+  const { rig, sample } = danceTrack(company, spot.take);
+  const model = new Group();
+  let highest = 0,
+    previous,
+    hop = 0;
+  for (let n = 0; n < 60 * 9; n++) {
+    const beat = n / 30;
+    sample(beat + spot.phase);
+    const foot = positionAt(rig, 8);
+    movement.dance(rig, model, spot, beat, 0.78, 0.26);
+    const hand = positionAt(rig, spot.index % 2 ? 13 : 26);
+    highest = Math.max(highest, hand.y);
+    hop = Math.max(hop, model.position.y - spot.y);
+    if (previous) assert(hand.distanceTo(previous) < 0.134, 'arm snapped between gestures');
+    previous = hand;
+    assert(foot.distanceTo(positionAt(rig, 8)) < 0.00001, 'sliding foot');
+    assert(Number.isFinite(positionAt(rig, 7).length()), 'non-finite knee');
+  }
+  assert(hop > 0.04 && highest > 1.615, 'missing celebration');
 }
 for (const g of guests) {
   const { position, weights, joints } = g.attributes;
@@ -778,6 +856,8 @@ party.update(null, 14, { beat: 2, bass: 0.6 });
 const crowdGroup = port.getObjectByName('Stern dance floor');
 const guest = port.getObjectByName('Deck guest 1');
 assert(guest && crowdGroup.visible && port.getObjectByName('DJ'));
+assert.equal(crowdGroup.getObjectByName('Cocktails').visible, false);
+assert.equal(crowdGroup.getObjectByName('Stage foil').visible, true);
 const old = guest.material.uniforms.rig.value[1].clone();
 party.update(null, 14, { beat: 3.47, mid: 0.4 });
 assert(!guest.material.uniforms.rig.value[1].equals(old));
@@ -785,4 +865,4 @@ party.update(null, 320, { beat: 3.51 });
 assert(!crowdGroup.visible);
 party.dispose();
 assert.equal(port.children.length, 0);
-console.log('Liner: orbit, handoff, hull, 42 dancers, fallback and disposal');
+console.log('Liner: orbit, handoff, hull, 58 people, fallback and disposal');
