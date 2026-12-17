@@ -277,6 +277,15 @@ const { position, surface, joints, weights } = company.mesh.attributes;
 assert.equal(company.mesh.index, company.distant.index);
 assert(company.distant.drawRange.count < company.mesh.index.count * 0.8);
 assert(company.distant.drawRange.count % 3 === 0);
+const { uv } = company.mesh.attributes;
+const locks = new Set();
+let nails = 0;
+for (let i = 0; i < position.count; i++) {
+  const u = (uv.getX(i) & 65535) / 65535;
+  if (surface.getX(i) === 0 && u > 0.3) nails++;
+  if (surface.getX(i) === 5 || surface.getX(i) === 7) locks.add(Math.floor(u * 256));
+}
+assert(locks.size >= 200 && nails > 70, 'missing hair groups or nail mask');
 const soles = [];
 for (let i = 0; i < position.count; i++) {
   const w = weights.getX(i) + weights.getY(i) + weights.getZ(i) + weights.getW(i);
@@ -338,6 +347,51 @@ for (let id = 0; id < 7; id++) {
 assert.equal(looks.size, 7);
 assert.equal(poses.size, 7);
 
+// A change of frame rate must not change the length of the swing. A seek
+// must leave neither a stale offset nor a trail of smoke at the old pose.
+function sampleSwing(fps) {
+  const time = { value: 0 };
+  const actor = dancer(0, company, { time });
+  const { hairEnd, hairMid } = actor.mesh.material.uniforms;
+  const samples = [];
+  let mid = 0,
+    end = 0;
+  for (let i = 0; i <= fps * 9; i++) {
+    time.value = i / fps;
+    actor.update(time.value * 2.08, 0.76, 0.62, 0.18, 1, 6);
+    if (i % (fps / 6) === 0) {
+      const tip = hairEnd.value[3];
+      samples.push(tip.clone());
+      assert(tip.length() < 0.124);
+      mid += hairMid.value[3].length();
+      end += tip.length();
+    }
+  }
+  assert(end > mid * 1.25 && mid > 0.01);
+  const { birth, drift } = actor.mesh.getObjectByName('Drifting smoke').geometry.attributes;
+  const jets = () =>
+    Array.from({ length: birth.count }, (_, i) => i).filter(
+      (i) => birth.getW(i) > time.value - 2 && probe.fromBufferAttribute(drift, i).length() > 0.36
+    );
+  const plume = jets();
+  assert(plume.length > 30 && plume.length < 42, 'exhalation density');
+  for (const i of plume) {
+    assert(birth.getW(i) > 8.15 && birth.getW(i) <= 9.01, 'exhaled before release');
+    assert(drift.getX(i) > 0.1, 'wrong exhalation direction');
+  }
+  time.value = 0;
+  actor.update(0, 0.76, 0.62, 0.18, 1, 6);
+  assert(hairEnd.value.every((v) => v.length() === 0) && jets().length === 0);
+  actor.dispose();
+  return samples;
+}
+const lowRate = sampleSwing(24),
+  highRate = sampleSwing(60);
+assert(
+  lowRate.every((v, i) => v.distanceTo(highRate[i]) < 0.009),
+  'frame-dependent hair lag'
+);
+
 // The arm transitions run on wall time while the body follows the music.
 // Check both directions of wrist roll and contact with a moving head.
 const delays = new Set();
@@ -348,6 +402,9 @@ for (let id = 0; id < 7; id++) {
   const smoke = actor.mesh.getObjectByName('Drifting smoke');
   const side = id % 2 ? -1 : 1;
   const prev = new Vector3();
+  const wrist = side > 0 ? 13 : 26,
+    pinky = side > 0 ? 36 : 41;
+  const pivot = new Vector3().fromArray(company.bind, 3 * pinky).multiplyScalar(0.0001);
   let first = -1;
   for (let frame = 0; frame < 60 * 31; frame++) {
     time.value = frame / 60;
@@ -357,6 +414,10 @@ for (let id = 0; id < 7; id++) {
     prev.copy(roll.position);
     if (roll.material.uniforms.heat.value < 0.9) continue;
     if (first < 0) first = frame;
+    assert(!actor.rig[pinky].equals(actor.rig[wrist]), 'locked fingers');
+    probe.copy(pivot).applyMatrix4(actor.rig[pinky]);
+    part.copy(pivot).applyMatrix4(actor.rig[wrist + 5]);
+    assert(probe.distanceTo(part) < 1e-6, 'detached finger joint');
     const m = actor.mesh.material.uniforms.motion.value;
     const bend = 0.013 * m.z + (0.45 + 0.55 * m.y) * 0.008 * Math.cos(m.x - 0.33);
     probe.set(0, -0.039, 0).applyQuaternion(roll.quaternion).add(roll.position);
@@ -370,6 +431,19 @@ for (let id = 0; id < 7; id++) {
   assert(!roll.visible && !smoke.visible);
   actor.dispose();
   assert.equal(actor.mesh.children.length, 0);
+}
+// Fast take: the hand is still catching up on the last frame of the release.
+{
+  const time = { value: 0 };
+  const actor = dancer(6, company, { time });
+  const roll = actor.mesh.getObjectByName('Rolled paper');
+  for (let i = 96 * 60; i <= 98 * 60; i++) {
+    time.value = i / 60;
+    actor.update(time.value * 2.43, 0.69, 0.34, 0, 1, 6);
+    if (i > 96 * 60) assert(probe.distanceTo(roll.position) < 0.09, 'release snapped to capture');
+    probe.copy(roll.position);
+  }
+  actor.dispose();
 }
 assert.equal(delays.size, 7);
 console.log('Gestures: wrist continuity, contact, independent timing, visibility and disposal');

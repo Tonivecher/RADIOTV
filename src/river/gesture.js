@@ -13,7 +13,7 @@ function gripFrame(axis, fingers) {
 }
 
 function paper() {
-  const tube = new T.CylinderGeometry(0.0076, 0.0045, 0.122, 12);
+  const tube = new T.CylinderGeometry(0.0072, 0.0045, 0.122, 18);
   tube.translate(0, 0.022, 0);
   const material = new T.ShaderMaterial({
     uniforms: { heat: { value: 0 } },
@@ -45,12 +45,13 @@ function paper() {
 
 // Billboards are emitted in carriage coordinates. The smoke stays behind
 // when the hand moves or the dancer turns, and travels with the train.
-function vapour() {
+function vapour(side) {
   const geometry = new T.InstancedBufferGeometry();
   const quad = new T.PlaneGeometry(2, 2);
   geometry.setIndex(quad.index);
   geometry.setAttribute('position', quad.getAttribute('position'));
-  const count = 38;
+  // Two seconds of ember trail and up to one second of exhalation.
+  const count = 76;
   const particles = new T.InstancedBufferAttribute(new Float32Array(count * 4), 4);
   const velocity = new T.InstancedBufferAttribute(new Float32Array(count * 3), 3);
   particles.setUsage(T.DynamicDrawUsage);
@@ -67,33 +68,59 @@ function vapour() {
       attribute vec3 drift;
       uniform float clock,heat;
       varying vec2 uvSmoke;
-      varying float alpha,glow;
+      varying float alpha,glow,puff,seed,age;
       void main(){
         float slot=float(gl_InstanceID);
-        float age=clamp(clock-birth.w,0.,1.61);
+        age=clamp(clock-birth.w,0.,2.15);
         glow=1.-step(.5,slot);
-        float puff=step(.24,drift.y);
-        float seed=slot*2.39996;
-        vec3 pos=birth.xyz+drift*age;
-        pos.x+=age*(.034*sin(seed+age*2.2)+.052*cos(pos.y*9.+clock*1.7));
+        puff=step(.36,length(drift));
+        seed=slot*2.39996;
+        float travel=mix(age,(1.-exp(-1.85*age))*.54,puff);
+        vec3 pos=birth.xyz+drift*travel;
+        // A jet loses momentum, rolls at its edges, then becomes buoyant.
+        float eddy=age*(.011+.028*puff)*sin(2.4*age+seed);
+        pos.x+=eddy+age*.048*cos(pos.y*8.+clock*1.63);
         pos.z+=age*.035*cos(seed-age*3.1);
-        pos.y+=.037*age*age;
-        float radius=mix(.013+.062*age,.039+.112*age,puff);
-        alpha=mix(.113,.128,puff)*(1.-smoothstep(.1,1.56,age));
+        pos.y+=mix(.037,.193,puff)*age*age+eddy;
+        float radius=mix(.011+.067*age,.019+.211*age+.039*travel,puff);
+        alpha=mix(.094,.33,puff)*(1.-smoothstep(.03,1.94,age))/(1.+puff*1.14*age);
         if(glow>.5){radius=.021+.015*heat;alpha=.32+.39*heat;}
+        if(alpha<=0.)radius=0.;
         vec4 v=modelViewMatrix*vec4(pos,1.);
-        uvSmoke=position.xy;
+        float a=seed+age*(.6+sin(seed));
+        uvSmoke=mat2(cos(a),-sin(a),sin(a),cos(a))*position.xy;
         v.xy+=position.xy*radius;
         gl_Position=projectionMatrix*v;
       }`,
     fragmentShader: `
       varying vec2 uvSmoke;
-      varying float alpha,glow;
+      varying float alpha,glow,puff,seed,age;
+      float hash(vec2 p){
+        vec3 q=fract(p.xyx*vec3(.1031,.103,.0973));
+        q+=dot(q,q.yzx+33.33);
+        return fract((q.x+q.y)*q.z);
+      }
+      float noise(vec2 p){
+        vec2 i=floor(p),u=fract(p);
+        u=u*u*(3.-2.*u);
+        return mix(mix(hash(i),hash(i+vec2(1,0)),u.x),
+                   mix(hash(i+vec2(0,1)),hash(i+vec2(1)),u.x),u.y);
+      }
       void main(){
         float r=dot(uvSmoke,uvSmoke);
-        float a=alpha*pow(max(0.,1.-r),2.);
-        vec3 c=mix(vec3(.82,.845,.87),vec3(1.,.31,.064),glow);
-        gl_FragColor=vec4(c,a);
+        if(r>=1.||alpha<=0.)discard;
+        float falloff=1.-r;
+        vec3 color=vec3(1.,.31,.064);
+        float density=falloff*falloff;
+        if(glow<.5){
+          vec2 uv=uvSmoke*2.72+vec2(seed,-age*.86);
+          float billow=noise(uv);
+          float curl=noise(uv*2.32+billow*1.83);
+          float vapor=.68*billow+.32*curl;
+          density*=smoothstep(.16,.71,vapor+.19*falloff-.086*age);
+          color=mix(vec3(.64,.704,.793),vec3(.97,.939,.90),.34+.48*vapor+.15*puff);
+        }
+        gl_FragColor=vec4(color,alpha*density);
       }`,
   });
   const cloud = new T.Mesh(geometry, mat);
@@ -101,46 +128,129 @@ function vapour() {
   cloud.frustumCulled = false;
   cloud.matrixAutoUpdate = false;
   cloud.renderOrder = 7;
-  const p = new Vector3(),
-    v = new Vector3();
-  let next = 1,
-    trail = -Infinity,
-    breath = -1;
-  function emit(slot, point, time) {
-    p.copy(point).applyMatrix4(local);
-    particles.setXYZW(slot, p.x, p.y, p.z, time);
-  }
   const local = new Matrix4();
-  function update(mesh, tip, lips, face, t, heat, exhale) {
-    if (t < trail || t - trail > 1.7) {
-      for (let i = 1; i < count; i++) particles.setW(i, t - 2);
-      trail = breath = t - 1;
+  const point = new Vector3(),
+    velocityDir = new Vector3();
+  const mouth = new Vector3(),
+    ember = new Vector3();
+  const lastMouth = new Vector3(),
+    lastEmber = new Vector3();
+  let next = 1,
+    trail = 0,
+    breath = 0,
+    previous = -Infinity;
+
+  function emit(from, to, start, t, interval, jet) {
+    // Emit at a fixed cadence along the actual path between two frames.
+    // Separate rates keep the ember faint and the exhale continuous.
+    while (start <= t) {
+      point.lerpVectors(from, to, (start - previous) / (t - previous));
+      particles.setXYZW(next, point.x, point.y, point.z, start);
+      if (jet) {
+        const speed = 1.02 + 0.13 * Math.cos(13 * start);
+        velocity.setXYZ(
+          next,
+          velocityDir.x * speed,
+          0.09 + 0.047 * Math.sin(start * 9),
+          velocityDir.z * speed
+        );
+      } else {
+        velocity.setXYZ(
+          next,
+          0.011 * Math.cos(start * 2.7),
+          0.184 + 0.04 * Math.sin(start * 5),
+          0.013
+        );
+      }
+      next = (next % (count - 1)) + 1;
+      start += interval;
     }
+    return start;
+  }
+
+  function update(mesh, tip, lips, face, t, heat, exhale) {
     local.compose(mesh.position, mesh.quaternion, mesh.scale);
     cloud.matrix.copy(local).invert();
     cloud.matrixWorldNeedsUpdate = true;
     mat.uniforms.clock.value = t;
     mat.uniforms.heat.value = heat;
-    emit(0, tip, t);
-    if (t - trail > 0.064) {
-      emit(next, tip, t);
-      velocity.setXYZ(next, 0.011 * Math.cos(t * 2.7), 0.184 + 0.04 * Math.sin(t * 5), 0.013);
-      next = (next % (count - 1)) + 1;
-      trail = t;
+    ember.copy(tip).applyMatrix4(local);
+    mouth.copy(lips).applyMatrix4(local);
+    particles.setXYZW(0, ember.x, ember.y, ember.z, t);
+    if (t < previous || t - previous > 0.25) {
+      for (let i = 1; i < count; i++) particles.setW(i, t - 3);
+      trail = breath = t;
+      previous = t;
     }
-    if (exhale && t - breath > 0.047) {
-      emit(next, lips, t);
-      v.set(0.24 * Math.sin(t * 1.4) + 0.06, 0.155, 0.39)
-        .applyQuaternion(face)
-        .applyQuaternion(mesh.quaternion);
-      v.y = Math.max(0.26, v.y + 0.12);
-      velocity.setXYZ(next, v.x, v.y, v.z);
-      next = (next % (count - 1)) + 1;
-      breath = t;
+    if (t > previous) {
+      trail = emit(lastEmber, ember, trail, t, 0.068, false);
+      if (exhale) {
+        velocityDir
+          .set(side * 0.75 + 0.062 * Math.sin(t * 5.7), 0.02, 0.72)
+          .applyQuaternion(face)
+          .applyQuaternion(mesh.quaternion);
+        velocityDir.y = 0;
+        velocityDir.normalize();
+        breath = emit(lastMouth, mouth, breath, t, 0.025, true);
+      } else breath = t;
     }
+    lastMouth.copy(mouth);
+    lastEmber.copy(ember);
+    previous = t;
     particles.needsUpdate = velocity.needsUpdate = true;
   }
   return { cloud, update };
+}
+
+// The first two fingers pinch the roll. The others close progressively
+// from index to little finger. Pivot each phalanx about its own bind origin.
+function fingers(bind, rig, side) {
+  const wrist = side > 0 ? 13 : 26;
+  const knuckle = side > 0 ? 32 : 37;
+  const free = side > 0 ? 26 : 13;
+  const other = side > 0 ? 37 : 32;
+  const digits = Array.from({ length: 5 }, (_, i) => ({
+    root: localJoint(bind, wrist + 1 + i),
+    joint: localJoint(bind, knuckle + i),
+    freeRoot: localJoint(bind, free + 1 + i),
+    freeJoint: localJoint(bind, other + i),
+    axis:
+      i === 0
+        ? new Vector3(0, -side, 0)
+        : new Vector3(0.134, -side * 0.22, -side * 0.966).normalize(),
+    flex: [0.24, 0.024, 0.044, 0.276, 0.433][i],
+    curl: [0.314, 0.112, 0.166, 0.49, 0.672][i],
+  }));
+  const rotation = new Quaternion(),
+    palm = new Quaternion(),
+    pivot = new Vector3(),
+    point = new Vector3();
+  function turn(bone, parent, origin, axis, angle) {
+    rotation.setFromAxisAngle(axis, angle);
+    pivot.copy(origin).applyQuaternion(rotation);
+    rig[bone]
+      .makeRotationFromQuaternion(rotation)
+      .setPosition(point.subVectors(origin, pivot))
+      .premultiply(rig[parent]);
+  }
+  function relax(bone, parent, origin) {
+    // Keep the free hand's captured expression, softening extreme extension.
+    rotation.setFromRotationMatrix(rig[bone]).slerp(palm, 0.3);
+    pivot.copy(origin).applyQuaternion(rotation);
+    point.copy(origin).applyMatrix4(rig[parent]).sub(pivot);
+    rig[bone].makeRotationFromQuaternion(rotation).setPosition(point);
+  }
+  return (time, pressure) => {
+    palm.setFromRotationMatrix(rig[free]);
+    for (let i = 0; i < digits.length; i++) {
+      const d = digits[i];
+      const amount = 0.83 + 0.23 * pressure + 0.119 * Math.sin(2.79 * time - 0.48 * i + side);
+      turn(wrist + 1 + i, wrist, d.root, d.axis, d.flex * amount);
+      turn(knuckle + i, wrist + 1 + i, d.joint, d.axis, d.curl * amount);
+      relax(free + 1 + i, free, d.freeRoot);
+      relax(other + i, free + 1 + i, d.freeJoint);
+    }
+  };
 }
 
 export function handGesture(id, mesh, bind, rig) {
@@ -148,7 +258,7 @@ export function handGesture(id, mesh, bind, rig) {
   const shoulder = side > 0 ? 11 : 24;
   const elbow = shoulder + 1,
     wrist = shoulder + 2;
-  const knuckle = side > 0 ? 32 : 37;
+  const articulate = fingers(bind, rig, side);
   const a = localJoint(bind, shoulder),
     b = localJoint(bind, elbow),
     c = localJoint(bind, wrist);
@@ -165,7 +275,7 @@ export function handGesture(id, mesh, bind, rig) {
     gripFrame(axis, grip.clone().sub(c)).invert()
   );
   const prop = paper(),
-    mist = vapour();
+    mist = vapour(side);
   const socket = new Vector3(),
     elbowPos = new Vector3(),
     wristPos = new Vector3();
@@ -217,7 +327,9 @@ export function handGesture(id, mesh, bind, rig) {
     mist.cloud.visible = distance < 23;
     face.setFromRotationMatrix(rig[5]);
     lips.set(side * 0.009, 1.544, 0.062).applyMatrix4(rig[5]);
-    if (mix > 0) {
+    // Keep limiting angular speed briefly after the reach has faded. A
+    // fast captured turn may still be a few frames ahead of the wrist.
+    if (mix > 0 || (time >= 2.1 && time < 2.48)) {
       // A two-link arm reaches the mouth without stretching. The pole keeps
       // the elbow outside the rib cage; blending rotations preserves lengths.
       socket.copy(a).applyMatrix4(rig[shoulder]);
@@ -249,11 +361,9 @@ export function handGesture(id, mesh, bind, rig) {
     }
     lastTime = t;
     for (let i = 0; i < 3; i++) previous[i].setFromRotationMatrix(rig[shoulder + i]);
-    // Keep the fingers on the same roll during the recorded wrist rotations.
-    for (let i = 0; i < 5; i++) {
-      rig[wrist + 1 + i].copy(rig[wrist]);
-      rig[knuckle + i].copy(rig[wrist]);
-    }
+    const exhale = smooth(time, 1.16, 1.43) * (1 - smooth(time, 1.87, 2.22));
+    mesh.material.uniforms.breath.value.set(heat, exhale);
+    articulate(t, mix);
     if (!prop.visible) return;
     prop.position.copy(grip).applyMatrix4(rig[wrist]);
     prop.position.y -= bend;
@@ -261,9 +371,10 @@ export function handGesture(id, mesh, bind, rig) {
     prop.quaternion.setFromUnitVectors(base, aim.copy(axis).transformDirection(rig[wrist]));
     prop.material.uniforms.heat.value = heat;
     if (!mist.cloud.visible) return;
-    lips.y -= bend;
     tip.copy(prop.position).addScaledVector(aim, 0.083);
-    mist.update(mesh, tip, lips, face, t, heat, time > 1.32 && time < 2.04);
+    lips.set(0, 1.544, 0.065).applyMatrix4(rig[5]);
+    lips.y -= bend;
+    mist.update(mesh, tip, lips, face, t, heat, exhale > 0.15);
   }
   function dispose() {
     for (const obj of [prop, mist.cloud]) {

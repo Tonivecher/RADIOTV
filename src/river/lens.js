@@ -28,6 +28,7 @@ const final = `
    // Integrate a short shutter along the rail, from the vanishing point.
    vec4 center=texture2D(plate,coord);
    vec3 rgb=center.rgb;
+   float contrast=dot(fwidth(rgb),vec3(.23,.66,.11));
    float speed=2.*(1.-center.a);
    if(speed>.055){
      vec2 ray=rail.xy+rail.z*(coord-vec2(.5,rail.w))/pitch;
@@ -41,6 +42,15 @@ const final = `
    // focus. Only gather distant samples, never bleed the silhouette onto glass.
    if(portrait>.01){
      float bg=smoothstep(.935,.982,texture2D(depthMap,coord).x);
+     // Resolve subpixel highlights on hair and jewellery after MSAA. Only
+     // sample sharp foreground edges, leaving face and fabric texture intact.
+     if(bg<=.01 && contrast>.075){
+       vec2 tap=pitch*.64;
+       vec3 corners=textureLod(plate,coord+tap,0.).rgb+textureLod(plate,coord-tap,0.).rgb
+                   +textureLod(plate,coord+vec2(tap.x,-tap.y),0.).rgb
+                   +textureLod(plate,coord+vec2(-tap.x,tap.y),0.).rgb;
+       rgb=mix(rgb,corners*.25,portrait*.34*smoothstep(.075,.34,contrast));
+     }
      if(bg>.01){
        vec2 ray=vec2(1.,0.);
        float radius=portrait*min(5.3,.0055/pitch.y);

@@ -4,7 +4,8 @@ export const costumeVertex = `
   uniform mat4 rig[42];
   uniform vec4 motion,reaction;
   uniform float portrait;
-  uniform vec2 trail;
+  uniform vec3 hairMid[4],hairEnd[4];
+  uniform vec2 breath;
   varying vec3 vN,vP,local,rest;
   varying float type;
   varying vec2 coord;
@@ -23,7 +24,10 @@ export const costumeVertex = `
       // A restrained smile lifts the corners of the lips and the cheeks.
       float mouth=exp(-pow(abs(rest.y-1.544)*59.,2.))*smoothstep(.032,.048,rest.z);
       cut.y+=mouth*smoothstep(.002,.024,abs(rest.x))*(.0017+.0019*reaction.y);
-      cut.x*=1.+.028*reaction.y*mouth;
+      float purse=max(.55*breath.x,breath.y);
+      cut.x*=1.+(.028*reaction.y-.115*purse)*mouth;
+      cut.z+=.003*mouth*purse;
+      cut.y-=.0026*breath.y*mouth*(1.-smoothstep(1.531,1.545,rest.y));
       cut.x*=1.+.04*sin(1.7*portrait)*smoothstep(1.49,1.56,rest.y);
     }else if(surface==5.||surface>=7.){
       // The waves, fine strands and scalp share the same parting and roots.
@@ -65,11 +69,32 @@ export const costumeVertex = `
     p.y-=bend*smoothstep(.19,.89,rest.y);
     p.z+=bend*1.1*exp(-pow(abs(rest.y-.47)*7.,2.));
     if(loose>0.){
-      p.x+=loose*(trail.x+strength*(.015*sin(phase*.5-2.9*loose+reaction.w)+.009*motion.w));
-      p.z+=loose*(trail.y+.012*reaction.z+.008*sin(phase*.25-2.*loose));
-      p.y+=loose*.009*cos(phase-.8);
+      // A section belongs to the front or back curtain. Blend through the
+      // parting. Vary flexibility per lock without detaching its roots.
+      float lockId=floor(coord.x*256.);
+      float flex=sin(lockId*19.17+portrait);
+      float right=smoothstep(-.044,.044,cut.x);
+      float front=smoothstep(-.112,.033,rest.z);
+      vec3 mid=mix(mix(hairMid[0],hairMid[1],right),mix(hairMid[2],hairMid[3],right),front);
+      vec3 tip=mix(mix(hairEnd[0],hairEnd[1],right),mix(hairEnd[2],hairEnd[3],right),front);
+      float free=1.-smoothstep(1.39,1.591,rest.y);
+      float tail=1.-smoothstep(1.235,1.46+.025*flex,rest.y);
+      vec3 sway=mix(mid,tip,tail);
+      sway*=free*(1.+.19*flex+.24*step(6.5,surface))*(portrait==4.?.76:1.);
+      // The shoulders stop the front locks from cutting through the chest.
+      sway.z=mix(sway.z,max(-.009,sway.z),front);
+      sway.y=sway.y*.37+dot(sway.xz,sway.xz)*1.31;
+      sway.x+=free*tail*.13*sin(8.*coord.y+flex*3.)*length(tip-mid);
+      p+=sway;
     }
-    if(surface==0.)p.z+=.003*motion.w*smoothstep(1.1,1.28,rest.y);
+    if(surface==0.){
+      // Restore volume lost to linear skinning when the wrist twists.
+      vec3 arm=cut-vec3(sign(rest.x)*.5244,1.063,.0306);
+      float r=length(arm);
+      vec3 rolled=mat3(skin)*arm;
+      p+=rolled*clamp(r/max(.0001,length(rolled))-1.,0.,.65)*(1.-smoothstep(.015,.083,r));
+      p.z+=.003*motion.w*smoothstep(1.1,1.28,rest.y);
+    }
     local=p;
     vec4 world=modelMatrix*vec4(p,1.);
     vP=world.xyz;vN=mat3(modelMatrix)*mat3(skin)*n;
@@ -78,6 +103,7 @@ export const costumeVertex = `
 
 export const costumeFragment = `
   uniform sampler2D atlas;
+  uniform vec2 breath;
   uniform vec3 sun,warm,haze;
   uniform float night,arrival,portrait;
   uniform vec4 features,motion,reaction;
@@ -130,6 +156,9 @@ export const costumeFragment = `
     float photo=smoothstep(-1.,1.95,z)*jaw*(1.-smoothstep(5.43,7.04,x));
     vec3 base=tone;
     vec3 c=mix(base,face,photo*(1.-.16*cheek));
+    float lip=bell((y-154.38)*3.32)*bell(x*1.12)*photo;
+    c=mix(c,vec3(.112,.038,.043),.78*breath.y*lip);
+    c+=breath.x*vec3(.072,.019,.004)*bell((y-154.)*.28)*bell(x*.24)*photo;
     c*=1.-.23*bell((y-149.7)*.34);
     float hairline=167.46+.33*cos(q.x*.84)-.051*x*x+.29*sin(q.x*1.1+portrait)+.11*sin(q.x*8.6);
     float scalp=max(smoothstep(hairline,hairline+1.6,y),smoothstep(149.,160.,y)*(1.-smoothstep(-6.5,-2.,z)));
@@ -177,8 +206,10 @@ export const costumeFragment = `
       if(portrait==6.)under=116.-.29*q.x;
       float crop=y-under;
       float d=cut-y;
-      float cloth=(1.-arm)*smoothstep(-.19,.18,d)*smoothstep(-.18,.18,crop);
-      float band=(1.-smoothstep(width-.11,width+.14,abs(x-strap)))*smoothstep(128.,132.,y);
+      float aa=max(.18,.58*max(fwidth(d),fwidth(crop)));
+      float cloth=(1.-arm)*smoothstep(-aa,aa,d)*smoothstep(-aa,aa,crop);
+      float band=(1.-smoothstep(width-aa,width+aa,abs(x-strap)))*smoothstep(128.,132.,y);
+      if(width<0.)band=0.;
       if(portrait==1.||portrait==3.)band=max(band,smoothstep(143.,144.3,y)*(1.-smoothstep(4.5,6.6,x)));
       else band*=1.-smoothstep(145.2,145.8,y);
       float glove=portrait==2.||portrait==4.?smoothstep(32.,33.,x):0.;
@@ -227,6 +258,16 @@ export const costumeFragment = `
       if(type>0.5 && y>145.87 && band>.01)c=mix(c,gold,bell((y-146.28)*5.)*band);
       shine=mix(.039,satin,cloth)+.45*necklace;
       hardness=42.;
+      if(type<.5 && x>49.){
+        // Skin UVs carry nail beds and joint occlusion, including the thumb.
+        float nail=smoothstep(.13,.74,coord.x)*(1.-glove);
+        float pad=(1.-smoothstep(89.,101.,y))*smoothstep(51.,56.,x);
+        c*=1.-.21*coord.y;
+        c+=vec3(.045,-.019,-.012)*pad*(1.-glove);
+        c=mix(c,mix(vec3(.67,.338,.287),suit,.32),nail);
+        shine+=.19*nail;
+        hardness+=29.*nail;
+      }
     }else if(type<1.5){
       c=portraitColor(q,tone,V);
       skin=1.;
@@ -272,12 +313,18 @@ export const costumeFragment = `
     }else if(type>5.5&&type<6.5){
       c=gold;shine=.85;hardness=76.;metal=1.;
     }else{
-      // Filter the strand frequencies before they become subpixel.
-      float u=coord.x*(type>7.5?560.:77.)+1.8*sin(coord.y*13.+q.x*.17);
-      float detail=1.-smoothstep(.62,3.8,fwidth(u));
-      float fiber=1.+.16*cos(u)*detail+.097*sin(u*3.41)*detail*detail;
-      float bundle=.77+.14*sin(u*.397+coord.y*3.)+.11*sin(u*.235+coord.y);
-      c=dye()*fiber*bundle*(.78+.22*smoothstep(-1.,6.,z)+.19*smoothstep(143.,165.,y));
+      // Packed U identifies a lock and the azimuth around its cross section.
+      // Fade both strand bands at the pixel footprint to keep moving hair quiet.
+      float lockId=type>7.5?0.:floor(coord.x*256.);
+      float u=type>7.5?coord.x*560.:(fract(coord.x*256.)-.05)*69.81317;
+      float tint=sin(lockId*15.719+portrait*.37);
+      float ph=u+1.12*sin(coord.y*13.+tint*2.);
+      float span=fwidth(ph);
+      float fiber=1.+.152*cos(ph)*(1.-smoothstep(.84,3.8,span))
+                    +.102*sin(3.*ph)*(1.-smoothstep(.32,1.25,span));
+      float bundle=.91+.144*tint+.085*sin(.3*ph+coord.y*3.)*(1.-smoothstep(3.,11.,span));
+      vec3 pigment=dye()*vec3(1.+.047*tint,1.,1.-.058*tint);
+      c=pigment*fiber*bundle*(.84+.19*smoothstep(-1.,6.,z)+.12*smoothstep(143.,165.,y));
       hair=1.;
       shine=.011;
     }
@@ -303,11 +350,14 @@ export const costumeFragment = `
     color+=rim*(.25+.35*metal-.14*skin-.13*hair)*(light*.37+blue*edge);
     color+=(1.-skin*.62)*(.06*edge*edge*blue+.05*light*pow(max(0.,dot(N,normalize(vec3(-.84,.5,-.3*V.z)))),4.));
     if(hair>.5){
-      vec3 T=normalize(dFdx(vP)*dFdy(coord.x)-dFdy(vP)*dFdx(coord.x));
+      float across=coord.x*256.;
+      vec3 T=dFdx(vP)*dFdy(across)-dFdy(vP)*dFdx(across);
+      T*=inversesqrt(max(1.e-19,dot(T,T)));
       vec3 H=normalize(V+key);
       float fiber=abs(dot(T,H));
-      float gloss=bell((fiber-.078)*8.)*.23+bell((fiber-.24)*4.3)*.17;
-      color+=gloss*(.2+.8*wrap)*(.38*dye()+.25*light);
+      float gloss=bell((fiber-.078)*8.)*.27+bell((fiber-.24)*4.3)*.18;
+      color+=gloss*(.21+.79*wrap)*(.48*dye()+.24*light);
+      color+=blue*.063*bell((abs(dot(T,normalize(V+back)))-.16)*5.6)*edge;
     }
     color*=.76+.24*smoothstep(.0,.21,local.y);
     color=mix(color,haze,1.-exp(-.0038*max(0.,length(vP-cameraPosition)-29.)));

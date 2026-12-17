@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { hairGuides } from './hair.js';
 import { handGesture } from './gesture.js';
 import { costumeVertex, costumeFragment } from './costume.js';
 
@@ -144,13 +145,16 @@ export function dancer(id, company, light) {
   const { size, clip } = company.tracks[id];
   const { rate, bind } = company;
   const rig = Array.from({ length: joints }, () => new T.Matrix4());
+  const hair = hairGuides(id);
   const uniforms = {
     ...light,
     rig: { value: rig },
     portrait: { value: id },
     features: { value: new T.Vector4(px, py, span, lip) },
     atlas: { value: company.atlas },
-    trail: { value: new T.Vector2() },
+    hairMid: { value: hair.mid },
+    hairEnd: { value: hair.end },
+    breath: { value: new T.Vector2() },
     motion: { value: new T.Vector4() },
     reaction: { value: new T.Vector4() },
   };
@@ -199,27 +203,6 @@ export function dancer(id, company, light) {
           T.MathUtils.lerp(clip[a + 6], clip[b + 6], fraction) * scale - bindPoint.z
         );
     }
-    // A short history of head translation gives the loose ends their inertia.
-    // Sample by musical phase so pausing or skipping a frame cannot kick the hair.
-    const head = 5 * stride + 4;
-    const at = (i) => ((first + size + i) % size) * joints * stride + head;
-    const near = at(-2),
-      now = at(0),
-      last = at(-1),
-      after = at(1);
-    const lag = (k) =>
-      T.MathUtils.clamp(
-        scale *
-          0.37 *
-          T.MathUtils.lerp(
-            clip[near + k] - clip[now + k],
-            clip[last + k] - clip[after + k],
-            fraction
-          ),
-        -0.042,
-        0.042
-      );
-    uniforms.trail.value.set(lag(0), lag(2));
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);
     uniforms.motion.value.set(phase, energy, accent * weight, breathe);
@@ -247,7 +230,9 @@ export function dancer(id, company, light) {
       skull.premultiply(delta);
     }
     const bend = accent * weight * 0.013 + (0.45 + 0.55 * energy) * 0.008 * Math.cos(phase - 0.33);
-    gesture.update(light.time?.value ?? 0, distance, bend, 0.003 * breathe);
+    const time = light.time?.value ?? 0;
+    hair.update(time, mesh.quaternion, rig, distance);
+    gesture.update(time, distance, bend, 0.003 * breathe);
     eyes
       .set(0, 1.61, 0.043)
       .applyMatrix4(rig[5])
