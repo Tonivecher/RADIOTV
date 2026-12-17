@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { buildLiner } from './linerModel.js';
 import { deckParty } from './deck.js';
-import { lane } from './voyage.js';
+import { lane, shipMotion } from './voyage.js';
 
 const vertex = `
   attribute vec3 base;
@@ -142,6 +142,37 @@ const fragment = `
       c+=mix(hue,brass,.5+.48*sin(theta-t))*(rule(d,.036)+.7*rule(d+.17,.019)+.18*rule(d-.31,.026));
       c+=hue*.12*pow(.5+.5*cos(d*19.),3.);
       c*=.87+.13*cos(uv.y*118.);
+    }else if(type>11.5){
+      // Gain scales and a ten-segment level meter beside each channel fader.
+      float x=local.x+16.51;
+      float bus=floor((abs(local.z)-.008)/.136);
+      float z=abs(local.z)-.076-bus*.136;
+      float tick=rule(fract(x*28.)-.5,.064)*rule(z+.029,.009);
+      float panel=rule(x-.11,.182)*step(.9,n.y);
+      float h=clamp((x+.07)/.36,0.,1.);
+      float level=.19+dot(bands,vec3(.39,.25,.16))+.11*sin(bus*2.7+time*3.+local.z);
+      float meter=panel*rule(z-.045,.007)*(.2+.8*smoothstep(h-.05,h+.05,level));
+      c+=panel*tick*.44+.15*rule(z+.067,.0015);
+      c+=mix(blue,brass,smoothstep(.55,.78,h))*meter*(1.-seam(h*10.));
+    }else if(type>10.5){
+      float glow=.5+.5*clamp(n.z,-1.,1.);
+      float rim=pow(1.-abs(n.x),2.);
+      float fill=step(6.23,local.y)*step(local.y,6.4)*step(15.3,-local.x);
+      c=paint*(.31+.39*glow+.21*lamps+.16*fill)+sky*.15+rim*.09;
+      c*=.81+.19*smoothstep(0.,.03,mod(local.y-5.876,.61));
+      c+=brass*(.14+.27*lamps)*pow(max(0.,dot(n,normalize(vec3(.8,0.,.6)))),28.);
+      c+=vec3(.31,.41,.53)*pow(max(0.,dot(n,normalize(vec3(.88,0.,-.48)))),52.);
+    }else if(type>9.5){
+      vec2 uv=vec2(local.x+16.51,abs(local.z)-1.25);
+      float radius=length(uv);
+      vec2 dir=uv/max(.0001,radius);
+      float glint=pow(abs(dot(dir,normalize(v.xz+vec2(.31,.1)))),6.);
+      float groove=cos(radius*720.)*(1.-smoothstep(.002,.009,fwidth(radius)));
+      c=vec3(.022,.031,.046)+vec3(.21,.246,.32)*glint*(.81+.19*groove);
+      float phase=time*3.49*sign(local.z);
+      float marker=step(.49,dot(dir,vec2(cos(phase),sin(phase))));
+      vec3 label=mix(local.z>0.?brass:blue,vec3(.97,.92,.82),marker*.75);
+      c=mix(c,label,1.-smoothstep(.096,.099,radius))+.13*rule(radius-.298,.002);
     }else{
       vec2 uv=local.xz+vec2(31.69,0.);
       float a=sin(dot(uv,vec2(6.14,11.23))+time*.95)+sin(uv.x*10.4-uv.y*8.62-time*.7);
@@ -318,13 +349,9 @@ export function cruiseLiner(scene, light, invalidate) {
       group.visible = dist < 655;
       wake.set(x, lane, -1, 43);
       if (!group.visible) return;
-      group.position.set(x, light.waterY.value + 0.068 * Math.sin(t * 0.78), lane);
-      group.rotation.set(
-        0.0065 * Math.sin(0.53 * t),
-        Math.PI,
-        0.0028 * Math.sin(0.72 * t + 0.4),
-        'YXZ'
-      );
+      const motion = shipMotion(t);
+      group.position.set(x, light.waterY.value + motion.heave, lane);
+      group.rotation.set(motion.pitch, Math.PI, motion.roll, 'YXZ');
       uniforms.bands.value.set(radio.bass || 0, radio.mid || 0, radio.top || 0);
       uniforms.resolution.value = height;
       deck.visible = name.visible = dist < 167;

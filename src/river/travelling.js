@@ -144,7 +144,7 @@ function itinerary(n) {
         (bank === 1 ? 0 : Math.PI) -
         direction * (circle ? 0.14 * variation : Math.PI / 2 + 0.09 * variation),
       duration: sweep * (7.16 + 0.43 * variation),
-      radius: 5.09 + 0.29 * variation,
+      radius: 7.72 + 0.34 * variation,
       lift: 0.08 + 0.38 * Math.cos(1.92 * i + 2.013 * n),
       height: 5.38 + 0.17 * Math.sin(n * 1.68 - i * 1.29),
       variation,
@@ -184,7 +184,7 @@ function itinerary(n) {
   return { shots, flyby: bridge.end + bridge.transfer * 0.5 };
 }
 
-const radiusOf = (shot, mobile) => shot.radius + 0.78 * mobile;
+const radiusOf = (shot, mobile) => shot.radius + 2.08 * mobile;
 const ease = (t) => t * t * t * (10 + t * (-15 + 6 * t));
 const derivative = (t) => 30 * t * t * (1 - t) * (1 - t);
 
@@ -305,7 +305,9 @@ export function sequence(firstTake = 0) {
       arcProgress = -1,
       lateral = 0,
       reveal = 0;
-    const framing = 3.21 + mobile * 0.45 + Math.max(0, 0.47 - aspect) * 3.25;
+    // Moving the orbit alone would keep the same apparent size through lens().
+    // Include the roof and the carriage sill, with extra room on narrow screens.
+    const framing = Math.max(6.32, 6.52 / Math.max(0.41, aspect));
     const lens = (distance, span = framing) => (360 / Math.PI) * Math.atan(span / (2 * distance));
     let fov = field;
     if (elapsed >= firstShot && elapsed < lastShot) {
@@ -375,22 +377,23 @@ export function sequence(firstTake = 0) {
           angle = next.yaw + next.bank * (0.108 * Math.sin(tau * f) + 0.126 * variation) * pull;
           focus = 1 - smooth(2 * Math.min(f, 1 - f));
           pitch = -0.043 - (0.09 + variation * 0.084) * (1 - focus);
-          fov = blend(lens(distance), field, 0.34 * pull);
+          fov = blend(lens(distance), field, (0.34 - 0.18 * mobile) * pull);
         }
       }
     } else if (elapsed < firstShot) {
       const glide = smooth((age - 8.35) / (firstCue - 8.35));
+      // Start widening the lens before changing the tracking target.
+      const r = radiusOf(shots[0], mobile);
+      fov = blend(field, lens(r), smooth((age - 7.94) / (firstCue - 7.94)));
       if (age > 8.35) {
         const [x, v] = spline(entry, age);
         cameraX = trainX + x + hand.x;
         cameraSpeed = speed + v * rate;
-        const r = radiusOf(shots[0], mobile);
         cameraZ = blend(cameraZ, r + hand.z, glide);
         eye = blend(eye, shots[0].height + hand.y, glide);
         angle = blend(angle, 0, glide);
         pitch = blend(pitch, -0.043, glide);
         focus = smooth((age - 9.16) / 0.6);
-        fov = blend(field, lens(r), focus);
       }
     } else {
       soloist = 6;
@@ -406,7 +409,7 @@ export function sequence(firstTake = 0) {
       pitch = blend(-0.043, pitch, leave);
       angle = blend(-Math.PI, angle, leave) - 2 * tau;
       focus = 1 - smooth((age - finish) / 0.73);
-      fov = blend(field, lens(r), focus);
+      fov = blend(lens(r), field, leave);
     }
     angle += hand.yaw - turns * number + drag * aspect * 0.44 * Math.tan((field * Math.PI) / 360);
     pitch += hand.tilt;
@@ -448,15 +451,15 @@ export function followBooth(s, track, aspect, portrait, pan) {
   const dz = s.cameraZ - track.z;
   const distance = Math.hypot(dx, dz);
   const span = 2 * Math.tan((s.fov * Math.PI) / 360);
-  const panTo = Math.atan2(dx, dz) + span * aspect * (pan * 0.15 - portrait * 0.035);
+  const panTo = Math.atan2(dx, dz) + span * aspect * (pan * 0.15 - portrait * 0.008);
   const error = Math.atan2(Math.sin(panTo - s.angle), Math.cos(panTo - s.angle));
   const limit = 0.092;
   const correction =
     Math.abs(error) < limit
       ? error
       : Math.sign(error) * (limit + 0.07 * Math.tanh((Math.abs(error) - limit) / 0.07));
-  const centre = floorHeight + 0.9 + 0.075 * (track.y - floorHeight - 1.08);
-  const screenY = 0.448 + portrait * 0.064;
+  const centre = floorHeight + 1.32 + 0.075 * (track.y - floorHeight - 1.08);
+  const screenY = 0.5 - portrait * 0.008;
   const rise = Math.atan2(centre - s.eye, distance) - Math.atan((s.horizon - screenY) * span);
   return { yaw: s.angle + s.focus * correction, pitch: blend(s.pitch, rise, s.focus) };
 }

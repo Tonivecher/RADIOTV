@@ -1,5 +1,5 @@
-import { buildLiner } from './linerModel.js';
-import { voyage, voyagePeriod } from './voyage.js';
+import { buildLiner, floor as deckHeight } from './linerModel.js';
+import { departure, lane, shipMotion, voyage, voyagePeriod } from './voyage.js';
 import { readDeck, guestList, deckParty } from './deck.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -73,8 +73,15 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
     const fullTurn = now.arcProgress >= 0 && now.shots[now.soloist].sweep === 2;
     slow = Math.min(v, slow);
     fast = Math.max(v, fast);
+    // A wider orbit covers more metres in the same take. Limit its angular
+    // speed independently of the viewing distance. Keep transfer limits fixed.
+    const relative =
+      now.arcProgress < 0
+        ? 3.6
+        : Math.hypot(now.cameraX - now.trainX + carDistance(now.soloist), now.cameraZ) *
+          (fullTurn ? 0.87 : 0.61);
     assert(
-      v > 2.5 && v < (now.reveal || prior.reveal ? 88 : now.speed + (fullTurn ? 5.2 : 3.6)),
+      v > 2.5 && v < (now.reveal || prior.reveal ? 88 : now.speed + relative),
       'tracking speed must remain positive and close to line speed on the forward arcs'
     );
     if (lastSpeed !== undefined)
@@ -98,7 +105,7 @@ for (const aspect of [0.39, 0.462, 0.84, 1, 1.33, 1.6, 1.78, 2.38]) {
           Math.max(0, Math.abs(endWindow) - 4.58 / 2),
           Math.max(0, Math.abs(now.cameraZ) - 2.73 / 2)
         );
-        assert(glass > 1.8 && now.focus === 1, 'camera too close to the glass');
+        assert(glass > 4.5 && now.focus === 1, 'camera too close to the glass');
         assert(now.eye > floorHeight && now.eye < floorHeight + clearance, 'roof clearance');
       } else {
         const pier = Math.abs(now.cameraX - 32 * Math.round(now.cameraX / 32));
@@ -620,7 +627,7 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
           'sudden correction on hand-off'
         );
       priorYaw = yaw;
-      assert(s.fov > 6 && s.fov < (s.reveal ? 75 : 49));
+      assert(s.fov > 6 && s.fov < (aspect < 1 ? 81 : s.reveal ? 75 : 49));
       assert(Math.abs(s.fov - oldZoom) < (s.reveal ? 0.18 : 0.15), 'abrupt lens change');
       oldZoom = s.fov;
       if (s.arcProgress >= 0 && !active) {
@@ -645,7 +652,21 @@ for (const aspect of [0.39, 0.462, 1.6, 2.38]) {
         s.horizon -
         (Math.tan(Math.atan2(floorHeight + height - s.eye, depth) - pitch) * depth) / span;
       assert(yAtHeight(1.82) > 0.09 && yAtHeight(0) < 0.82, 'head and heels in frame');
-      assert(span > 2.9 && span < 4.2 && s.visible && s.arrival === 1);
+      assert(
+        depth > 7.1 && span > 6 && span < (aspect < 1 ? 16.4 : 6.8) && s.visible && s.arrival === 1
+      );
+      // A portrait should show the near corners of the glass, including at a diagonal.
+      for (const x of [-2.29, 2.29])
+        for (const z of [-1.365, 1.365]) {
+          const lateral = x * Math.cos(yaw) - z * Math.sin(yaw);
+          const near = depth - x * Math.sin(yaw) - z * Math.cos(yaw);
+          const centre = Math.tan(bearing - yaw);
+          assert(
+            Math.abs(lateral / near - centre) < (0.5 * span * aspect) / depth,
+            'booth corner cropped'
+          );
+        }
+      assert(yAtHeight(clearance) > 0.21 && yAtHeight(0) < 0.76, 'space around the whole booth');
     }
     assert.deepEqual(picks, [0, 1, 2, 3, 4, 5, 6]);
     const arcs = sweeps.map((a) => Math.round(Math.abs(a) / Math.PI));
@@ -702,24 +723,59 @@ traffic.dispose();
 assert(!port.children.length);
 console.log('Traffic: flight intervals, waterline, wake positions, origin shifts and disposal');
 
+const places = guestList();
+assert(departure >= 70);
 // Cross the scene boundary in both directions. The shot must stay clear
 // of the banks and deck fittings, including on the next floating origin.
 for (const aspect of [0.39, 0.8, 1.6, 2.38]) {
   const cameraRun = sequence(0);
   for (const lap of [0, 1, 3]) {
     let previous;
-    for (let frame = lap === 0 ? 0 : -361; frame <= 1290; frame++) {
+    const left = new Set(),
+      right = new Set();
+    for (let frame = lap === 0 ? 0 : -361; frame <= (departure + 13) * 30; frame++) {
       const a = frame / 30,
         t = lap * voyagePeriod + a;
       const s = voyage(cameraRun, t, aspect, 0, t, -9.6);
       assert(s.cameraZ < 164 && s.eye > -8, 'vessel or bank collision');
       assert(Number.isFinite(s.angle + s.fov + s.shipX + s.pitch));
-      if (a >= 0 && a < 30) {
-        assert(s.eye > -3.01 && s.cameraX - s.shipX > 28.85, 'lens clearance over stern');
+      if (a >= 0 && a <= departure) {
+        if (a <= 24)
+          assert(s.eye > -3.01 && s.cameraX - s.shipX > 28.85, 'lens clearance over stern');
         assert.equal(s.focus, 0);
         assert.equal(s.reveal, 1);
       }
+      if (a >= 29 && a <= 59) {
+        // Undo the same ship transform used by the renderer before measuring
+        // clearances to the dancers, seats, subwoofers and mixing desk.
+        const { pitch, roll, heave } = shipMotion(t);
+        const point = new Vector3(s.cameraX - s.shipX, s.eye + 9.6 - heave, s.cameraZ - lane)
+          .applyAxisAngle(new Vector3(0, 1, 0), -Math.PI)
+          .applyAxisAngle(new Vector3(1, 0, 0), -pitch)
+          .applyAxisAngle(new Vector3(0, 0, 1), -roll);
+        assert(point.y > deckHeight + 1.43 && point.y < deckHeight + 2.8 && s.near < 0.12);
+        assert(point.x < -17.51, 'stage and bar clearance');
+        for (const p of places) {
+          const d = Math.hypot(point.x - p.x, point.z - p.z);
+          if (point.y < deckHeight + 2.45) assert(d > 1.08, 'lens entered a guest');
+          if (a < 40 && p.role === 'dance' && d < 1.6) (p.z > point.z ? left : right).add(p.index);
+        }
+        if (a === 46) assert(Math.hypot(point.x + 16.18, point.z - 5.88) < 2.55, 'pass the bar');
+        if (a === 55)
+          assert(
+            Math.hypot(point.x + 15.93, point.z) < 2.3 && Math.abs(Math.cos(s.angle)) < 0.1,
+            'face the DJ'
+          );
+        if (previous) {
+          const dx = s.cameraX - s.shipX - (previous.cameraX - previous.shipX);
+          assert(Math.hypot(dx, s.cameraZ - previous.cameraZ) < 0.045, 'fast step across deck');
+        }
+      }
       if (previous) {
+        assert(
+          Math.abs(s.pitch - previous.pitch) < 0.005 && Math.abs(s.fov - previous.fov) < 0.14,
+          'abrupt tilt or zoom'
+        );
         assert(Math.abs(s.angle - previous.angle) < 0.012, 'cut in ship pan');
         assert(
           Math.hypot(
@@ -732,12 +788,15 @@ for (const aspect of [0.39, 0.8, 1.6, 2.38]) {
       }
       previous = s;
     }
-    for (const at of [43, 64, 100, 132, 174]) {
+    assert(left.size >= 4 && right.size >= 4, 'pass through the crowd on both sides');
+    for (const offset of [13, 34, 70, 102, 144]) {
+      const at = departure + offset;
       const t = lap * voyagePeriod + at;
       const actual = voyage(cameraRun, t, aspect, 0, t, -9.6);
-      const original = cameraRun(lap * LAP + at - 30 - trackingTime(7.24), aspect, 0, t);
+      const original = cameraRun(lap * LAP + offset - trackingTime(7.24), aspect, 0, t);
       assert(Math.abs(actual.cameraX - original.cameraX) < 1e-6);
       assert.equal(actual.soloist, original.soloist);
+      assert.equal(actual.near, undefined);
     }
   }
 }
@@ -748,7 +807,6 @@ const buffer = deckBytes.buffer.slice(
 );
 assert.throws(() => readDeck(buffer.slice(0, 40)), /Bad guest/);
 const guests = readDeck(buffer);
-const places = guestList();
 assert.equal(places.length, 58);
 assert.equal(places.filter((p) => p.seat).length, 8);
 assert.equal(places.filter((p) => p.role === 'lounge').length, 16);

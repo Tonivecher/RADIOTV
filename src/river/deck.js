@@ -235,15 +235,52 @@ export function guestList() {
       scale: 0.952 + 0.097 * (0.5 + 0.5 * Math.sin(i * 2.35)),
     });
   };
-  for (let row = 0; row < 5; row++) {
-    for (let j = 0; j < 7; j++) {
-      const x = -18.88 - row * 1.67 + 0.26 * Math.sin(1.82 * j + row);
-      const z = (j - 3) * 1.595 + 0.32 * Math.sin(row * 1.62 - j * 1.32);
-      const toward = Math.atan2(-16.57 - x, -z);
-      const partner = (row + 2 * j) % 5 === 0 ? 2.54 : 0;
-      add(x, z, toward + 0.92 * Math.cos(row * 4.6 + j * 2.33) + partner);
-    }
-  }
+  // Leave a winding path between the pairs, from the stern past the
+  // bar to the front of the booth. These marks stay fixed as the lens passes.
+  const floorMarks = [
+    [-18.88, -4.79],
+    [-18.63, -3.5],
+    [-19.6, -1.94],
+    [-19.17, -0.4],
+    [-19.36, 0.81],
+    [-19.41, 2.02],
+    [-19.74, 5.55],
+    [-20.33, -4.47],
+    [-20.47, -3.1],
+    [-20.82, -1.91],
+    [-20.41, -0.76],
+    [-20.53, 0.45],
+    [-21.31, 3.73],
+    [-20.7, 4.79],
+    [-21.98, -4.82],
+    [-22.38, -2.89],
+    [-22.42, -1.48],
+    [-21.8, -0.43],
+    [-22.57, 1.89],
+    [-22.48, 3.26],
+    [-22.13, 5.11],
+    [-23.85, -5.1],
+    [-24.15, -3.31],
+    [-23.65, -1.72],
+    [-24.09, -0.58],
+    [-23.94, 1.84],
+    [-24.02, 3.06],
+    [-23.64, 4.76],
+    [-25.76, -4.72],
+    [-25.68, -3.48],
+    [-25.31, -1.8],
+    [-25.66, -0.39],
+    [-25.77, 2.08],
+    [-25.4, 3.24],
+    [-25.38, 4.47],
+  ];
+  floorMarks.forEach(([x, z], i) => {
+    const row = Math.floor(i / 7),
+      j = i % 7;
+    const toward = Math.atan2(-16.57 - x, -z);
+    const partner = (row + 2 * j) % 5 === 0 ? 2.54 : 0;
+    add(x, z, toward + 0.92 * Math.cos(row * 4.6 + j * 2.33) + partner);
+  });
   // The outer wings are clear of the video wall on the upper promenade.
   for (const side of [-1, 1]) {
     for (let i = 0; i < 3; i++)
@@ -281,7 +318,15 @@ export function guestList() {
   }
   for (const s of [1, -1]) {
     couple(-27.06, s * 5.53, 0.28, s * 1.072, s, s === 1 ? -1.99 : 5.11, s === 1 ? [2, 3] : [0, 6]);
-    couple(-17.72, s * 5.91, -0.165, s * 1.13, s, s === 1 ? 8.23 : 2.86, s === 1 ? [6, 1] : [2, 4]);
+    couple(
+      -17.72,
+      s === 1 ? 6.61 : -5.91,
+      -0.165,
+      s * 1.13,
+      s,
+      s === 1 ? 8.23 : 2.86,
+      s === 1 ? [6, 1] : [2, 4]
+    );
     couple(-25.15, s * 8.024, 1.32, 0, s, 8 + 4.25 * s, s === 1 ? [4, 1] : [5, 3], true);
     couple(-20.3, s * 8.01, 1.32, 0, s, 6 + 3.46 * s, s === 1 ? [0, 5] : [1, 2], true);
   }

@@ -19,9 +19,14 @@ const metal = 1,
   enamel = 5,
   led = 6,
   fabric = 7,
-  video = 8;
+  video = 8,
+  vinyl = 10,
+  bottle = 11,
+  mixer = 12;
 const pi = Math.PI;
 const bulb = new T.SphereGeometry(1, 8, 6);
+const platter = new T.CylinderGeometry(1, 1, 1, 48);
+const shoulder = new T.CylinderGeometry(0.42, 1, 1, 12);
 const barrel = new T.CylinderGeometry(1, 1, 1, 12),
   globe = new T.SphereGeometry(1, 20, 12);
 
@@ -359,24 +364,191 @@ function lounges(b) {
       for (let i = 0; i < 15; i++) {
         const z = barZ + (i - 7) * 0.239,
           h = 0.213 + 0.088 * Math.cos(i * 13.47 + j);
+        const tint = [0x1e775b, 0xb6753f, 0x48a29d, 0x913a35][(j + i) % 4];
+        const radius = 0.061 + 0.009 * Math.sin(1.38 * i + j);
+        const base = y + 0.036;
+        b.add(barrel, -14.64, base + h / 2, z, radius, h, radius, tint, bottle);
+        b.add(shoulder, -14.64, base + h + 0.024, z, radius, 0.048, radius, tint, bottle);
         b.add(
           barrel,
           -14.64,
-          y + h / 2 + 0.04,
+          base + h + 0.078,
           z,
-          0.066,
-          h,
-          0.066,
-          [0x2d695b, 0xb6753f, ice, 0x6a2c28][(j + i) % 4],
+          radius * 0.42,
+          0.067,
+          radius * 0.42,
+          tint,
+          bottle
+        );
+        b.add(
+          barrel,
+          -14.64,
+          base + h + 0.121,
+          z,
+          0.031,
+          0.027,
+          0.031,
+          i % 3 ? brass : black,
           metal
         );
-        b.add(barrel, -14.64, y + h + 0.083, z, 0.032, 0.105, 0.032, brass, metal);
+        b.add(
+          barrel,
+          -14.64,
+          base + h * 0.48,
+          z,
+          radius + 0.002,
+          h * 0.41,
+          radius + 0.002,
+          i % 3 ? ivory : navy
+        );
       }
     }
+    // Foot rail, upholstered stools, and drinks waiting on the service mat.
+    b.add(barrel, -16.22, 5.25, barZ, 0.027, 3.8, 0.027, brass, metal, [pi / 2, 0, 0]);
     for (let i = 0; i < 4; i++) {
-      b.add(barrel, -16.71, 5.38, barZ + i - 0.5 * 3, 0.043, 0.76, 0.043, brass, metal);
-      b.add(barrel, -16.71, 5.79, barZ + i - 1.5, 0.295, 0.12, 0.295, leather, fabric);
+      const z = barZ + i - 1.5;
+      for (const [y, r, h, c, k] of [
+        [5.031, 0.235, 0.055, brass, metal],
+        [5.38, 0.043, 0.76, brass, metal],
+        [5.719, 0.292, 0.034, brass, metal],
+        [5.79, 0.295, 0.12, leather, fabric],
+      ])
+        b.add(platter, -16.71, y, z, r, h, r, c, k);
     }
+    b.bevel(-15.82, 6.204, barZ, 0.42, 0.018, 1.34, 0.009, black);
+    for (let i = 0; i < 4; i++) {
+      const z = barZ + side * (i - 1.5) * 0.303,
+        x = -15.82 + 0.084 * Math.sin(i * 4.8);
+      b.add(barrel, x, 6.224, z, 0.084, 0.022, 0.084, steel, metal);
+      b.add(
+        barrel,
+        x,
+        6.319,
+        z,
+        0.074,
+        0.17,
+        0.074,
+        [0xe45741, 0xe89c43, 0x8bc253, 0xd54769][i],
+        bottle
+      );
+      b.add(barrel, x, 6.407, z, 0.077, 0.009, 0.077, ivory, metal);
+      for (let j = 0; j < 3; j++) {
+        const a = i + 2.09 * j;
+        b.box(
+          x + 0.039 * Math.cos(a),
+          6.412,
+          z + 0.039 * Math.sin(a),
+          0.04,
+          0.024,
+          0.036,
+          0xe5f9fb,
+          enamel,
+          [0.12, a, 0.41]
+        );
+      }
+      join(
+        b,
+        [x, 6.37, z],
+        [x + 0.043 * Math.sin(i + 1), 6.524, z + 0.052 * Math.cos(i)],
+        0.009,
+        ivory,
+        0
+      );
+      b.add(barrel, x, 6.419, z - 0.061, 0.044, 0.014, 0.044, i % 2 ? amber : 0xbada46, 0, [
+        0,
+        0,
+        pi / 2,
+      ]);
+    }
+  }
+}
+
+// Keep the sight line from the bar open between floor subs and suspended tops.
+function speakers(b, side) {
+  const z = side * 3.16;
+  b.bevel(-16.59, 5.823, z, 1.21, 1.01, 1.09, 0.076, black);
+  b.bevel(-15.75, 8.04, z, 0.83, 1.27, 0.85, 0.063, black);
+  for (const dz of [-0.31, 0.31]) b.box(-15.75, 8.89, z + dz, 0.052, 0.44, 0.052, steel, metal);
+  for (const [x, h, r] of [
+    [-17.2, 5.83, 0.41],
+    [-16.17, 7.84, 0.337],
+    [-16.17, 8.411, 0.153],
+  ]) {
+    for (const [depth, ratio, col, k] of [
+      [0, 1, steel, metal],
+      [0.018, 0.935, 0x191d27, 0],
+      [0.032, 0.81, black, 0],
+      [0.04, 0.36, navy, enamel],
+    ]) {
+      b.add(platter, x - depth, h, z, r * ratio, 0.023, r * ratio, col, k, [0, 0, pi / 2]);
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = (i * pi) / 4;
+      b.add(
+        barrel,
+        x - 0.013,
+        h + r * 0.962 * Math.cos(a),
+        z + r * 0.962 * Math.sin(a),
+        0.009,
+        0.008,
+        0.009,
+        black,
+        0,
+        [0, 0, pi / 2]
+      );
+    }
+  }
+}
+
+function decks(b, side) {
+  const x = -16.51,
+    z = side * 1.25;
+  b.bevel(x, 6.507, z, 0.834, 0.092, 0.929, 0.027, black);
+  b.add(platter, x, 6.563, z, 0.338, 0.039, 0.338, steel, metal);
+  b.add(platter, x, 6.59, z, 0.316, 0.017, 0.316, black, vinyl);
+  b.add(barrel, x, 6.609, z, 0.009, 0.024, 0.009, steel, metal);
+  // Tonearm, cartridge and transport controls on either side of the mixer.
+  const pivot = z + side * 0.36;
+  b.add(barrel, x - 0.26, 6.598, pivot, 0.053, 0.092, 0.053, steel, metal);
+  join(b, [x - 0.26, 6.636, pivot], [x + 0.064, 6.636, z + side * 0.25], 0.019, steel);
+  b.box(x + 0.088, 6.62, z + side * 0.242, 0.068, 0.04, 0.03, brass, metal);
+  for (let i = 0; i < 3; i++) {
+    b.add(
+      barrel,
+      x + 0.31,
+      6.559,
+      z + side * (0.357 - i * 0.081),
+      0.033,
+      0.017,
+      0.033,
+      i === 0 ? amber : ice,
+      lamp
+    );
+  }
+  for (let j = 0; j < 5; j++) {
+    const channel = side * (0.076 + j * 0.136);
+    b.box(x + 0.11, 6.515, channel, 0.373, 0.006, 0.014, 0x040608);
+    const value = x + 0.105 + 0.127 * Math.sin(j + side);
+    b.bevel(value, 6.534, channel, 0.046, 0.039, 0.079, 0.008, 0x434a5d, enamel);
+    b.box(value, 6.555, channel, 0.006, 0.005, 0.073, ivory);
+    for (let k = 0; k < 3; k++) {
+      const at = x - 0.15 - 0.095 * k;
+      b.add(barrel, at, 6.518, channel, 0.036, 0.012, 0.036, 0x696b77);
+      b.add(barrel, at, 6.54, channel, 0.027, 0.049, 0.027, black, enamel);
+      const angle = 0.94 * Math.sin(16 * channel + 2 * k);
+      b.box(
+        at + 0.012 * Math.cos(angle),
+        6.566,
+        channel - 0.012 * Math.sin(angle),
+        0.024,
+        0.004,
+        0.006,
+        k === 0 ? amber : ice,
+        lamp,
+        [0, angle, 0]
+      );
+    }
+    b.box(x + 0.344, 6.52, channel, 0.044, 0.023, 0.064, (j + side) % 3 ? ice : amber, lamp);
   }
 }
 
@@ -385,50 +557,11 @@ function soundStage(b) {
   b.bevel(-16.58, 5.824, 0, 0.941, 1.07, 5.12, 0.11, black);
   b.bevel(-16.58, 6.396, 0, 1.04, 0.132, 5.24, 0.065, teak, wood);
   b.box(-17.058, 5.881, 0, 0.038, 0.771, 4.836, black, led);
+  b.bevel(-16.51, 6.483, 0, 0.834, 0.058, 1.45, 0.02, black, mixer);
   for (const side of [-1, 1]) {
-    const z = side * 3.16;
-    b.bevel(-16.59, 6.42, z, 1.21, 2.42, 1.09, 0.088, black);
-    for (const [h, r] of [
-      [5.87, 0.397],
-      [6.79, 0.335],
-      [7.31, 0.133],
-    ]) {
-      for (const [x, ratio, col] of [
-        [-17.216, 1, steel],
-        [-17.231, 0.91, black],
-        [-17.244, 0.42, navy],
-      ]) {
-        b.add(barrel, x, h, z, r * ratio, 0.025, r * ratio, col, ratio === 1 ? metal : 0, [
-          0,
-          0,
-          pi / 2,
-        ]);
-      }
-    }
+    speakers(b, side);
+    decks(b, side);
     b.box(-15.74, 7.08, side * 3.86, 0.19, 4.18, 0.19, brass, metal);
-    for (let j = 0; j < 4; j++) {
-      b.add(barrel, -16.53, 6.48, side * (0.775 + j * 0.62), 0.031, 0.055, 0.031, amber, lamp);
-    }
-    b.box(-16.51, 6.5, side * 1.25, 0.78, 0.105, 0.94, black);
-    for (const [r, h, c] of [
-      [0.33, 6.55, steel],
-      [0.306, 6.579, black],
-      [0.116, 6.59, amber],
-    ])
-      b.add(barrel, -16.51, h, side * 1.25, r, 0.032, r, c, c === steel ? metal : 0);
-    for (const j of [-2, -1, 0, 1, 2]) {
-      b.box(-16.47, 6.487, side * (0.36 + j * 0.129), 0.45, 0.057, 0.032, black);
-      b.box(
-        -16.47 + 0.147 * Math.sin(j),
-        6.535,
-        side * (0.36 + j * 0.129),
-        0.041,
-        0.055,
-        0.085,
-        steel,
-        metal
-      );
-    }
   }
   b.box(-14.34, 7.58, 0, 0.39, 3.36, 7.97, navy, metal);
   b.box(-14.555, 7.6, 0, 0.07, 3.11, 7.73, black, video);

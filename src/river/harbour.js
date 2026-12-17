@@ -168,6 +168,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
       ({ yaw, pitch } = followBooth(s, track, aspect, portrait, pan));
     } else trackedCar = -1;
     camera.rotation.set(pitch, yaw, s.roll, 'YXZ');
+    camera.near = s.near ?? 0.95;
     camera.fov = s.fov;
     camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
     camera.updateMatrixWorld(true);
