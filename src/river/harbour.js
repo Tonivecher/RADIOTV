@@ -87,7 +87,7 @@ function lamps(fleet) {
     },
   };
 }
-export function harbour(canvas, context, fx, ui, radio, clocks) {
+export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
   const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
   renderer.info.autoReset = false;
   const scene = new T.Scene(),
@@ -97,13 +97,22 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
   scene.add(orb);
   const { u, advance } = illumination(radio.ch);
   const invalidate = () => fx.invalidate?.();
-  const disposeSky = sky(scene, u, invalidate),
+  const pending = new Set();
+  let firstFrame = false;
+  function watch(name) {
+    pending.add(name);
+    return (loaded = true) => {
+      if (pending.delete(name)) onAsset?.(name, loaded);
+      invalidate();
+    };
+  }
+  const disposeSky = sky(scene, u, watch('sky')),
     disposeGulls = gulls(scene, u);
-  const bridge = createBridge(scene, u, invalidate),
+  const bridge = createBridge(scene, u, watch('bridge')),
     city = createCity(scene, u),
-    fleet = createFleet(scene, u, invalidate);
+    fleet = createFleet(scene, u, watch('train'));
   const traffic = harbourTraffic(scene, u);
-  const ship = cruiseLiner(scene, u, invalidate);
+  const ship = cruiseLiner(scene, u, watch('party'));
   const river = createRiver(scene, u, [...traffic.wakes, ship.wake]),
     lights = lamps(fleet),
     post = lens(renderer, u);
@@ -202,6 +211,10 @@ export function harbour(canvas, context, fx, ui, radio, clocks) {
     renderer.info.reset();
     river.reflect(renderer, camera, w, h);
     post.render(scene, camera, s.focus);
+    if (!firstFrame && !pending.size && !context.isContextLost()) {
+      firstFrame = true;
+      onAsset?.('frame', true);
+    }
   }
   canvas.addEventListener('webglcontextrestored', invalidate);
   return {

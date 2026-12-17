@@ -173,7 +173,8 @@
     <div id="root">
       <div id="radio-startup" role="status" style="min-height:100svh;display:grid;place-content:center;gap:16px;text-align:center;background:#29251f;color:#dfd3c0;font:16px/1.5 system-ui;padding:24px;box-sizing:border-box">
         <h1 style="margin:0;font-size:28px;font-weight:400">ToniVecherRadio</h1>
-        <p id="radio-startup-message" style="margin:0">Opening car...</p>
+        <p id="radio-startup-message" style="margin:0">The first visit takes a little longer while the 3D scene loads.</p>
+        <a id="radio-startup-lite" href="/lite.html" style="color:inherit;text-underline-offset:4px">Lite version ↗</a>
         <button id="radio-startup-retry" hidden type="button" style="margin:auto;padding:12px 20px;border:1px solid rgba(223,211,192,0.38);border-radius:24px;background:transparent;color:inherit;font:inherit">Retry loading</button>
         <noscript>
           <p style="margin:8px auto 0;max-width:520px;font-size:14px;opacity:0.88">
@@ -187,11 +188,29 @@
     </div>
     <script>
       (() => {
+        let lang = new URLSearchParams(location.search).get('lang');
+        let returning = false;
+        try {
+          lang ||= localStorage.getItem('radiotv_lang');
+          returning = localStorage.getItem('radiotv_intro_loaded') === '1';
+        } catch {}
+        const lite = document.getElementById('radio-startup-lite');
+        if (lang === 'ru') {
+          lite.href = '/lite.html?lang=ru';
+          lite.textContent = 'Лайт-версия ↗';
+          document.getElementById('radio-startup-message').textContent =
+            'Первый запуск займёт чуть больше времени. Загружаем 3D-сцену.';
+        }
+        if (returning) {
+          document.getElementById('radio-startup-message').textContent =
+            lang === 'ru' ? 'Готовим панораму и эфир.' : 'Getting the live stream and the panorama ready.';
+        }
         const showRetry = () => {
           const message = document.getElementById('radio-startup-message');
           const button = document.getElementById('radio-startup-retry');
           if (!message || !button) return;
-          message.textContent = 'Loading is taking longer than usual. You can try again.';
+          message.textContent = lang === 'ru' ? 'Загрузка затянулась. Попробуйте ещё раз.' : 'Loading is taking longer than usual. You can try again.';
+          if (lang === 'ru') button.textContent = 'Повторить';
           button.hidden = false;
           button.onclick = () => location.reload();
         };

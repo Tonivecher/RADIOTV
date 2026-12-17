@@ -41,6 +41,7 @@ class StartupBoundary extends React.Component<
         }}
       >
         <p>{copy.startupCrash}</p>
+        <a style={{ color: 'inherit' }} href={`/lite.html?lang=${getCurrentLocale()}`}>{copy.boot.lite}</a>
         <button type="button" onClick={() => window.location.reload()}>
           {copy.retryLoad}
         </button>

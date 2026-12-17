@@ -102,7 +102,7 @@ export function sky(scene, light, invalidate) {
     if (!live) return;
     readyTex.value = 1;
     invalidate();
-  });
+  }, undefined, () => { if (live) invalidate(false); });
   map.wrapS = T.RepeatWrapping;
   light.cloudProbe = { value: map };
   const mat = new T.ShaderMaterial({

@@ -206,7 +206,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   const fx = sculpture(c, ui, radio, actions.update);
   let rail;
   try {
-    rail = harbour(c, gl, fx, ui, radio, clocks);
+    rail = harbour(c, gl, fx, ui, radio, clocks, actions.asset);
   } catch (error) {
     fx.destroy();
     c.remove();
@@ -237,7 +237,7 @@ export function startScene(host, bars, initial, clocks, actions) {
     const delta = last ? Math.min(0.12, (now - last) / 1000) : 1 / 60;
     const dt = Math.min(0.06, delta);
     last = now;
-    if (!ui.reduced) {
+    if (!ui.reduced && !ui.preparing) {
       const was = running;
       running = clamp(running + ((ui.stopped ? -1 : 1) * dt) / 0.44);
       const f = (running + was) * 0.5;
@@ -284,7 +284,7 @@ export function startScene(host, bars, initial, clocks, actions) {
       actions.failed(error);
       return;
     }
-    if (!ui.reduced) invalidate();
+    if (!ui.reduced && !ui.preparing) invalidate();
   }
   function suspend() {
     cancelAnimationFrame(frame);
@@ -329,7 +329,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   return {
     update(next) {
       if (closed) return;
-      if (ui.reduced !== next.reduced || ui.playing !== next.playing || ui.setId !== next.setId)
+      if (ui.preparing !== next.preparing || ui.reduced !== next.reduced || ui.playing !== next.playing || ui.setId !== next.setId)
         suspend();
       if (ui.setId !== next.setId || ui.ch !== next.ch) signal.clear();
       Object.assign(ui, next);

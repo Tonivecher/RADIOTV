@@ -918,6 +918,67 @@ try {
     assert.equal(await pageA.locator('.radio-content').getAttribute('inert'), null);
   });
 
+  await check('a delayed carriage frame keeps startup below 100% until it decodes', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'no-preference' });
+    page.on('pageerror', (error) => errors.push(error.message));
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    try {
+      await page.route('**/media/metro-frames/desktop/f023.webp', async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.goto(base + '/?lang=ru', { waitUntil: 'domcontentloaded' });
+      await page.locator('.metro-load-line').filter({ hasText: '63 / 64' }).waitFor();
+      const meter = page.locator('.moscow-intro [role=progressbar]');
+      assert(Number(await meter.getAttribute('aria-valuenow')) < 100);
+      assert((await page.locator('.metro-wait').innerText()).includes('Первый запуск'));
+      assert.equal(await page.locator('.moscow-intro__primary').count(), 0);
+      assert.match(await page.locator('.metro-lite').getAttribute('href'), /^\/lite\.html\?lang=ru/);
+      release();
+      await page.locator('.moscow-intro__primary').waitFor();
+      if ((await page.locator('.drift-stage').getAttribute('data-render')) === 'ready') {
+        await page.locator('.moscow-intro [role=progressbar][aria-valuenow="100"]').waitFor();
+      } else {
+        assert(Number(await meter.getAttribute('aria-valuenow')) < 100);
+      }
+    } finally {
+      release();
+      await page.close();
+    }
+  });
+
+  await check('lite player switches all three streams without downloading the 3D app', async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const requested = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('request', (req) => requested.push(new URL(req.url()).pathname));
+    try {
+      await page.goto(base + '/lite.html?lang=ru');
+      await page.locator('#code:not(:empty)').waitFor();
+      assert.equal(await page.locator('html').getAttribute('lang'), 'ru');
+      assert(!requested.some((path) => path.startsWith('/api/radio/stream/')));
+      await page.locator('#play').click();
+      for (const id of ['ch-main', 'ch-deep', 'ch-afterglow']) {
+        await page.locator('button[data-channel="' + id + '"]').click();
+        await page.waitForFunction((channel) => {
+          const audio = document.querySelector('audio');
+          return audio.currentSrc.endsWith('/stream/' + channel) && audio.readyState >= 3 &&
+            !audio.paused && !audio.muted && !audio.seeking;
+        }, id);
+        const first = await page.locator('audio').evaluate((audio) => audio.currentTime);
+        await page.waitForFunction((t) => document.querySelector('audio').currentTime > t + 0.2, first);
+      }
+      await page.locator('#play').click();
+      assert(await page.locator('audio').evaluate((audio) => audio.paused));
+      await page.locator('#language').click();
+      assert.equal(await page.locator('#full').getAttribute('href'), '/?lang=en');
+      assert.deepEqual(requested.filter((path) => /^\/(media|assets|fonts)\//.test(path)), []);
+    } finally {
+      await page.close();
+    }
+  });
+
   const desktopShot = getEvidenceFilePath('browser-desktop.png');
   if (desktopShot) {
     await pageA.screenshot({ path: desktopShot, fullPage: true });

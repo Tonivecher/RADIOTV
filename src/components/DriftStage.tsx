@@ -164,6 +164,8 @@ const labels = {
 export type StudioTarget = 'chat' | 'marks' | 'sound';
 interface Props extends VinylSource {
   visible: boolean;
+  preparing: boolean;
+  onBoot: (event: import('../utils/boot').SceneEvent) => void;
   playing: boolean;
   reducedMotion: boolean;
   position: number;
@@ -232,6 +234,7 @@ export function DriftStage(p: Props) {
   const options = useMemo<SceneInput>(
     () => ({
       ...settings,
+      preparing: p.preparing,
       reduced: p.reducedMotion || settings.reduced,
       ch,
       getActiveAudio: p.getActiveAudio,
@@ -239,7 +242,7 @@ export function DriftStage(p: Props) {
       setId: p.setId,
       playing: p.playing,
     }),
-    [settings, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
+    [settings, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
   );
   const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
   const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));
@@ -263,9 +266,12 @@ export function DriftStage(p: Props) {
   useEffect(() => {
     if (!p.visible) return;
     let live = true;
+    const report = p.onBoot;
+    report({ type: 'start' });
     const failed = (error: unknown) => {
       if (live) {
         setRender('fallback');
+        report({ type: 'fallback' });
         setPanel(null);
         console.warn('Panorama unavailable', error);
       }
@@ -283,9 +289,17 @@ export function DriftStage(p: Props) {
             if (!actions.current.clean) toggleForm();
           },
           dismiss: () => setPanel(null),
-          lost: (lost) => setRender(lost ? 'fallback' : 'ready'),
+          asset: (name, loaded) => {
+            if (live) report({ type: 'asset', name, loaded });
+          },
+          lost: (lost) => {
+            if (!live) return;
+            if (lost) report({ type: 'fallback' });
+            setRender(lost ? 'fallback' : 'ready');
+          },
         });
         player.current = scene;
+        report(scene ? { type: 'asset', name: 'scene', loaded: true } : { type: 'fallback' });
         setRender(scene ? 'ready' : 'fallback');
       })
       .catch(failed);
@@ -294,7 +308,7 @@ export function DriftStage(p: Props) {
       player.current?.destroy();
       player.current = null;
     };
-  }, [p.visible, attempt]);
+  }, [p.visible, p.onBoot, attempt]);
   useEffect(() => {
     player.current?.update(options);
   }, [options]);

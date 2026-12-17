@@ -1,0 +1,248 @@
+:root {
+  color-scheme: dark;
+  --accent: #ffb06e;
+  --paper: #fff0d3;
+  --muted: #d5ccbf;
+  --station: 0;
+  background: #10131d;
+  color: var(--paper);
+  font:
+    16px/1.35 system-ui,
+    sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  padding: max(14px, env(safe-area-inset-top)) max(5vw, env(safe-area-inset-right))
+    max(14px, env(safe-area-inset-bottom)) max(5vw, env(safe-area-inset-left));
+  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  background:
+    radial-gradient(ellipse at 30% 115%, #904c32a6, transparent 57%),
+    radial-gradient(ellipse at 100% 20%, #263a57a6, transparent 72%),
+    linear-gradient(155deg, #0b1421, #1b1b25 64%, #17121a);
+}
+body[data-channel='ch-deep'] {
+  --accent: #96e5eb;
+  --station: 1;
+}
+body[data-channel='ch-afterglow'] {
+  --accent: #ffc0dc;
+  --station: 2;
+}
+header,
+footer,
+#brand,
+.station,
+.transport,
+.clock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+header,
+footer {
+  min-height: 56px;
+  gap: 12px;
+}
+main {
+  width: min(100%, 560px);
+  margin: auto;
+  padding: 32px 0;
+  text-align: center;
+}
+a {
+  color: inherit;
+  text-underline-offset: 4px;
+}
+#brand {
+  gap: 8px;
+  font:
+    clamp(20px, 4vw, 27px)/1 Georgia,
+    serif;
+  text-decoration: none;
+  letter-spacing: -0.05em;
+}
+footer,
+#language {
+  color: var(--muted);
+  font-size: 14px;
+}
+button,
+footer a {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 0;
+  min-width: 44px;
+  min-height: 44px;
+  touch-action: manipulation;
+}
+footer a {
+  display: flex;
+  align-items: center;
+}
+:is(button, a):focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.station {
+  justify-content: center;
+  gap: 15px;
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+#status {
+  color: var(--accent);
+}
+#code:not(:empty) {
+  padding-left: 15px;
+  border-left: 1px solid #fff4;
+  font-variant-numeric: tabular-nums;
+}
+h1 {
+  margin: 15px 0 0;
+  font:
+    400 min(16vw, 105px)/1.14 Georgia,
+    serif;
+  letter-spacing: -0.064em;
+}
+#genre {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 16px;
+}
+#dial {
+  height: 54px;
+  margin-top: clamp(30px, 8vh, 78px);
+  position: relative;
+  border-bottom: 1px solid #fff5;
+}
+#dial::before,
+#dial::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  background: repeating-linear-gradient(90deg, #fff5 0 1px, transparent 1px calc(100% / 60));
+  border-right: 1px solid #fff5;
+  height: 12px;
+}
+#dial::after {
+  height: 26px;
+  background: repeating-linear-gradient(90deg, #fffc 0 1px, transparent 1px calc(100% / 6));
+}
+#dial div {
+  position: absolute;
+  width: 3px;
+  height: 50px;
+  bottom: -1px;
+  z-index: 1;
+  background: var(--accent);
+  box-shadow: 0 0 12px var(--accent);
+  left: calc((var(--station) + 0.5) * 100% / 3 - 1.5px);
+  transition:
+    left 0.38s cubic-bezier(0.2, 0.7, 0.25, 1),
+    background-color 0.3s;
+}
+#channels {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 6px 0 clamp(28px, 6vh, 60px);
+}
+#channels button {
+  font-size: clamp(14px, 3.8vw, 18px);
+  color: var(--muted);
+}
+#channels button[aria-pressed='true'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.transport {
+  gap: clamp(14px, 4vw, 26px);
+  text-align: left;
+}
+#play,
+#sound {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+#play {
+  background: var(--paper);
+  fill: #161924;
+  width: clamp(58px, 14vw, 76px);
+  aspect-ratio: 1;
+}
+#pause,
+#play[data-active] #start,
+#mute,
+#sound[aria-pressed='true'] #waves {
+  display: none;
+}
+#play[data-active] #pause,
+#sound[aria-pressed='true'] #mute {
+  display: block;
+}
+.timing {
+  flex: 1;
+}
+.bar {
+  height: 3px;
+  background: #fff3;
+}
+#line {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+.clock {
+  padding-top: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-height: 530px) {
+  header,
+  footer {
+    min-height: 44px;
+  }
+  main {
+    padding: 0;
+  }
+  h1 {
+    margin: 3px 0;
+    font-size: 42px;
+  }
+  .station,
+  #genre {
+    margin: 2px auto;
+  }
+  #dial {
+    margin-top: 10px;
+    height: 30px;
+  }
+  #dial div {
+    height: 29px;
+  }
+  #channels {
+    margin: 0 0 6px;
+  }
+  #play {
+    width: 48px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #dial div {
+    transition: none;
+  }
+}

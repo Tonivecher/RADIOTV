@@ -1098,115 +1098,39 @@ export function useAudioTransport({
     };
   }, [channelIdRef, fetchInFlightRef, fetchRadioState, getActiveAudio]);
 
-  // Warm up audio metadata/buffer on desktop, while never blocking mobile browsers (iOS Safari /
-  // Android Chrome defer <audio> preloading until a user gesture, which previously stalled boot at 67%).
+  // A browser can suspend preload until a tap. Offer the gesture then, but
+  // count audio as loaded only once the current stream can actually play.
   useEffect(() => {
     const audio = audioRef.current;
     setIsAudioReady(false);
-    if (!audio || !audioSource) {
-      return;
-    }
-
-    let active = true;
-    let ready = false;
-    let waitingSince = Date.now();
-    let lastSeekAt = 0;
+    setNeedsGesture(false);
+    if (!audio || !audioSource) return;
     const expected = new URL(audioSource, window.location.href).href;
-    const isMobileBrowser =
-      window.matchMedia('(pointer: coarse)').matches ||
-      /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    // Mobile browsers suspend <audio> preload until tap/scroll; allow instant entry once stream URL is live.
-    const gestureDeferGraceMs = isMobileBrowser ? 450 : 1800;
-
-    const markReady = () => {
-      if (!ready) {
-        ready = true;
-        setIsAudioReady(true);
-        setAudioError('');
-        setNeedsGesture(false);
-      }
-      waitingSince = Date.now();
-    };
-
+    let ready = false;
     const check = () => {
-      if (!active) {
-        return;
-      }
-      if (audio.error) {
-        return;
-      }
-
-      // On mobile (or when autoplay/preload is deferred by the browser), do not lock the preloader.
-      // The actual audio stream starts cleanly inside the user's tap/click gesture in startPlayback().
-      if (
-        bootVisibleRef.current &&
-        !ready &&
-        (audio.readyState >= HTMLMediaElement.HAVE_METADATA ||
-          Date.now() - waitingSince >= gestureDeferGraceMs)
-      ) {
-        markReady();
-        return;
-      }
-
-      // Never disturb background playback on iOS Lock Screen with boot/readiness seeks.
-      if (document.hidden && !bootVisibleRef.current) {
-        return;
-      }
-      if (bootVisibleRef.current && document.hidden) {
-        audio.pause();
-        return;
-      }
-
-      if (audio.currentSrc !== expected || !audioMetaLoadedRef.current) {
-        return;
-      }
-
-      // Seek cleanly once after metadata loads so playback starts near live without thrashing range requests.
-      const target = Math.max(0, Math.min(liveClock.getTargetSec(), audio.duration - 0.5));
-      if (
-        bootVisibleRef.current &&
-        !ready &&
-        !audio.seeking &&
-        Math.abs(audio.currentTime - target) > 2.0 &&
-        Date.now() - lastSeekAt > 3000
-      ) {
-        lastSeekAt = Date.now();
-        audio.currentTime = target;
-        return;
-      }
-
-      if (!ready && !audio.error && !audio.seeking && audio.readyState >= 3) {
-        markReady();
-      }
+      if (ready || audio.error || audio.currentSrc !== expected || audio.seeking) return;
+      if (audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+      ready = true;
+      setIsAudioReady(true);
+      setNeedsGesture(false);
+      setAudioError('');
     };
-
-    const onVisible = () => {
-      if (!document.hidden && bootVisibleRef.current && !ready) {
-        waitingSince = Date.now();
-        check();
-      }
+    const offerTap = () => {
+      if (!ready && bootVisibleRef.current && !audio.error) setNeedsGesture(true);
     };
-
-    const deferTimer = window.setTimeout(() => {
-      if (active && bootVisibleRef.current && !ready && !audio.error) {
-        markReady();
-      }
-    }, gestureDeferGraceMs);
-
-    const events = ['loadedmetadata', 'canplay', 'progress', 'seeked', 'loadeddata', 'waiting', 'stalled'] as const;
+    const events = ['loadeddata', 'canplay', 'playing', 'seeked', 'progress'] as const;
     events.forEach((name) => audio.addEventListener(name, check));
-    document.addEventListener('visibilitychange', onVisible);
-    const interval = window.setInterval(check, 250);
+    audio.addEventListener('suspend', offerTap);
+    document.addEventListener('visibilitychange', check);
+    const timer = window.setTimeout(offerTap, 1800);
     check();
-
     return () => {
-      active = false;
-      window.clearTimeout(deferTimer);
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisible);
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+      audio.removeEventListener('suspend', offerTap);
       events.forEach((name) => audio.removeEventListener(name, check));
     };
-  }, [audioSource, bootVisibleRef, liveClock]);
+  }, [audioSource, bootVisibleRef]);
 
   // Stall watchdog: if active stream stalls/buffers for > 3.5s without advancing currentTime,
   // seamlessly fail over to the backup media edge (FI <-> PL) while LivePhaseLock preserves phase.

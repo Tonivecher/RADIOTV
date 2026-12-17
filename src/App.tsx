@@ -6,6 +6,7 @@ import { PlayerViews, type PlayerView } from './components/PlayerViews';
 import { DriftStage, type StudioTarget } from './components/DriftStage';
 import { AuthShieldModal } from './components/AuthShieldModal';
 import { BootPreloader } from './components/BootPreloader';
+import { initialSceneLoad, sceneLoad } from './utils/boot';
 import { ChannelLoungeSection } from './components/ChannelLoungeSection';
 import type { ChannelTransition } from './components/ChannelTransitionPortal';
 import { DspEqualizerConsole } from './components/DspEqualizerConsole';
@@ -67,6 +68,7 @@ export const App: React.FC = () => {
   const [wavesAvailable, setWavesAvailable] = useState<boolean | null>(null);
   const [recordView, setRecordView] = useState(false);
   const [bootRevealed, setBootRevealed] = useState(false);
+  const [sceneStatus, reportScene] = React.useReducer(sceneLoad, initialSceneLoad);
   const [flipFlightNonce, setFlipFlightNonce] = useState(0);
   const [portalTransition, setPortalTransition] = useState<ChannelTransition | null>(null);
   const portalNonceRef = useRef(0);
@@ -477,13 +479,12 @@ export const App: React.FC = () => {
     if (
       !transport.audioSource ||
       radioLive.loadedStateChannelRef.current !== radioLive.channelIdRef.current ||
-      !transport.isAudioReady ||
+      (!transport.isAudioReady && !transport.needsGesture) ||
       bootStateError ||
       transport.audioError
     ) {
       return false;
     }
-    if (!studio) void import('./river/scene').catch(() => {});
     const attempt = ++bootAttempt.current;
     const previouslyEntered = enteredRef.current;
     backgroundRef.current?.prepare();
@@ -591,8 +592,10 @@ export const App: React.FC = () => {
             {/* Fullscreen Multi-Stage Boot Preloader */}
             {showBootloader && (
               <BootPreloader
-                isStateLoaded={Boolean(transport.audioSource)}
-                isVideoReady
+                isStateLoaded={radioLive.isStateLoaded && Boolean(transport.audioSource)}
+                scene={studio ? null : sceneStatus}
+                studioVideo={videoError ? 'fallback' : isVideoReady ? 'ready' : 'loading'}
+                channelId={radioLive.channelId}
                 errorText={bootStateError || transport.audioError}
                 needsGesture={transport.needsGesture}
                 onPrepare={prepareResources}
@@ -641,7 +644,9 @@ export const App: React.FC = () => {
               }
             >
               <DriftStage
-                visible={!studio && bootRevealed}
+                visible={!studio}
+                preparing={showBootloader && !bootRevealed}
+                onBoot={reportScene}
                 playing={transport.isPlaying}
                 reducedMotion={reducedMotion}
                 channelId={radioLive.channelId}

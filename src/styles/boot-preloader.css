@@ -444,3 +444,98 @@
   .metro-arrow { display: none; }
   .metro-arrival { top: 69%; }
 }
+
+/* The thin line at the window sill still tracks the doors. This one
+   belongs to the loading cue and disappears once the car is ready. */
+.metro-load {
+  width: min(328px, 85vw);
+  color: #fff3da;
+  font-size: 14px;
+  line-height: 1.4;
+  text-shadow: 0 1px 5px #090812, 0 1px 14px #090812;
+  font-variant-numeric: tabular-nums;
+}
+.metro-load-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.metro-load-line strong { font-weight: 500; color: #ffd19a; }
+.metro-meter {
+  height: 3px;
+  margin: 11px 0 13px;
+  border-radius: 2px;
+  background: #fff3d93d;
+  box-shadow: 0 1px 6px #0007;
+}
+.metro-meter span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ed925c, #ffe5b5);
+  transform-origin: left;
+  transition: transform .18s ease-out;
+}
+.metro-wait {
+  display: block;
+  text-align: center;
+  font-size: 13px;
+  text-wrap: balance;
+}
+.moscow-intro .metro-lite {
+  position: absolute;
+  bottom: var(--bottom);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #ffe4bb;
+  font-size: 14px;
+  min-height: 44px;
+  padding-inline: 8px;
+  text-underline-offset: 4px;
+  text-decoration-color: #ffe4bb77;
+  white-space: nowrap;
+  text-shadow: 0 1px 6px #000;
+}
+.moscow-intro .metro-lite:hover { text-decoration-color: currentColor; }
+.moscow-intro .metro-lite:focus-visible { outline: 2px solid #ffdcaa; outline-offset: 2px; }
+.moscow-intro .metro-lite[inert] { visibility: hidden; }
+@media (max-width: 840px), (max-height: 520px) {
+  .moscow-intro .metro-lite {
+    left: var(--edge);
+    translate: 0;
+    bottom: max(0px, env(safe-area-inset-bottom));
+    padding-inline: 0;
+    font-size: 13px;
+  }
+  .moscow-intro .metro-signature {
+    right: var(--edge);
+    translate: 0;
+    bottom: max(0px, env(safe-area-inset-bottom));
+    min-height: 44px;
+  }
+  .moscow-intro .moscow-intro__corner-actions {
+    left: 50%;
+    translate: -50% 0;
+    bottom: max(43px, calc(env(safe-area-inset-bottom) + 43px));
+    white-space: nowrap;
+  }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .moscow-intro .moscow-intro__corner-actions { bottom: var(--bottom); }
+  .moscow-intro .metro-lite, .moscow-intro .metro-signature { bottom: var(--bottom); }
+  .metro-meter { margin: 6px 0; }
+  .metro-wait { font-size: 12px; }
+}
+@media (max-height: 380px) and (orientation: landscape) {
+  .metro-load { width: min(65vw, 430px); }
+  .metro-wait { font-size: 11px; }
+}
+@media (max-width: 380px) {
+  .metro-load { width: 82vw; }
+  .metro-wait { font-size: 12px; }
+}

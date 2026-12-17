@@ -14,6 +14,7 @@ export interface SceneOptions {
   reduced: boolean;
 }
 export interface SceneInput extends SceneOptions, VinylSource {
+  preparing?: boolean;
   playing: boolean;
   ch: number;
 }
@@ -34,5 +35,6 @@ export function startScene(
     editor: () => void;
     failed: (error: unknown) => void;
     lost: (lost: boolean) => void;
+    asset?: (name: 'sky' | 'bridge' | 'train' | 'party' | 'frame', loaded: boolean) => void;
   }
 ): SceneHandle | null;

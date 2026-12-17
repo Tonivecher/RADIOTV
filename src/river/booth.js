@@ -321,6 +321,7 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
       })
       .catch(() => {
         /* Keep the lightweight cast if the radio is on a weak connection. */
+        if (!controller.signal.aborted) invalidate?.(false);
       });
   }
   return {

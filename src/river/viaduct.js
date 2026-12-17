@@ -210,7 +210,7 @@ function span(detail) {
   return geo;
 }
 export function createBridge(scene, light, invalidate) {
-  const map = new T.TextureLoader().load(patina, invalidate);
+  const map = new T.TextureLoader().load(patina, () => invalidate(), undefined, () => invalidate(false));
   map.wrapS = map.wrapT = T.RepeatWrapping;
   map.anisotropy = 4;
   const range = new T.Vector2();

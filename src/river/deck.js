@@ -561,6 +561,7 @@ export function deckParty(parent, light, invalidate) {
       })
       .catch(() => {
         /* The procedural cast keeps dancing without the extra download. */
+        if (!controller.signal.aborted) invalidate?.(false);
       });
   }
   function clear() {

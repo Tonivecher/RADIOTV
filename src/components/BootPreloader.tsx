@@ -5,13 +5,16 @@ import { useI18n } from '../i18n/I18nContext';
 import { safeStorage } from '../utils/storage';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useSpatialMotion } from './SpatialMotion';
-import MetroHero, { CITY_POSTER } from './ui/scroll-locked-video-hero';
+import { sceneParts, type ResourceState, type SceneLoad } from '../utils/boot';
+import MetroHero, { type FrameLoad } from './ui/scroll-locked-video-hero';
 import '../styles/boot-preloader.css';
 
 interface BootPreloaderProps {
   isStateLoaded: boolean;
   isAudioReady: boolean;
-  isVideoReady: boolean;
+  scene: SceneLoad | null;
+  studioVideo: ResourceState;
+  channelId: string;
   errorText?: string;
   needsGesture: boolean;
   onPrepare: () => void;
@@ -25,6 +28,7 @@ interface BootPreloaderProps {
   onComplete?: () => void;
 }
 
+const FIRST_VISIT = 'radiotv_intro_loaded';
 const MOTION_KEY = 'radiotv_intro_motion';
 const icons = {
   pause: 'M8 5v14M16 5v14',
@@ -48,7 +52,7 @@ function Icon({ name }: { name: keyof typeof icons }) {
 export function BootPreloader({
   isStateLoaded,
   isAudioReady,
-  isVideoReady,
+  scene, studioVideo, channelId,
   errorText,
   needsGesture,
   onPrepare,
@@ -61,12 +65,10 @@ export function BootPreloader({
   onReveal,
   onComplete,
 }: BootPreloaderProps) {
-  const [fontsReady, setFontsReady] = useState(false);
-  const [fontError, setFontError] = useState('');
-  const [fontRetry, setFontRetry] = useState(0);
-  const [posterReady, setPosterReady] = useState(false);
-  const [posterError, setPosterError] = useState('');
-  const [posterRetry, setPosterRetry] = useState(0);
+  const [firstVisit] = useState(() => !safeStorage.getItem(FIRST_VISIT));
+  const [fonts, setFonts] = useState<ResourceState>('loading');
+  const [poster, setPoster] = useState<boolean | null>(null);
+  const [frames, setFrames] = useState<FrameLoad>({ loaded: 0, failed: 0, total: 1 });
   const [phase, setPhase] = useState<'closed' | 'riding' | 'opening'>('closed');
   const [starting, setStarting] = useState(false);
   const [entryError, setEntryError] = useState('');
@@ -85,160 +87,57 @@ export function BootPreloader({
 
   const reducedMotion = Boolean(useReducedMotion());
   const still = motion === 'off' || (motion !== 'on' && reducedMotion);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { prepareSensorPermission } = useSpatialMotion();
 
   useEffect(() => {
     let active = true;
-    setFontsReady(false);
-    setFontError('');
-    // Never deadlock mobile Safari or background tabs if a font face load stalls: allow entry after 2.2s grace.
-    const fallbackTimer = window.setTimeout(() => {
-      if (active) {
-        setFontsReady(true);
-        setFontError('');
-      }
-    }, 2200);
-
     const load = async () => {
       try {
-        const link = document.querySelector<HTMLLinkElement>('#radio-fonts');
-        if (!link) {
-          throw new Error('Font stylesheet missing');
-        }
-        if (fontRetry) {
-          await new Promise<void>((resolve, reject) => {
-            const copy = link.cloneNode() as HTMLLinkElement;
-            const url = new URL(link.href);
-            url.searchParams.set('retry', String(fontRetry));
-            copy.href = url.href;
-            copy.media = 'all';
-            copy.onload = () => {
-              link.remove();
-              resolve();
-            };
-            copy.onerror = () => {
-              copy.remove();
-              reject(new Error('Font stylesheet unavailable'));
-            };
-            document.head.append(copy);
-          });
-        } else {
-          if (!link.sheet) {
-            await new Promise<void>((resolve, reject) => {
-              link.addEventListener('load', () => resolve(), { once: true });
-              link.addEventListener(
-                'error',
-                () => reject(new Error('Font stylesheet unavailable')),
-                { once: true }
-              );
-              if (link.sheet) {
-                resolve();
-              }
-            });
-          }
-          link.media = 'all';
-        }
-
-        let loaded = false;
-        for (let attempt = 0; attempt < 3 && active; attempt++) {
-          await document.fonts.ready;
-          try {
-            const faces = await Promise.all([
-              document.fonts.load('200 28px "PP Editorial Old"', 'ToniVecherRadio 0123456789'),
-              document.fonts.load('300 28px "PP Editorial Old"', 'Вагон Три волны Звук'),
-              document.fonts.load('400 16px "Lay Grotesk Trial"', 'ToniVecherRadio 0123456789'),
-              document.fonts.load('500 16px Inter', 'Музыка на вечер'),
-            ]);
-            loaded = faces.every(
-              (group) =>
-                group.length > 0 && group.every((face) => face.status === 'loaded')
-            );
-          } catch {
-            loaded = false;
-          }
-          if (loaded) {
-            break;
-          }
-          if (attempt < 2) {
-            await new Promise<void>((resolve) =>
-              window.setTimeout(resolve, 150 * (attempt + 1))
-            );
-          }
-        }
-        if (active) {
-          setFontsReady(true);
-          setFontError('');
-        }
+        const faces = await Promise.all([
+          document.fonts.load('200 28px "PP Editorial Old"', 'ToniVecherRadio 0123456789'),
+          document.fonts.load('300 28px "PP Editorial Old"', 'Вагон Три волны Звук'),
+          document.fonts.load('400 16px "Lay Grotesk Trial"', 'ToniVecherRadio 0123456789'),
+          document.fonts.load('500 16px Inter', 'Музыка на вечер'),
+        ]);
+        if (active) setFonts(faces.every(group => group.length && group.every(face => face.status === 'loaded')) ? 'ready' : 'fallback');
       } catch {
-        // Fallback fonts (system-ui / Manrope / Inter) keep typography legible; never block radio entry.
-        if (active) {
-          setFontsReady(true);
-          setFontError('');
-        }
-      } finally {
-        window.clearTimeout(fallbackTimer);
+        if (active) setFonts('fallback');
       }
     };
-
     void load();
-    return () => {
-      active = false;
-      window.clearTimeout(fallbackTimer);
-    };
-  }, [fontRetry]);
+    return () => { active = false; };
+  }, []);
 
-  useEffect(() => {
-    let active = true;
-    setPosterReady(false);
-    setPosterError('');
-    const poster = new Image();
-    // Background still image must never deadlock entry to music on iOS/background tabs.
-    const fallbackTimer = window.setTimeout(() => {
-      if (active) {
-        setPosterReady(true);
-        setPosterError('');
-      }
-    }, 1800);
-
-    poster.onload = () => {
-      window.clearTimeout(fallbackTimer);
-      if (active) {
-        setPosterReady(true);
-        setPosterError('');
-      }
-      void poster.decode().catch(() => {});
-    };
-
-    poster.onerror = () => {
-      window.clearTimeout(fallbackTimer);
-      if (active) {
-        setPosterReady(true);
-        setPosterError('');
-      }
-    };
-
-    poster.decoding = 'async';
-    poster.src = CITY_POSTER;
-    return () => {
-      active = false;
-      poster.onload = null;
-      poster.onerror = null;
-      window.clearTimeout(fallbackTimer);
-    };
-  }, [posterRetry]);
-
-  const resources = [
-    { label: t.boot.resVisuals, ready: fontsReady && posterReady && isVideoReady },
-    { label: t.boot.resBroadcast, ready: isStateLoaded },
-    { label: t.boot.resAudio, ready: isAudioReady },
+  const labels = t.boot.parts;
+  const visuals: Array<[string, ResourceState]> = [
+    [labels.fonts, fonts],
+    [labels.poster, poster === null ? 'loading' : poster ? 'ready' : 'fallback'],
+    ...(scene
+      ? sceneParts.map((name): [string, ResourceState] => [labels[name], scene[name]])
+      : [[labels.video, studioVideo] as [string, ResourceState]]),
   ];
-  const error = errorText || fontError || posterError;
-  const ready = resources.every((item) => item.ready) && !error;
-  readyRef.current = ready;
+  const resources: Array<[string, ResourceState]> = [
+    ...visuals,
+    [t.boot.resBroadcast, isStateLoaded ? 'ready' : 'loading'],
+    [t.boot.resAudio, isAudioReady ? 'ready' : 'loading'],
+  ];
+  // Equal shares per startup component. The carriage contributes one share
+  // continuously as its frames decode. Failed resources never earn credit.
+  const available = resources.filter(([, state]) => state === 'ready').length;
+  const loadPct = Math.floor(100 * (available + frames.loaded / frames.total) / (resources.length + 1));
+  const missing = frames.failed > 0 || visuals.some(([, state]) => state === 'fallback');
+  const busyFrames = frames.loaded + frames.failed < frames.total;
+  const pending = resources.find(([, state]) => state === 'loading');
+  const step = busyFrames ? labels.frames(frames.loaded, frames.total) : pending?.[0];
+  const error = errorText;
+  const ready = !busyFrames && !error && isStateLoaded && (isAudioReady || needsGesture)
+    && visuals.every(([, state]) => state !== 'loading');
   const busy = starting || phase !== 'closed';
-  const completedCount = resources.filter((item) => item.ready).length;
-  const loadPct = Math.round((completedCount / 3) * 100);
+  readyRef.current = ready;
+  useEffect(() => {
+    if (ready && loadPct === 100) safeStorage.setItem(FIRST_VISIT, '1');
+  }, [ready, loadPct]);
 
   const reveal = (animate: boolean) => {
     if (revealed.current) return;
@@ -362,8 +261,22 @@ export function BootPreloader({
     <MetroHero
       className={`moscow-intro moscow-intro--${phase}`}
       title={t.boot.title}
-      scrollHint={ready ? t.boot.openDoors : t.boot.loadingPct(loadPct)}
-      scrollSubHint={ready ? t.boot.subReady : t.boot.subLoading}
+      onFrames={setFrames}
+      onPoster={setPoster}
+      scrollHint={t.boot.openDoors}
+      scrollSubHint={loadPct === 100 ? t.boot.subReady : `${loadPct}% · ${missing ? t.boot.reduced : t.boot.tapAudio}`}
+      loadingCue={!ready ? (
+        <div className="metro-load">
+          <div className="metro-load-line">
+            <span>{error ? t.boot.interrupted : step}</span>
+            <strong>{loadPct}%</strong>
+          </div>
+          <div className="metro-meter" aria-hidden="true">
+            <span style={{ transform: `scaleX(${loadPct / 100})` }} />
+          </div>
+          <span className="metro-wait">{firstVisit ? t.boot.firstWait : t.boot.subLoading}</span>
+        </div>
+      ) : undefined}
       tagline={t.boot.tagline}
       canUnlock={ready}
       fastForward={phase === 'riding'}
@@ -408,14 +321,18 @@ export function BootPreloader({
         </button>
       </div>
 
-      {/* Hidden/accessible progressbar for screen readers & tests */}
+      <a className="metro-lite" href={`/lite.html?lang=${locale}&channel=${encodeURIComponent(channelId)}`}
+        inert={clean || busy}>
+        {t.boot.lite}<span aria-hidden="true"> ↗</span>
+      </a>
       <div
         className="moscow-intro__sr-only"
         role="progressbar"
         aria-label={t.boot.readinessAria}
         aria-valuemin={0}
-        aria-valuemax={3}
-        aria-valuenow={completedCount}
+        aria-valuemax={100}
+        aria-valuenow={loadPct}
+        aria-valuetext={`${loadPct}% ${step || (missing ? t.boot.reduced : t.boot.subReady)}`}
       />
 
       <div className="moscow-intro__corner-actions" inert={clean || starting || phase === 'opening'}>
@@ -447,16 +364,16 @@ export function BootPreloader({
               <Icon name="muted" />{t.boot.enterMuted}
             </button>
           </>
-        ) : (
+        ) : needsGesture && !isAudioReady ? (
           <button
             type="button"
             className="moscow-intro__prepare"
             disabled={busy}
             onClick={onPrepare}
           >
-            {needsGesture ? t.boot.wakeAudio : t.boot.preparingPct(loadPct)}
+            {t.boot.wakeAudio}
           </button>
-        )}
+        ) : null}
       </div>
 
       {(error || entryError) && (
@@ -467,8 +384,6 @@ export function BootPreloader({
               type="button"
               disabled={busy}
               onClick={() => {
-                if (!fontsReady) setFontRetry((v) => v + 1);
-                if (!posterReady) setPosterRetry((v) => v + 1);
                 onRetry();
               }}
             >
