@@ -76,7 +76,7 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           const timeout = window.setTimeout(() => {
             timedOut = true;
             controller.abort();
-          }, 15000);
+          }, attempts > 1 ? [6500, 9000, 15000][attempt] : 15000);
 
           try {
             const requestedAt = Date.now();
@@ -165,7 +165,7 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
               operation.signal.removeEventListener('abort', finish);
               resolve();
             };
-            const timer = window.setTimeout(finish, attempt === 0 ? 1000 : 2500);
+            const timer = window.setTimeout(finish, attempt === 0 ? 650 : 1500);
             operation.signal.addEventListener('abort', finish, { once: true });
             if (operation.signal.aborted) {
               finish();

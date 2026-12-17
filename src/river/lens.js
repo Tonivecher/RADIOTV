@@ -1,0 +1,109 @@
+import * as T from 'three';
+const vertex = `varying vec2 coord;
+ void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+const prefilter = `
+ uniform sampler2D plate;
+ uniform vec2 pitch;
+ varying vec2 coord;
+ vec3 hot(vec2 uv){
+   vec3 c=texture2D(plate,uv).rgb;
+   float m=max(c.r,max(c.g,c.b));
+   return c*smoothstep(.625,1.,m)*(.5+.5*dot(c,vec3(.33333)));
+ }
+ void main(){
+   vec2 r=pitch*1.25;
+   vec3 a=hot(coord+r)+hot(coord-r)+hot(coord+vec2(-r.x,r.y))+hot(coord+vec2(r.x,-r.y));
+   gl_FragColor=vec4(a*.25,1.);
+ }`;
+const final = `
+ uniform sampler2D plate,glow;
+ uniform vec2 pitch;
+ uniform float night;
+ uniform vec3 rail;
+ varying vec2 coord;
+ float random(vec2 p){return fract(52.982*.999*fract(dot(p,vec2(.06711056,.00583715))));}
+ void main(){
+   // Only the train and viaduct write projected speed into opaque alpha.
+   // Integrate a short shutter along the rail, from the vanishing point.
+   vec4 center=texture2D(plate,coord);
+   vec3 rgb=center.rgb;
+   float speed=2.*(1.-center.a);
+   if(speed>.055){
+     vec2 ray=vec2(rail.x,0.)+rail.y*(coord-vec2(.5,rail.z))/pitch;
+     vec2 span=ray*speed*.004;
+     span*=min(1.,6.4/max(.001,length(span)));
+     vec2 dv=span*pitch;
+     rgb=rgb*.26+.23*(textureLod(plate,coord+.205*dv,0.).rgb+textureLod(plate,coord-.205*dv,0.).rgb)
+               +.14*(textureLod(plate,coord+.41*dv,0.).rgb+textureLod(plate,coord-.41*dv,0.).rgb);
+   }
+   vec2 p=coord-.5;
+   vec2 dx=vec2(1.,0.)*pitch,dy=vec2(0.,1.)*pitch;
+   vec3 small=textureLod(glow,coord,.4).rgb;
+   vec3 medium=textureLod(glow,coord,1.67).rgb;
+   vec3 wide=textureLod(glow,coord,3.8).rgb;
+   vec3 halo=.26*small+.43*medium+.31*wide;
+   vec3 anamorph=textureLod(glow,coord+dx*18.,1.2).rgb+textureLod(glow,coord-dx*18.,1.2).rgb;
+   rgb+=vec3(1.,.844,.761)*halo*(.21+.047*night)*(1.-rgb*.8)+anamorph*.013;
+   rgb=rgb*(1.025+.021*night)+vec3(.003,.007,.015);
+   rgb=mix(rgb,rgb*rgb*(3.-2.*rgb),.145);
+   rgb*=1.-.33*dot(p,p);
+   rgb+=(random(gl_FragCoord.xy)-.5)*.012;
+   gl_FragColor=vec4(rgb,1.);
+ }`;
+export function lens(renderer, light) {
+  const camera = new T.Camera(),
+    geometry = new T.PlaneGeometry(2, 2);
+  const image = new T.WebGLRenderTarget(1, 1, { depthTexture: null, samples: 4 });
+  const glow = new T.WebGLRenderTarget(1, 1, {
+    depthBuffer: false,
+    generateMipmaps: true,
+    minFilter: T.LinearMipMapLinearFilter,
+  });
+  const pitch = { value: new T.Vector2() };
+  const u = {
+    plate: { value: image.texture },
+    glow: { value: glow.texture },
+    pitch,
+    rail: { value: new T.Vector3() },
+    night: light.night,
+  };
+  function pass(f) {
+    const shader = new T.ShaderMaterial({
+      vertexShader: vertex,
+      fragmentShader: f,
+      uniforms: u,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const mesh = new T.Mesh(geometry, shader);
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+  const bright = pass(prefilter),
+    grade = pass(final);
+  return {
+    resize(w, h) {
+      image.setSize(w, h);
+      glow.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
+      pitch.value.set(1 / w, 1 / h);
+    },
+    render(scene, cam) {
+      const m = cam.matrixWorldInverse.elements,
+        p = cam.projectionMatrix.elements;
+      u.rail.value.set(m[0] * p[5] * image.height * 0.5, m[2], 0.5 - 0.5 * p[9]);
+      renderer.setRenderTarget(image);
+      renderer.render(scene, cam);
+      renderer.setRenderTarget(glow);
+      renderer.render(bright, camera);
+      renderer.setRenderTarget(null);
+      renderer.render(grade, camera);
+    },
+    dispose() {
+      image.dispose();
+      glow.dispose();
+      geometry.dispose();
+      bright.material.dispose();
+      grade.material.dispose();
+    },
+  };
+}

@@ -1,0 +1,198 @@
+import * as T from 'three';
+import { createFleet } from './fleet.js';
+import { createBridge } from './viaduct.js';
+import { createCity } from './city.js';
+import { createRiver } from './river.js';
+import { illumination, sky, gulls } from './atmosphere.js';
+import { sequence } from './travelling.js';
+import { lens } from './lens.js';
+
+const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
+
+export function contextFor(canvas) {
+  try {
+    return canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      powerPreference: 'high-performance',
+    });
+  } catch {
+    return null;
+  }
+}
+
+function lamps(fleet) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 192;
+  const g = canvas.getContext('2d');
+  for (const [w, h, alpha] of [
+    [91, 85, 0.27],
+    [43, 38, 0.44],
+    [85, 3.6, 0.64],
+    [18, 16, 0.91],
+  ]) {
+    g.save();
+    g.translate(96, 96);
+    g.scale(w, h);
+    const p = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+    p.addColorStop(0, 'white');
+    p.addColorStop(0.28, '#ffffff8a');
+    p.addColorStop(1, '#ffffff00');
+    g.globalAlpha = alpha;
+    g.fillStyle = p;
+    g.fillRect(-1, -1, 2, 2);
+    g.restore();
+  }
+  const tex = new T.CanvasTexture(canvas);
+  const sprites = [];
+  for (const cab of [fleet.headCab, fleet.tailCab]) {
+    const tail = cab === fleet.tailCab;
+    for (const [x, y, z] of fleet.headlights) {
+      const mat = new T.SpriteMaterial({
+        map: tex,
+        color: tail ? 0xff3f18 : 0xffdd9b,
+        blending: T.AdditiveBlending,
+        transparent: true,
+        depthWrite: false,
+      });
+      const sprite = new T.Sprite(mat);
+      sprite.position.set(x + 0.21, y, z);
+      sprite.userData.tail = tail;
+      sprite.userData.axial = tail ? -fleet.length - x : x;
+      sprite.renderOrder = 40;
+      cab.add(sprite);
+      sprites.push(sprite);
+    }
+  }
+  return {
+    update(s) {
+      for (const lamp of sprites) {
+        const dx = s.cameraX - (lamp.userData.axial + s.trainX);
+        const distance = Math.hypot(dx, s.cameraZ);
+        const facing = clamp(0.37 + (0.85 * (lamp.userData.tail ? -dx : dx)) / distance);
+        const spread = lamp.userData.tail ? 1.23 : 2.41;
+        lamp.scale.setScalar(spread * (1 + Math.max(0, distance - 24) * 0.018));
+        lamp.material.opacity = s.arrival * (lamp.userData.tail ? 0.69 : 0.96) * facing;
+      }
+    },
+    dispose() {
+      for (const l of sprites) {
+        l.removeFromParent();
+        l.material.dispose();
+      }
+      tex.dispose();
+    },
+  };
+}
+export function harbour(canvas, context, fx, ui, radio, clocks) {
+  const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
+  renderer.info.autoReset = false;
+  const scene = new T.Scene(),
+    camera = new T.PerspectiveCamera(38, 1, 0.95, 4500);
+  const orb = new T.Group();
+  orb.add(fx.mesh);
+  scene.add(orb);
+  const { u, advance } = illumination(radio.ch);
+  const invalidate = () => fx.invalidate?.();
+  const disposeSky = sky(scene, u, invalidate),
+    disposeGulls = gulls(scene, u);
+  const bridge = createBridge(scene, u, invalidate),
+    city = createCity(scene, u),
+    fleet = createFleet(scene, u);
+  const river = createRiver(scene, u),
+    lights = lamps(fleet),
+    post = lens(renderer, u);
+  const run = (clocks.run ??= sequence(fleet.length));
+  let w = 0,
+    h = 0,
+    drag = 0,
+    pan = 0;
+  function resize(quality = 1) {
+    const width = canvas.clientWidth,
+      height = canvas.clientHeight;
+    if (!width || !height) return;
+    let dpr =
+      Math.min(
+        devicePixelRatio || 1,
+        1.8,
+        Math.sqrt(2220000 / (width * height)),
+        2220 / width,
+        1740 / height
+      ) * quality;
+    w = Math.round(width * dpr);
+    h = Math.round(height * dpr);
+    renderer.setSize(w, h, false);
+    post.resize(w, h);
+    fx.resize(w, h);
+    invalidate();
+  }
+  function draw(t, dt) {
+    if (!w || !h || context.isContextLost()) return;
+    const aspect = w / h;
+    pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
+    const s = run(t, aspect, pan, fx.time);
+    // Rebase by whole bridge spans and texture periods, outside the camera math.
+    const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
+    const x = s.cameraX - origin,
+      front = s.trainX - origin;
+    u.bank.value = ((s.cameraX % 1664) + 1664) % 1664;
+    u.distant.value = 172 * Math.sin(s.cameraX * 0.00131) + 35 * Math.sin(s.cameraX * 0.00413);
+    u.origin.value = origin;
+    u.railSpeed.value = fx.rate * s.cameraSpeed;
+    u.carSpeed.value = fx.rate * (s.speed - s.cameraSpeed);
+    const portrait = 1 - T.MathUtils.smoothstep(aspect, 0.5, 1.06);
+    advance(ui.reduced ? 10 : dt, fx.time, radio.ch, portrait, fx.skyTime);
+    u.arrival.value = s.arrival;
+    camera.position.set(x, s.eye, s.cameraZ);
+    camera.rotation.set(0, s.angle, s.roll, 'YXZ');
+    camera.fov = s.fov;
+    camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
+    camera.updateMatrixWorld(true);
+    fleet.group.visible = s.visible;
+    fleet.group.position.set(front, 0, 0);
+    if (s.visible) {
+      fleet.update(s.index, s.speed, s.trainX);
+      lights.update(s);
+    }
+    bridge.update(x, front, fleet.length);
+    city.update(camera);
+    orb.visible = ui.showForm;
+    const pos = fx.position(fx.time, w, h);
+    fx.animate(dt);
+    const depth = 332 + 12 * Math.sin(fx.time * 0.149 + 0.5),
+      frustum = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
+    orb.position
+      .set((pos.x / w - 0.5) * frustum * aspect, (s.horizon - pos.y / h) * frustum, -depth)
+      .applyQuaternion(camera.quaternion);
+    u.orb.value.copy(orb.position).normalize();
+    u.strength.value = ui.showForm ? fx.energy : -3.2;
+    orb.position.add(camera.position);
+    orb.quaternion.copy(camera.quaternion);
+    orb.scale.setScalar(((frustum * fx.diameter) / (h * 4.85)) * (332 / depth));
+    renderer.info.reset();
+    river.reflect(renderer, camera, w, h);
+    post.render(scene, camera);
+  }
+  canvas.addEventListener('webglcontextrestored', invalidate);
+  return {
+    resize,
+    draw,
+    move(x) {
+      drag = clamp(x / (canvas.clientWidth || 1), -0.4, 0.4);
+    },
+    destroy() {
+      canvas.removeEventListener('webglcontextrestored', invalidate);
+      disposeGulls();
+      disposeSky();
+      lights.dispose();
+      river.dispose();
+      city.dispose();
+      bridge.dispose();
+      fleet.dispose();
+      post.dispose();
+      scene.clear();
+      renderer.dispose();
+      renderer.forceContextLoss();
+    },
+  };
+}

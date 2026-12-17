@@ -1,0 +1,592 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
+import type { SceneHandle, SceneInput, SceneOptions } from '../river/scene';
+import type { VinylSource } from '../audio/grooveEnvelope';
+import { localizeSetCode } from '../i18n/translations';
+import { formatTimecode } from '../utils/pow';
+import { safeStorage } from '../utils/storage';
+import { LanguageSwitcher } from './LanguageSwitcher';
+import { RadioMark } from './RadioMark';
+import '../styles/drift.css';
+
+const icons = {
+  play: <path fill="currentColor" stroke="none" d="M6 3.2v17.6L21 12z" />,
+  pause: <path fill="currentColor" stroke="none" d="M5 4h5v16H5zm9 0h5v16h-5z" />,
+  volume: <path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8m3-11q7 7 0 14" />,
+  mute: <path d="M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6" />,
+  eq: <path d="M5 3v6m0 4v8m7-18v11m0 4v3m7-18v3m0 4v11M2.5 9h5m2 8h5m2-10h5" />,
+  chat: (
+    <path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4zM7 9h10m-10 4h6" />
+  ),
+  heart: <path d="M12 20C8 17 2 13 2 8.5a5 5 0 0 1 10-1 5 5 0 0 1 10 1c0 4.5-6 8.5-10 11.5z" />,
+  close: <path d="M5 5l14 14m0-14L5 19" />,
+  down: <path d="M5 9l7 7 7-7" />,
+  left: <path d="M20 12H4m7-7-7 7 7 7" />,
+  right: <path d="M4 12h16m-7-7 7 7-7 7" />,
+  hide: <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6" />,
+  back: <path d="M9 3v6H3m12-6v6h6M3 15h6v6m12-6h-6v6" />,
+  reset: <path d="M4 10a8.3 8.3 0 1 1 1 7M4 4v6h6" />,
+  menu: <path d="M3 6h18M3 12h18M3 18h18" />,
+  wave: <path d="M2 12h2l2-6 3 13 3-16 3 16 3-11 2 4h2" />,
+  form: (
+    <>
+      <circle cx="12" cy="12" r="7.5" />
+      <ellipse cx="12" cy="12" rx="11" ry="3.3" transform="rotate(-32 12 12)" />
+    </>
+  ),
+  train: (
+    <>
+      <rect x="5" y="2.7" width="14" height="15" rx="3" />
+      <path d="M5 11h14M12 3v8M6 22l3-4m9 4-3-4M9 14.5h.2m5.6 0h.2" />
+    </>
+  ),
+};
+
+export function DriftIcon({ name, size = 21 }: { name: keyof typeof icons; size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={1.6}
+    >
+      {icons[name]}
+    </svg>
+  );
+}
+
+const stations = ['ch-main', 'ch-deep', 'ch-afterglow'];
+const shapes = {
+  ru: ['Узел', 'Восьмёрка', 'Цветок', 'Кольцо', 'Петли', 'Сфера'],
+  en: ['Knot', 'Figure eight', 'Flower', 'Ring', 'Loops', 'Sphere'],
+};
+const labels = {
+  ru: {
+    scene: 'Панорама',
+    train: 'Остановить поезд',
+    resume: 'Продолжить путь',
+    menu: 'Меню',
+    close: 'Закрыть',
+    form: 'Форма',
+    auto: 'Автосмена форм',
+    spin: 'Вращай форму',
+    size: 'Размер',
+    grain: 'Рельеф',
+    spectrum: 'Спектр на линии',
+    show: 'Показать форму',
+    reset: 'Сбросить форму',
+    prev: 'Предыдущая форма',
+    next: 'Следующая форма',
+    hint: 'Потяни, чтобы повернуть. Двойное нажатие вернёт исходный вид.',
+    motion: 'Движение сцены',
+    sky: 'Смена дня и ночи',
+    studio: 'Студия',
+    waves: 'Волны',
+    car: 'Вернуться в вагон',
+    live: 'В эфире',
+    sync: 'К прямому эфиру',
+    play: 'Слушать',
+    pause: 'Пауза',
+    mute: 'Выключить звук',
+    unmute: 'Включить звук',
+    volume: 'Громкость',
+    hide: 'Скрыть интерфейс',
+    reveal: 'Вернуть интерфейс',
+    mark: 'Отметить момент',
+    chat: 'Чат канала',
+    eq: 'Эквалайзер',
+    retry: 'Повторить',
+    restore: 'Загрузить 3D заново',
+  },
+  en: {
+    scene: 'Panorama',
+    train: 'Stop the train',
+    resume: 'Resume journey',
+    menu: 'Menu',
+    close: 'Close',
+    form: 'Shape',
+    auto: 'Cycle shapes',
+    spin: 'Rotate the shape',
+    size: 'Size',
+    grain: 'Texture',
+    spectrum: 'Show spectrum',
+    show: 'Show shape',
+    reset: 'Reset shape',
+    prev: 'Previous shape',
+    next: 'Next shape',
+    hint: 'Drag to rotate. Double tap to reset.',
+    motion: 'Scene motion',
+    sky: 'Day and night',
+    studio: 'Studio',
+    waves: 'Waves',
+    car: 'Back to the train car',
+    live: 'On air',
+    sync: 'Jump to live',
+    play: 'Play',
+    pause: 'Pause',
+    mute: 'Mute',
+    unmute: 'Unmute',
+    volume: 'Volume',
+    hide: 'Hide controls',
+    reveal: 'Show controls',
+    mark: 'Mark a moment',
+    chat: 'Channel chat',
+    eq: 'Equalizer',
+    retry: 'Retry',
+    restore: 'Reload 3D',
+  },
+};
+export type StudioTarget = 'player' | 'chat' | 'marks' | 'sound' | 'waves';
+interface Props extends VinylSource {
+  visible: boolean;
+  playing: boolean;
+  reducedMotion: boolean;
+  position: number;
+  duration: number;
+  code: string;
+  volume: number;
+  error: string;
+  onVolume: (volume: number) => void;
+  onChannel: (id: string) => void;
+  onToggle: () => void;
+  onRetry: () => void;
+  onSync: () => void;
+  onStudio: (target: StudioTarget) => void;
+  onIntro: () => void;
+}
+const defaultShape = { zoom: 1, texture: 0.8, auto: true, form: 0, showForm: true };
+const switches = ['auto', 'showForm', 'spectrum', 'skyPaused', 'stopped', 'reduced'] as const;
+const key = (name: string) => 'radiotv_drift_' + name;
+
+function initialOptions(): SceneOptions {
+  const values = {
+    ...defaultShape,
+    reduced: false,
+    skyPaused: false,
+    spectrum: true,
+    stopped: false,
+    revision: 0,
+  };
+  for (const name of switches) {
+    const saved = safeStorage.getItem(key(name));
+    if (saved !== null) values[name] = saved === '1';
+  }
+  return values;
+}
+
+export function DriftStage(p: Props) {
+  const { locale, channelsCopy, t } = useI18n();
+  const l = labels[locale];
+  const [settings, setSettings] = useState(initialOptions);
+  const [render, setRender] = useState<'loading' | 'ready' | 'fallback'>('loading');
+  const [attempt, retry] = useState(0);
+  const [panel, setPanel] = useState<'menu' | 'form' | null>(null);
+  const [clean, setClean] = useState(false);
+  const root = useRef<HTMLElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const bars = useRef<HTMLCanvasElement>(null);
+  const player = useRef<SceneHandle | null>(null);
+  const clocks = useRef({ train: 0, elapsed: 0, sky: 0 });
+  const lastVolume = useRef(75);
+  const restoreFocus = useRef(false);
+  const ch = Math.max(0, stations.indexOf(p.channelId));
+  const options = useMemo<SceneInput>(
+    () => ({
+      ...settings,
+      reduced: p.reducedMotion || settings.reduced,
+      ch,
+      getActiveAudio: p.getActiveAudio,
+      channelId: p.channelId,
+      setId: p.setId,
+      playing: p.playing,
+    }),
+    [settings, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
+  );
+  const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
+  const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));
+  const toggleForm = () => setPanel((v) => (v === 'form' ? null : 'form'));
+  const actions = useRef({ options, select: p.onChannel, clean });
+  actions.current = { options, select: p.onChannel, clean };
+
+  useEffect(() => {
+    for (const name of switches) safeStorage.setItem(key(name), settings[name] ? '1' : '0');
+  }, [
+    settings.auto,
+    settings.showForm,
+    settings.spectrum,
+    settings.skyPaused,
+    settings.stopped,
+    settings.reduced,
+  ]);
+
+  useEffect(() => {
+    if (!p.visible) return;
+    let live = true;
+    const failed = (error: unknown) => {
+      if (live) {
+        setRender('fallback');
+        setPanel(null);
+        console.warn('Panorama unavailable', error);
+      }
+    };
+    setRender('loading');
+    void import('../river/scene')
+      .then(({ startScene }) => {
+        if (!live || !host.current || !bars.current) return;
+        const scene = startScene(host.current, bars.current, actions.current.options, clocks.current, {
+          update,
+          reset,
+          failed,
+          channel: (index) => actions.current.select(stations[index]),
+          editor: () => {
+            if (!actions.current.clean) toggleForm();
+          },
+          dismiss: () => setPanel(null),
+          lost: (lost) => setRender(lost ? 'fallback' : 'ready'),
+        });
+        player.current = scene;
+        setRender(scene ? 'ready' : 'fallback');
+      })
+      .catch(failed);
+    return () => {
+      live = false;
+      player.current?.destroy();
+      player.current = null;
+    };
+  }, [p.visible, attempt]);
+  useEffect(() => {
+    player.current?.update(options);
+  }, [options]);
+  useEffect(() => {
+    if (!p.visible) {
+      setPanel(null);
+      setClean(false);
+      return;
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (panel) {
+        root.current?.querySelector<HTMLButtonElement>('.drift-' + panel + '-toggle')?.focus();
+        setPanel(null);
+      } else if (clean) setClean(false);
+    };
+    const close = (e: PointerEvent) => {
+      if (
+        e.target instanceof Element &&
+        !e.target.closest(
+          '.drift-panel, .drift-menu-toggle, .drift-form-toggle, .drift-tip, .drift-world'
+        )
+      )
+        setPanel(null);
+    };
+    window.addEventListener('keydown', escape);
+    window.addEventListener('pointerdown', close);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('pointerdown', close);
+    };
+  }, [panel, clean, p.visible]);
+  useEffect(() => {
+    if (!p.visible) return;
+    if (clean || restoreFocus.current) {
+      root.current
+        ?.querySelector<HTMLButtonElement>(clean ? '.drift-reveal' : '.drift-clean')
+        ?.focus({ preventScroll: true });
+    }
+    restoreFocus.current = clean;
+  }, [p.visible, clean]);
+  if (!p.visible) return null;
+  const fallback = render === 'fallback';
+  const train = settings.stopped ? l.resume : l.train;
+  const channel = channelsCopy[p.channelId];
+  const title = (s: string) => ({ 'aria-label': s, title: s });
+  const showStudio = (target: StudioTarget) => {
+    setPanel(null);
+    p.onStudio(target);
+  };
+  const option = (name: string, pressed: boolean, action: () => void, disabled = false, cls = '') => (
+    <button
+      type="button"
+      className={'drift-option ' + cls}
+      aria-pressed={pressed}
+      onClick={action}
+      disabled={disabled}
+    >
+      {name}
+      <i />
+    </button>
+  );
+  const mute = () => {
+    if (p.volume > 0) {
+      lastVolume.current = p.volume;
+      p.onVolume(0);
+    } else p.onVolume(lastVolume.current);
+  };
+  return (
+    <main
+      className="drift-stage"
+      ref={root}
+      data-ch={ch}
+      data-render={render}
+      data-clean={clean || undefined}
+      aria-label={l.scene}
+      data-lenis-prevent=""
+    >
+      <div className="drift-viewport" ref={host} aria-hidden="true" />
+      <div className="drift-chrome" inert={clean}>
+        <header className="drift-header">
+          <div className="drift-brand">
+            <RadioMark size={32} />
+            <span data-target-heading="">ToniVecherRadio</span>
+          </div>
+          <button
+            className="drift-form-toggle"
+            {...title(l.form)}
+            aria-expanded={panel === 'form'}
+            onClick={toggleForm}
+            disabled={fallback}
+          >
+            <DriftIcon name="form" />
+            <span>{l.form}</span>
+            <DriftIcon name="down" size={15} />
+          </button>
+          <button
+            className="drift-train"
+            {...title(train)}
+            aria-pressed={settings.stopped}
+            disabled={options.reduced || fallback}
+            onClick={() => update({ stopped: !settings.stopped })}
+          >
+            <DriftIcon name="train" />
+            <span>{train}</span>
+          </button>
+          <button
+            className="drift-menu-toggle"
+            {...title(panel === 'menu' ? l.close : l.menu)}
+            aria-expanded={panel === 'menu'}
+            onClick={() => setPanel(panel === 'menu' ? null : 'menu')}
+          >
+            <DriftIcon name={panel === 'menu' ? 'close' : 'menu'} />
+          </button>
+          {panel === 'form' && (
+            <section className="drift-panel drift-shapes" aria-label={l.form}>
+              <div className="drift-row">
+                <strong>{l.form}</strong>
+                <button {...title(l.reset)} onClick={reset}>
+                  <DriftIcon name="reset" size={19} />
+                </button>
+                <button {...title(l.close)} onClick={() => setPanel(null)}>
+                  <DriftIcon name="close" />
+                </button>
+              </div>
+              <div className="drift-row drift-step">
+                <button
+                  {...title(l.prev)}
+                  onClick={() => update({ form: (settings.form + 5) % 6, showForm: true })}
+                >
+                  <DriftIcon name="left" />
+                </button>
+                <span>{shapes[locale][settings.form]}</span>
+                <button
+                  {...title(l.next)}
+                  onClick={() => update({ form: (settings.form + 1) % 6, showForm: true })}
+                >
+                  <DriftIcon name="right" />
+                </button>
+              </div>
+              <label>
+                {l.grain}
+                <input
+                  type="range"
+                  min="0"
+                  max="140"
+                  value={Math.round(settings.texture * 100)}
+                  onChange={(e) => update({ texture: +e.target.value / 100 })}
+                />
+              </label>
+              <label>
+                {l.size}
+                <input
+                  type="range"
+                  min="62"
+                  max="125"
+                  value={Math.round(settings.zoom * 100)}
+                  onChange={(e) => update({ zoom: +e.target.value / 100 })}
+                />
+              </label>
+              {option(l.show, settings.showForm, () => update({ showForm: !settings.showForm }))}
+              {option(
+                l.auto,
+                settings.auto && !options.reduced,
+                () => update({ auto: !settings.auto }),
+                options.reduced
+              )}
+              {option(
+                l.spectrum,
+                settings.spectrum && !options.reduced,
+                () => update({ spectrum: !settings.spectrum }),
+                options.reduced
+              )}
+              <p>{l.hint}</p>
+            </section>
+          )}
+          {panel === 'menu' && (
+            <section className="drift-panel drift-menu" aria-label={l.menu}>
+              <div className="drift-row">
+                <LanguageSwitcher />
+                <button {...title(l.close)} onClick={() => setPanel(null)}>
+                  <DriftIcon name="close" />
+                </button>
+              </div>
+              <button className="drift-open-studio" onClick={() => showStudio('player')}>
+                {l.studio}
+                <DriftIcon name="right" size={18} />
+              </button>
+              <button
+                onClick={() => showStudio('waves')}
+                disabled={!p.playing || p.reducedMotion || fallback}
+              >
+                {l.waves}
+                <DriftIcon name="wave" size={18} />
+              </button>
+              <button
+                onClick={() => {
+                  setPanel(null);
+                  p.onIntro();
+                }}
+              >
+                {l.car}
+                <DriftIcon name="train" size={18} />
+              </button>
+              {option(
+                l.sky,
+                !settings.skyPaused && !options.reduced && !fallback,
+                () => update({ skyPaused: !settings.skyPaused }),
+                options.reduced || fallback,
+                'drift-sky'
+              )}
+              {option(
+                l.motion,
+                !options.reduced && !fallback,
+                () => update({ reduced: !settings.reduced }),
+                p.reducedMotion || fallback
+              )}
+              {fallback && (
+                <button onClick={() => retry((n) => n + 1)}>
+                  {l.restore}
+                  <DriftIcon name="reset" />
+                </button>
+              )}
+              <label className="drift-compact-volume">
+                {l.volume}
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={p.volume}
+                  onChange={(e) => p.onVolume(+e.target.value)}
+                />
+              </label>
+            </section>
+          )}
+        </header>
+        <section className="drift-destination">
+          <button className="drift-live" onClick={p.onSync} {...title(l.sync)}>
+            <i />
+            {l.live}
+            {p.code && (
+              <>
+                <b>/</b>
+                {localizeSetCode(p.code, locale)}
+              </>
+            )}
+          </button>
+          <h1 key={p.channelId}>{channel?.name}</h1>
+          <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
+        </section>
+        {p.error && (
+          <div className="drift-error" role="alert">
+            {p.error}
+            <button onClick={p.onRetry}>{l.retry}</button>
+          </div>
+        )}
+        <div className="drift-bottom">
+          <nav className="drift-map" aria-label={t.header.channelsAria}>
+            <canvas className="drift-spectrum" ref={bars} aria-hidden="true" />
+            {stations.map((id) => (
+              <button
+                key={id}
+                className="drift-channel"
+                aria-pressed={p.channelId === id}
+                onClick={() => p.onChannel(id)}
+              >
+                <i />
+                <span>{channelsCopy[id].name}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="drift-controls">
+            <button className="drift-play" {...title(p.playing ? l.pause : l.play)} onClick={p.onToggle}>
+              <DriftIcon name={p.playing ? 'pause' : 'play'} size={31} />
+            </button>
+            <div className="drift-time">
+              {formatTimecode(p.position)}
+              <em>/</em>
+              <span>{formatTimecode(p.duration)}</span>
+            </div>
+            <div className="drift-volume">
+              <button {...title(p.volume ? l.mute : l.unmute)} onClick={mute}>
+                <DriftIcon name={p.volume ? 'volume' : 'mute'} size={20} />
+              </button>
+              <input
+                aria-label={l.volume}
+                type="range"
+                min="0"
+                max="100"
+                value={p.volume}
+                onChange={(e) => p.onVolume(+e.target.value)}
+              />
+            </div>
+            {!fallback && (
+              <button className="drift-tip" onClick={toggleForm}>
+                <DriftIcon name="form" size={19} />
+                {l.spin}
+              </button>
+            )}
+            <div className="drift-tools">
+              <button {...title(l.mark)} onClick={() => showStudio('marks')}>
+                <DriftIcon name="heart" size={22} />
+              </button>
+              <button {...title(l.chat)} onClick={() => showStudio('chat')}>
+                <DriftIcon name="chat" size={22} />
+              </button>
+              <button {...title(l.eq)} onClick={() => showStudio('sound')}>
+                <DriftIcon name="eq" size={22} />
+              </button>
+              <button
+                className="drift-clean"
+                {...title(l.hide)}
+                onClick={() => {
+                  setPanel(null);
+                  setClean(true);
+                }}
+              >
+                <DriftIcon name="hide" size={22} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      {clean && (
+        <button className="drift-reveal" {...title(l.reveal)} onClick={() => setClean(false)}>
+          <DriftIcon name="back" />
+        </button>
+      )}
+    </main>
+  );
+}

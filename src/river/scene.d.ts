@@ -1,0 +1,37 @@
+import type { VinylSource } from '../audio/grooveEnvelope';
+
+export interface SceneOptions {
+  zoom: number;
+  texture: number;
+  auto: boolean;
+  form: number;
+  revision: number;
+  spectrum: boolean;
+  showForm: boolean;
+  skyPaused: boolean;
+  stopped: boolean;
+  reduced: boolean;
+}
+export interface SceneInput extends SceneOptions, VinylSource {
+  playing: boolean;
+  ch: number;
+}
+export interface SceneHandle {
+  update(input: SceneInput): void;
+  destroy(): void;
+}
+export function startScene(
+  host: HTMLElement,
+  bars: HTMLCanvasElement,
+  initial: SceneInput,
+  clocks: { train: number; elapsed: number; sky: number },
+  actions: {
+    update: (patch: Partial<SceneOptions>) => void;
+    channel: (index: number) => void;
+    reset: () => void;
+    dismiss: () => void;
+    editor: () => void;
+    failed: (error: unknown) => void;
+    lost: (lost: boolean) => void;
+  }
+): SceneHandle | null;

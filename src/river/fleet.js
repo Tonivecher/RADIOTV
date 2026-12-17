@@ -1,0 +1,225 @@
+import * as T from 'three';
+import { bodies, makeAtlas, headlights, wheelbase } from './coach.js';
+
+const vertexShader = `
+ attribute float kind;
+ attribute vec3 base;
+ varying vec3 world,local,norm,pigment;
+ varying vec2 tex;
+ varying float materialId,orientation;
+ void main(){
+   vec4 p=modelMatrix*vec4(position,1.);
+   world=p.xyz;
+   local=position;
+   norm=mat3(modelMatrix)*normal;
+   pigment=base;
+   tex=uv;
+   materialId=kind;
+   orientation=modelMatrix[0][0];
+   gl_Position=projectionMatrix*viewMatrix*p;
+ }`;
+const fragmentShader = `
+ uniform sampler2D cabin,cloudProbe;
+ uniform vec3 sun,warm,haze,zenith,livery;
+ uniform float night,velocity,arrival,route,carSpeed,origin,skyPhase,cloudBias;
+ varying vec3 world,local,norm,pigment;
+ varying vec2 tex;
+ varying float materialId,orientation;
+
+ float random2(vec2 p){
+   vec3 a=fract(vec3(p.xyx)*.1031);
+   a+=dot(a,a.yzx+33.33);
+   return fract((a.x+a.y)*a.z);
+ }
+ float band(float v,float width,float edge){
+   return 1.-smoothstep(width,width+edge,abs(v));
+ }
+ void main(){
+   // Derivatives must be taken before the material branches, including at a
+   // sub-pixel window edge. Otherwise the implicit mip choice can shimmer.
+   vec2 atlasDX=dFdx(tex),atlasDY=dFdy(tex);
+   vec3 n=normalize(norm);
+   vec3 sight=cameraPosition-world;
+   float dist=length(sight);
+   vec3 v=sight/dist;
+   vec3 ray=reflect(-v,n);
+   float edge=pow(1.-clamp(dot(n,v),0.,1.),4.);
+   float key=max(0.,dot(n,sun));
+   float sky=clamp(.5+.5*n.y,0.,1.);
+   float h=local.y;
+   float id=materialId;
+   bool stencil=id>5.5&&id<6.5&&tex.x>.25&&tex.x<.5;
+   float low=1.-smoothstep(.85,1.79,h);
+   float fine=1.-smoothstep(27.,102.,dist);
+   float fragmentWidth=.0024*dist+.015+abs(velocity)*.0015;
+   vec3 pale=mix(zenith,vec3(.77,.86,1.),.66);
+   vec3 sunlight=mix(warm,pale,night*.54);
+   float x=world.x+origin+.12*h;
+   // Soft moving shadows from structures along the bank.
+   float canopy=smoothstep(-.86,.24,sin(x*.137)+.44*sin(x*.245));
+   float stripe=band(mod(x+16.3,32.)-16.,.052,.66+fragmentWidth);
+   float shadow=.83+.17*canopy-.16*stripe;
+   vec3 irradiance=(vec3(.29,.32,.38)+pale*(.46*sky+.14)+sunlight*(.49*key+.11*sky))*(1.-night*.29);
+   vec3 c=pigment*irradiance;
+   if(stencil || id>1.5&&id<2.5)c=livery*(vec3(.31,.31,.36)+irradiance*.82)*(1.-night*.08);
+
+   // Skyline reflected in the clearcoat. Buildings follow the reflected direction,
+   // while the window level and highlights react to the camera's elevation.
+   float street=atan(ray.z,ray.x)*5.31+(world.x+origin)*.086+world.z*.035;
+   float a=street+.022*sin(h*7.9+local.x*.63);
+   float skyline=.016+.085*random2(vec2(floor(a),.7))+.04*sin(.61*street);
+   float horizon=ray.y+.302*(h-2.73)-.23*abs(n.x);
+   float softness=.024+.00092*dist;
+   float cloud=smoothstep(skyline-softness,skyline+softness,horizon);
+   vec3 dusk=mix(mix(haze,warm,.36),zenith,smoothstep(.04,.62,horizon));
+   vec3 environment=mix(vec3(.029,.049,.097)+zenith*.09,dusk,cloud);
+   float yaw=atan(-sun.x,-sun.z)-atan(-ray.x,-ray.z);
+   vec2 lookup=vec2(.611939+yaw*.159155+skyPhase,clamp((abs(ray.y)*.65+.08)*1.24,.02,.992));
+   vec3 cloudReflection=textureLod(cloudProbe,lookup,2.35-cloudBias).rgb;
+   environment+=smoothstep(.0,.21,horizon)*(cloudReflection-.36)*vec3(.69,.66,.68)*(1.-night*.75);
+   float glint=pow(max(0.,dot(ray,sun)),24.);
+   float stream=band(mod(street*1.04+2.,8.55)-4.275,.04,.54+fragmentWidth)*(.27+.73*abs(n.z));
+   float scattered=pow(.5+.5*sin(.499*x+ray.x*2.7),15.);
+   float lightLine=band(horizon-.025,.006,.071);
+   environment+=warm*(glint*.76+lightLine*(.19+.23*scattered)+stream*.12+scattered*.092);
+   if(id>.5&&id<2.5 || id>5.5&&id<6.5){
+     float gloss=id<1.5?.22:.105;
+     float shoulder=pow(1.-clamp(abs(ray.y-.16)*1.56,0.,1.),5.);
+     c=mix(c,environment,gloss+edge*.38);
+     c+=sunlight*shoulder*(.07+.10*edge)+pale*sky*.036;
+     c+=warm*(.11*glint+.049*stream+.083*scattered);
+   }
+   c*=shadow*(1.-.34*low);
+   float streak=random2(vec2(floor(local.x*31.),floor(h*2.7)));
+   c*=1.-fine*(.049*low+.016)*streak;
+   c+=.014*fine*(random2(floor(local.xy*46.))-.5);
+   if(id>2.5&&id<3.5)c=pigment;
+   if(id>3.5&&id<5.5 || id>7.5&&id<8.5){
+     vec3 glass=environment*(.61+.28*edge)+vec3(.02,.031,.047);
+     glass+=pale*.043*band(h-3.27,.022,.11)+warm*.087*stream;
+     glass+=mix(vec3(.033,.051,.081),pale*.15,smoothstep(2.31,3.54,h));
+     if(id<4.5){
+       vec3 interior=textureGrad(cabin,tex,atlasDX,atlasDY).rgb;
+       float keyWindow=random2(floor(tex*4.));
+       float transmission=.83+.31*keyWindow-.29*edge;
+       c=interior*transmission+glass*(.27+.32*edge);
+       c+=warm*.039+.084*interior*night;
+     }else if(id<5.5){
+       c=glass*(.86+.14*cloud)+vec3(.01,.015,.029);
+       c+=pale*.047*band(h+.16*local.z-3.026,.018,.091)*abs(n.x);
+     }else c=glass*.4+vec3(.015,.021,.036);
+   }
+   if(id>5.5&&id<7.5&&tex.x>0.){
+     vec2 st=tex;
+     if(orientation<0.)st.x=(floor(st.x*4.)+.5)*.5-st.x;
+     if(id>6.5){
+       st.y=st.y/3.+(2.-route)/12.;
+       atlasDX.y/=3.;atlasDY.y/=3.;
+     }
+     vec3 decal=textureGrad(cabin,st,atlasDX,atlasDY).rgb;
+     if(id>6.5)c=decal*1.27;
+     else if(tex.x>.75)c=decal.r>.9?vec3(.91,.85,.77):livery*.83;
+     else if(tex.x<.5){
+       c=mix(c,vec3(.96,.915,.84)*(.87+.13*shadow),smoothstep(.2,.82,1.-decal.r));
+     }
+     else c=decal*.82;
+   }
+   if(id>8.5)c=orientation<0.?vec3(1.48,.085,.023):vec3(1.41,1.31,1.09);
+   float extinction=.76*smoothstep(15.,272.,dist);
+   if(id>8.5)extinction*=.32;
+   c=mix(c,haze,extinction);
+   // Opaque alpha carries screen velocity into the short exposure pass.
+   float mask=1.-min(.98,.5*carSpeed*gl_FragCoord.w);
+   gl_FragColor=vec4(c,arrival<1.?arrival:mask);
+ }`;
+
+const liveries = [
+  [1, 0.161, 0.071],
+  [0.035, 0.423, 1],
+  [1, 0.691, 0.048],
+];
+const pitch = 20.25,
+  count = 7,
+  length = pitch * count;
+
+// A spatial response, in metres, shared by every wheelset. The three
+// wavelengths give broad undulations and a shorter damped component.
+function suspension(x) {
+  return (
+    0.014 * Math.sin(0.103 * x) +
+    0.007 * Math.sin(0.164 * x + 0.81) +
+    0.0026 * Math.sin(0.228 * x - 1.42)
+  );
+}
+function pose(mesh, i, distance) {
+  const center = distance - (i + 0.5) * pitch;
+  const front = suspension(center + wheelbase * 0.5),
+    rear = suspension(center - wheelbase * 0.5);
+  const slope = (front - rear) / wheelbase;
+  const roll = 0.0035 * Math.sin(0.086 * center - 0.71) + 0.00125 * Math.sin(0.152 * center + 0.86);
+  const lateral = 0.0047 * Math.sin(0.086 * center - 0.39) + 0.0018 * Math.sin(0.132 * center + 1.6);
+  // The body origin is at one end. Restore the centre height after pitch,
+  // with the opposite offset for the mirrored trailing cab.
+  mesh.position.y = (front + rear) * 0.5 + mesh.scale.x * slope * pitch * 0.5;
+  mesh.position.z = lateral - roll;
+  mesh.rotation.set(roll, 0, Math.asin(slope), 'ZXY');
+  mesh.updateMatrix();
+}
+
+export function createFleet(scene, light) {
+  const group = new T.Group();
+  group.name = 'Electric multiple unit';
+  const [cab, car, gear] = bodies(count, pitch),
+    atlas = makeAtlas(),
+    coaches = [];
+  const arrival = light.arrival ?? { value: 1 };
+  const uniforms = {
+    ...light,
+    arrival,
+    route: { value: 0 },
+    cabin: { value: atlas },
+    livery: { value: new T.Vector3().fromArray(liveries[0]) },
+    velocity: { value: 0 },
+  };
+  const material = new T.ShaderMaterial({ vertexShader, fragmentShader, uniforms });
+  for (let i = 0; i < count; i++) {
+    const tail = i === count - 1;
+    const mesh = new T.Mesh(i === 0 || tail ? cab : car, material);
+    mesh.position.x = tail ? -length : -i * pitch;
+    if (tail) mesh.scale.x = -1;
+    mesh.name = i === 0 ? 'Cab' : tail ? 'Tail' : 'Car ' + (i + 1);
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    coaches.push(mesh);
+    group.add(mesh);
+  }
+  const fixed = new T.Mesh(gear, material);
+  fixed.name = 'Bogie frames and current collectors';
+  fixed.matrixAutoUpdate = false;
+  group.add(fixed);
+  scene.add(group);
+  return {
+    group,
+    length,
+    headlights,
+    headCab: coaches[0],
+    tailCab: coaches[count - 1],
+    taillights: headlights.map(([x, y, z]) => [-length - x, y, z]),
+    update(index, speed = 0, distance = group.position.x) {
+      for (let i = 0; i < count; i++) pose(coaches[i], i, distance);
+      material.visible = arrival.value > 0;
+      material.transparent = arrival.value < 1;
+      uniforms.route.value = liveries[index] ? index : 0;
+      uniforms.livery.value.fromArray(liveries[uniforms.route.value]);
+      uniforms.velocity.value = speed;
+    },
+    dispose() {
+      group.removeFromParent();
+      cab.dispose();
+      car.dispose();
+      gear.dispose();
+      material.dispose();
+      atlas.dispose();
+    },
+  };
+}

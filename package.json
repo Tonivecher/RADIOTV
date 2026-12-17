@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "server": "node server/index.mjs",
     "start": "node server/index.mjs",
-    "test": "node tests/run.mjs"
+    "test": "node src/river/sequence.test.mjs && node tests/run.mjs"
   },
   "dependencies": {
     "framer-motion": "^12.38.0",

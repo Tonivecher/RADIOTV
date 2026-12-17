@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { safeStorage } from '../utils/storage';
 
 interface UseIdleScreensaverOptions {
@@ -145,6 +145,8 @@ export function useIdleScreensaver({
     };
   }, [enabled, inWaves, automatic, timeoutMs]);
 
+  const enter = useCallback(() => setIsIdle(true), []);
+  const exit = useCallback(() => setIsIdle(false), []);
   return {
     isIdle,
     automatic,
@@ -152,7 +154,7 @@ export function useIdleScreensaver({
       safeStorage.setItem(AUTO_KEY, automatic ? 'off' : 'on');
       setAutomatic(!automatic);
     },
-    enter: () => setIsIdle(true),
-    exit: () => setIsIdle(false),
+    enter,
+    exit,
   };
 }
