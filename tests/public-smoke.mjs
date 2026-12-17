@@ -80,10 +80,9 @@ checks.push('three-public-streams-range-and-metadata');
 
 async function openStudio(page) {
   const stage = page.locator('.drift-stage');
-  await stage.locator('.drift-menu-toggle').click();
-  await stage.locator('.drift-open-studio').click();
+  await page.locator('.player-views button[data-view="studio"]').click();
   await stage.waitFor({ state: 'hidden' });
-  await page.locator('.drift-back').waitFor();
+  await page.locator('.player-views button[data-view="studio"][aria-pressed="true"]').waitFor();
 }
 
 const browser = await chromium.launch({
@@ -115,7 +114,7 @@ try {
   await page.locator('.moscow-intro').waitFor({ state: 'detached', timeout: 15000 });
   await page.locator('.drift-stage .drift-play').waitFor();
   await openStudio(page);
-  await page.locator('.drift-back').click();
+  await page.locator('.player-views button[data-view="panorama"]').click();
   await page.locator('.drift-stage .drift-play').waitFor();
   await openStudio(page);
   assert(await page.evaluate(() => [...document.querySelectorAll('audio')].every((el) => el.paused)));

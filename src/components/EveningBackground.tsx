@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, useReducedMotion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { getReactiveAudioEnergy } from '../audio/reactiveTelemetry';
 import { resolveChannelAsciiProfile } from '../constants/ascii';
 import { useI18n } from '../i18n/I18nContext';
@@ -63,7 +63,8 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
     callbacks.current = { onReady, onError, onNeedsGesture, onMediaChange };
 
     const { t } = useI18n();
-    const reducedMotion = useReducedMotion();
+    const { x: pointerX, y: pointerY, backgroundX, backgroundY, visible, setBackgroundPaused, reducedMotion } =
+      useSpatialMotion();
     const [source] = useState(() =>
       window.matchMedia('(max-width: 760px)').matches
         ? '/media/evening-mobile.mp4'
@@ -96,9 +97,6 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
       setError(message);
       callbacks.current.onError(message);
     };
-
-    const { x: pointerX, y: pointerY, backgroundX, backgroundY, visible, setBackgroundPaused } =
-      useSpatialMotion();
 
     useEffect(() => {
       setBackgroundPaused(paused);

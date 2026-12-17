@@ -10,7 +10,6 @@ import {
 import {
   motion,
   useMotionValue,
-  useReducedMotion,
   useSpring,
   useTransform,
   type MotionValue,
@@ -37,6 +36,7 @@ type MotionState = {
   sensorStatus: SensorStatus;
   sensorWanted: boolean;
   motionPaused: boolean;
+  reducedMotion: boolean;
   toggleSensor: () => void;
   prepareSensorPermission: () => void;
   setBackgroundPaused: (paused: boolean) => void;
@@ -58,8 +58,7 @@ type OrientationConstructor = typeof DeviceOrientationEvent & {
   requestPermission?: () => Promise<PermissionState>;
 };
 
-export function SpatialMotionProvider({ children }: { children: ReactNode }) {
-  const reduced = useReducedMotion();
+export function SpatialMotionProvider({ children, reduced }: { children: ReactNode; reduced: boolean }) {
   const [fine, setFine] = useState(
     () => window.matchMedia('(hover: hover) and (pointer: fine)').matches
   );
@@ -332,6 +331,7 @@ export function SpatialMotionProvider({ children }: { children: ReactNode }) {
         sensorStatus,
         sensorWanted,
         motionPaused,
+        reducedMotion: reduced,
         toggleSensor,
         prepareSensorPermission,
         setBackgroundPaused,

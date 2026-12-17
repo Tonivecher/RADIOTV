@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { CHANNEL_ORDER } from '../constants/radio';
 import { useI18n } from '../i18n/I18nContext';
 import type { SceneHandle, SceneInput, SceneOptions } from '../river/scene';
 import type { VinylSource } from '../audio/grooveEnvelope';
@@ -60,7 +62,23 @@ export function DriftIcon({ name, size = 21 }: { name: keyof typeof icons; size?
   );
 }
 
-const stations = ['ch-main', 'ch-deep', 'ch-afterglow'];
+const stations: readonly string[] = CHANNEL_ORDER;
+const cycles = [1, 2, 4, 8];
+const signatureForms = [
+  [0, 1],
+  [3, 5],
+  [4, 2],
+];
+const caption = {
+  enter: (d: number) => ({ opacity: 0, x: d * 32, y: 7 }),
+  present: {
+    opacity: 1,
+    x: 0,
+    y: 0,
+    transition: { duration: 0.58, delay: 0.12, ease: [0.2, 0.8, 0.2, 1] as const },
+  },
+  leave: (d: number) => ({ opacity: 0, x: -d * 18, y: -4, transition: { duration: 0.21 } }),
+};
 const shapes = {
   ru: ['Узел', 'Восьмёрка', 'Цветок', 'Кольцо', 'Петли', 'Сфера'],
   en: ['Knot', 'Figure eight', 'Flower', 'Ring', 'Loops', 'Sphere'],
@@ -85,8 +103,9 @@ const labels = {
     hint: 'Потяни, чтобы повернуть. Двойное нажатие вернёт исходный вид.',
     motion: 'Движение сцены',
     sky: 'Смена дня и ночи',
-    studio: 'Студия',
-    waves: 'Волны',
+    tuning: 'Подключение...',
+    pace: 'Полный цикл',
+    min: 'мин',
     car: 'Вернуться в вагон',
     live: 'В эфире',
     sync: 'К прямому эфиру',
@@ -106,7 +125,7 @@ const labels = {
   en: {
     scene: 'Panorama',
     train: 'Stop the train',
-    resume: 'Resume journey',
+    resume: 'Resume train',
     menu: 'Menu',
     close: 'Close',
     form: 'Shape',
@@ -122,8 +141,9 @@ const labels = {
     hint: 'Drag to rotate. Double tap to reset.',
     motion: 'Scene motion',
     sky: 'Day and night',
-    studio: 'Studio',
-    waves: 'Waves',
+    tuning: 'Tuning in...',
+    pace: 'Full cycle',
+    min: 'min',
     car: 'Back to the train car',
     live: 'On air',
     sync: 'Jump to live',
@@ -141,7 +161,7 @@ const labels = {
     restore: 'Reload 3D',
   },
 };
-export type StudioTarget = 'player' | 'chat' | 'marks' | 'sound' | 'waves';
+export type StudioTarget = 'chat' | 'marks' | 'sound';
 interface Props extends VinylSource {
   visible: boolean;
   playing: boolean;
@@ -164,10 +184,12 @@ const switches = ['auto', 'showForm', 'spectrum', 'skyPaused', 'stopped', 'reduc
 const key = (name: string) => 'radiotv_drift_' + name;
 
 function initialOptions(): SceneOptions {
+  const minutes = Number(safeStorage.getItem(key('skyMinutes')));
   const values = {
     ...defaultShape,
     reduced: false,
     skyPaused: false,
+    skyMinutes: cycles.includes(minutes) ? minutes : 2,
     spectrum: true,
     stopped: false,
     revision: 0,
@@ -195,6 +217,18 @@ export function DriftStage(p: Props) {
   const lastVolume = useRef(75);
   const restoreFocus = useRef(false);
   const ch = Math.max(0, stations.indexOf(p.channelId));
+  const previous = useRef(ch);
+  const direction = ch >= previous.current ? 1 : -1;
+  useEffect(() => {
+    if (previous.current === ch) return;
+    previous.current = ch;
+    // Keep a manually locked sculpture. Otherwise start this station's signature morph.
+    setSettings((s) => {
+      if (!s.auto || !s.showForm || s.reduced || p.reducedMotion) return s;
+      const [primary, alternate] = signatureForms[ch];
+      return { ...s, form: s.form === primary ? alternate : primary };
+    });
+  }, [ch, p.reducedMotion]);
   const options = useMemo<SceneInput>(
     () => ({
       ...settings,
@@ -214,12 +248,14 @@ export function DriftStage(p: Props) {
   actions.current = { options, select: p.onChannel, clean };
 
   useEffect(() => {
+    safeStorage.setItem(key('skyMinutes'), String(settings.skyMinutes));
     for (const name of switches) safeStorage.setItem(key(name), settings[name] ? '1' : '0');
   }, [
     settings.auto,
     settings.showForm,
     settings.spectrum,
     settings.skyPaused,
+    settings.skyMinutes,
     settings.stopped,
     settings.reduced,
   ]);
@@ -334,6 +370,7 @@ export function DriftStage(p: Props) {
       data-ch={ch}
       data-render={render}
       data-clean={clean || undefined}
+      data-still={options.reduced || undefined}
       aria-label={l.scene}
       data-lenis-prevent=""
     >
@@ -443,17 +480,6 @@ export function DriftStage(p: Props) {
                   <DriftIcon name="close" />
                 </button>
               </div>
-              <button className="drift-open-studio" onClick={() => showStudio('player')}>
-                {l.studio}
-                <DriftIcon name="right" size={18} />
-              </button>
-              <button
-                onClick={() => showStudio('waves')}
-                disabled={!p.playing || p.reducedMotion || fallback}
-              >
-                {l.waves}
-                <DriftIcon name="wave" size={18} />
-              </button>
               <button
                 onClick={() => {
                   setPanel(null);
@@ -469,6 +495,23 @@ export function DriftStage(p: Props) {
                 () => update({ skyPaused: !settings.skyPaused }),
                 options.reduced || fallback,
                 'drift-sky'
+              )}
+              {!settings.skyPaused && !options.reduced && !fallback && (
+                <div className="drift-pace" role="group" aria-label={l.pace}>
+                  <span>{l.pace}</span>
+                  {cycles.map((minutes) => (
+                    <button
+                      type="button"
+                      key={minutes}
+                      aria-pressed={settings.skyMinutes === minutes}
+                      aria-label={minutes + ' ' + l.min}
+                      onClick={() => update({ skyMinutes: minutes })}
+                    >
+                      {minutes}
+                    </button>
+                  ))}
+                  <span>{l.min}</span>
+                </div>
               )}
               {option(
                 l.motion,
@@ -506,8 +549,21 @@ export function DriftStage(p: Props) {
               </>
             )}
           </button>
-          <h1 key={p.channelId}>{channel?.name}</h1>
-          <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
+          <div className="drift-caption" aria-live="polite" aria-atomic="true">
+            <AnimatePresence initial={false} mode="popLayout" custom={direction}>
+              <motion.div
+                key={options.reduced ? 'static' : p.channelId}
+                variants={caption}
+                custom={direction}
+                initial="enter"
+                animate="present"
+                exit="leave"
+              >
+                <h1>{channel?.name}</h1>
+                <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
+              </motion.div>
+            </AnimatePresence>
+          </div>
         </section>
         {p.error && (
           <div className="drift-error" role="alert">
@@ -518,11 +574,13 @@ export function DriftStage(p: Props) {
         <div className="drift-bottom">
           <nav className="drift-map" aria-label={t.header.channelsAria}>
             <canvas className="drift-spectrum" ref={bars} aria-hidden="true" />
-            {stations.map((id) => (
+            <div className="drift-marker" aria-hidden="true" />
+            {stations.map((id, index) => (
               <button
                 key={id}
                 className="drift-channel"
                 aria-pressed={p.channelId === id}
+                title={channelsCopy[id].genreTags[index === 0 ? 1 : 0]}
                 onClick={() => p.onChannel(id)}
               >
                 <i />
@@ -535,9 +593,15 @@ export function DriftStage(p: Props) {
               <DriftIcon name={p.playing ? 'pause' : 'play'} size={31} />
             </button>
             <div className="drift-time">
-              {formatTimecode(p.position)}
-              <em>/</em>
-              <span>{formatTimecode(p.duration)}</span>
+              {p.duration > 0 ? (
+                <>
+                  {formatTimecode(p.position)}
+                  <em>/</em>
+                  <span>{formatTimecode(p.duration)}</span>
+                </>
+              ) : (
+                l.tuning
+              )}
             </div>
             <div className="drift-volume">
               <button {...title(p.volume ? l.mute : l.unmute)} onClick={mute}>

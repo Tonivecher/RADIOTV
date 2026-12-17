@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { motion, MotionConfig, useReducedMotion } from 'framer-motion';
+import { motion, MotionConfig } from 'framer-motion';
 import { AmbientHeader } from './components/AmbientHeader';
 import { AtollFlipLogoFlight } from './components/AtollFlipLogoFlight';
-import { DriftIcon, DriftStage, type StudioTarget } from './components/DriftStage';
+import { PlayerViews, type PlayerView } from './components/PlayerViews';
+import { DriftStage, type StudioTarget } from './components/DriftStage';
 import { AuthShieldModal } from './components/AuthShieldModal';
 import { BootPreloader } from './components/BootPreloader';
 import { ChannelLoungeSection } from './components/ChannelLoungeSection';
 import type { ChannelTransition } from './components/ChannelTransitionPortal';
 import { DspEqualizerConsole } from './components/DspEqualizerConsole';
-import type { BackgroundHandle, BackgroundMediaInfo } from './components/EveningBackground';
+import type { BackgroundHandle } from './components/EveningBackground';
 import { FloatingMiniDock } from './components/FloatingMiniDock';
 import { HeroTransportStage } from './components/HeroTransportStage';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
@@ -44,15 +45,24 @@ const AtollWebGLContainer = React.lazy(() => import('./components/AtollWebGLCont
   .catch(() => ({ default: () => null })));
 
 export const App: React.FC = () => {
-  const reducedMotion = Boolean(useReducedMotion());
+  const [motionQuery] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)'));
+  const [reducedMotion, setReducedMotion] = useState(motionQuery.matches);
+  useEffect(() => {
+    const sync = () => setReducedMotion(motionQuery.matches);
+    motionQuery.addEventListener('change', sync);
+    return () => motionQuery.removeEventListener('change', sync);
+  }, [motionQuery]);
   const { locale, t, channelsCopy } = useI18n();
 
   const [ambient, setAmbient] = useState<typeof import('./components/studioVisuals') | null>(null);
-  const [studio, setStudio] = useState(false);
+  const [view, setView] = useState<PlayerView>('panorama');
+  const studio = view !== 'panorama';
+  const wavesFrom = useRef<'panorama' | 'studio'>('panorama');
+  const [wavesFailed, setWavesFailed] = useState(false);
   const [visited, setVisited] = useState(false);
   const [destination, setDestination] = useState<StudioTarget | null>(null);
   const [showBootloader, setShowBootloader] = useState(true);
-  const [wavesAvailable, setWavesAvailable] = useState(false);
+  const [wavesAvailable, setWavesAvailable] = useState<boolean | null>(null);
   const [recordView, setRecordView] = useState(false);
   const [bootRevealed, setBootRevealed] = useState(false);
   const [flipFlightNonce, setFlipFlightNonce] = useState(0);
@@ -65,11 +75,6 @@ export const App: React.FC = () => {
 
   const contentRef = useRef<HTMLDivElement>(null);
   const backgroundRef = useRef<BackgroundHandle>(null);
-  const [bgMedia, setBgMedia] = useState<BackgroundMediaInfo>({
-    blobUrl: '',
-    sourceUrl: '/media/evening-desktop.mp4',
-    posterUrl: '/media/evening-poster.jpg',
-  });
   const [videoControlsHost, setVideoControlsHost] = useState<HTMLDivElement | null>(null);
   const [videoRetry, setVideoRetry] = useState(0);
   const [isVideoReady, setIsVideoReady] = useState(false);
@@ -104,28 +109,23 @@ export const App: React.FC = () => {
   broadcastSyncedRef.current = transport.onBroadcastSynced;
 
   const theme = resolveThemeForChannel(radioLive.channelId);
-  const canPlayWaves = studio && wavesAvailable && transport.isPlaying && !portalTransition &&
-    !showBootloader && !radioSession.authModalOpen;
-  const {
-    isIdle: isScreensaver, enter: enterWaves, exit: exitWaves, automatic, toggleAutomatic,
-  } = useIdleScreensaver({
-    enabled: studio && !showBootloader && !radioSession.authModalOpen && !recordView,
-    interactive: canPlayWaves,
-  });
-  const vinylActive = isScreensaver && canPlayWaves;
+  const canPlayWaves = studio && wavesAvailable === true && !reducedMotion &&
+    !showBootloader && !radioSession.authModalOpen && !recordView;
+  const vinylActive = view === 'waves' && canPlayWaves;
+  const needsStudioFilm = view === 'studio' || (view === 'waves' && wavesFrom.current === 'studio');
 
   useEffect(() => {
-    if (!studio || ambient) return;
+    if (!needsStudioFilm || ambient) return;
     let live = true;
     void import('./components/studioVisuals')
       .then(module => { if (live) setAmbient(module); })
       .catch(() => { /* Keep the transport accessible on a failed background download. */ });
     return () => { live = false; };
-  }, [studio, ambient]);
+  }, [needsStudioFilm, ambient]);
 
   useEffect(() => {
-    ambient?.setGlobeScreensaverMode(isScreensaver);
-  }, [ambient, isScreensaver]);
+    ambient?.setGlobeScreensaverMode(vinylActive);
+  }, [ambient, vinylActive]);
 
   // Atoll Digital Lenis + GSAP Ticker + ScrollTrigger + Smart Bottom Dock
   const atollScroll = useAtollScroll({
@@ -161,7 +161,7 @@ export const App: React.FC = () => {
       if (next === previous) {
         return;
       }
-      if (studio && ambient && !showBootloader) {
+      if (view === 'studio' && ambient && !showBootloader && !reducedMotion) {
         portalNonceRef.current += 1;
         setPortalTransition({
           fromChannelId: previous,
@@ -174,7 +174,7 @@ export const App: React.FC = () => {
       prepareForChannelSwitch();
       switchChannelState(next);
     },
-    [radioLive.channelIdRef, studio, ambient, showBootloader, prepareForChannelSwitch, switchChannelState]
+    [radioLive.channelIdRef, view, ambient, showBootloader, reducedMotion, prepareForChannelSwitch, switchChannelState]
   );
 
   useMediaSession({
@@ -252,33 +252,62 @@ export const App: React.FC = () => {
     }
   }, [showBootloader, studio]);
 
-  const openStudio = (target: StudioTarget) => {
-    setDestination(target);
-    setVisited(true);
-    setStudio(true);
-  };
-  const returnToRiver = () => {
+  const selectView = useCallback((next: PlayerView, target: StudioTarget | null = null) => {
+    setWavesFailed(false);
     setPortalTransition(null);
-    setDestination(null);
-    setWavesAvailable(false);
-    setStudio(false);
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  };
+    setDestination(target);
+    if (next === 'waves' && view !== 'waves') wavesFrom.current = view;
+    if (next === 'panorama') setWavesAvailable(null);
+    else setVisited(true);
+    setView(next);
+    if (!target) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [view]);
+
+  const enterWaves = useCallback(() => selectView('waves'), [selectView]);
+  const exitWaves = useCallback(() => selectView(wavesFrom.current), [selectView]);
+  const { automatic, toggleAutomatic } = useIdleScreensaver({
+    enabled: view === 'studio' && canPlayWaves && transport.isPlaying && !portalTransition,
+    onIdle: enterWaves,
+  });
 
   useEffect(() => {
-    if (!studio || !destination) return;
-    if (destination === 'waves') {
-      if (canPlayWaves) {
-        setDestination(null);
-        enterWaves();
+    if (view !== 'waves' || vinylActive) return;
+    const fallback = () => {
+      exitWaves();
+      setWavesFailed(true);
+    };
+    if (wavesAvailable === false || reducedMotion) {
+      fallback();
+      return;
+    }
+    const timer = window.setTimeout(fallback, 8000);
+    return () => window.clearTimeout(timer);
+  }, [view, vinylActive, wavesAvailable, reducedMotion, exitWaves]);
+
+  useEffect(() => {
+    if (!studio || showBootloader || radioSession.authModalOpen || recordView) return;
+    const back = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || document.fullscreenElement) return;
+      if (event.target instanceof HTMLSelectElement) {
+        event.target.blur();
         return;
       }
-      const timer = window.setTimeout(() => setDestination(null), 8000);
-      return () => window.clearTimeout(timer);
-    }
+      if (view === 'waves') {
+        exitWaves();
+        return;
+      }
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="slider"], [role="dialog"]')) return;
+      selectView('panorama');
+    };
+    window.addEventListener('keydown', back);
+    return () => window.removeEventListener('keydown', back);
+  }, [studio, view, showBootloader, radioSession.authModalOpen, recordView, exitWaves, selectView]);
+
+  useEffect(() => {
+    if (view !== 'studio' || !destination) return;
     const focus = {
       chat: '.chat-composer__input', marks: '.waveform-stamp-form__input',
-      sound: '[data-fold="sound"]', player: '.magnetic-cta--hero'
+      sound: '[data-fold="sound"]'
     }[destination];
     const parts = destination === 'marks' ? ['timeline', 'marks'] : [destination];
     for (const part of parts) {
@@ -288,14 +317,13 @@ export const App: React.FC = () => {
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         const node = contentRef.current?.querySelector<HTMLElement>(focus);
-        if (destination === 'player') window.scrollTo({ top: 0, behavior: 'instant' });
-        else node?.scrollIntoView({ block: 'center', behavior: 'instant' });
+        node?.scrollIntoView({ block: 'center', behavior: 'instant' });
         node?.focus({ preventScroll: true });
         setDestination(null);
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [studio, destination, canPlayWaves, enterWaves]);
+  }, [view, destination]);
 
   const handleDropMoment = async (
     timestampSec: number,
@@ -405,17 +433,18 @@ export const App: React.FC = () => {
   );
 
   return (
-    <MotionConfig reducedMotion="user">
-      <SpatialMotionProvider>
+    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
+      <SpatialMotionProvider reduced={reducedMotion}>
         <AtollScrollProvider value={atollScroll}>
           <div
             className={`spatial-root theme-${theme}`}
             data-river={!studio || undefined}
-            data-screensaver={isScreensaver ? 'true' : undefined}
+            data-screensaver={vinylActive ? 'true' : undefined}
+            data-view={view}
             data-vinyl={vinylActive ? 'true' : undefined}
             data-record-view={recordView || undefined}
           >
-            {studio && ambient && <ambient.EveningBackground
+            {needsStudioFilm && ambient && <ambient.EveningBackground
               ref={backgroundRef}
               channelId={radioLive.channelId}
               portalActive={showBootloader || Boolean(portalTransition)}
@@ -423,7 +452,6 @@ export const App: React.FC = () => {
               retry={videoRetry}
               showControls={!showBootloader && !radioSession.authModalOpen}
               controlsHost={videoControlsHost}
-              onMediaChange={setBgMedia}
               onReady={() => {
                 setIsVideoReady(true);
                 setVideoError('');
@@ -436,14 +464,19 @@ export const App: React.FC = () => {
             {studio && <React.Suspense fallback={null}><AtollWebGLContainer
               channelId={radioLive.channelId}
               active={bootRevealed || !showBootloader}
-              channelName={channelsCopy[radioLive.channelId]?.name || radioLive.channelId}
-              setId={radioLive.radioState.broadcast.setId}
+              onChannel={selectChannel}
+              setId={radioLive.radioState.channelId === radioLive.channelId ? radioLive.radioState.broadcast.setId : ''}
               getActiveAudio={transport.getActiveAudio}
               immersive={vinylActive}
               focused={recordView}
               automatic={automatic}
               onToggleAutomatic={toggleAutomatic}
               onAvailableChange={setWavesAvailable}
+              playing={transport.isPlaying}
+              onTogglePlay={transport.togglePlay}
+              backLabel={view === 'waves' && wavesFrom.current === 'panorama'
+                ? (locale === 'ru' ? 'К панораме' : 'Panorama')
+                : (locale === 'ru' ? 'К студии' : 'Studio')}
               onExit={exitWaves}
             /></React.Suspense>}
 
@@ -508,6 +541,15 @@ export const App: React.FC = () => {
               />
             )}
 
+            {!showBootloader && !recordView && !radioSession.authModalOpen && (
+              <PlayerViews current={view} loading={view === 'waves' && !vinylActive}
+                failed={wavesFailed} onSelect={selectView}
+                onDismiss={() => {
+                  setWavesFailed(false);
+                  if (view === 'waves' && !vinylActive) exitWaves();
+                }} />
+            )}
+
             <div
               ref={contentRef}
               className="radio-content"
@@ -536,7 +578,7 @@ export const App: React.FC = () => {
                 onToggle={transport.togglePlay}
                 onRetry={retryResources}
                 onSync={transport.handleResyncLive}
-                onStudio={openStudio}
+                onStudio={target => selectView('studio', target)}
                 onIntro={() => { setBootRevealed(false); setShowBootloader(true); }}
               />
               {visited && <div className="studio-layer" hidden={!studio}>
@@ -545,11 +587,6 @@ export const App: React.FC = () => {
                 <div className="floating-glass-island">
                   {/* Brand Identity */}
                   <div className="island-brand">
-                    <button className="drift-back" type="button" onClick={returnToRiver}
-                      aria-label={locale === 'ru' ? 'К панораме' : 'Back to panorama'}
-                      title={locale === 'ru' ? 'К панораме' : 'Back to panorama'}>
-                      <DriftIcon name="left" size={19}/>
-                    </button>
                     <span className="island-brand__logo" aria-hidden="true">
                       <MagneticMark>
                         <RadioMark size={34} animate />
@@ -744,10 +781,8 @@ export const App: React.FC = () => {
               onAuthenticated={radioSession.handleAuthenticated}
             />
 
-            {studio && ambient && <ambient.ChannelTransitionPortal
+            {needsStudioFilm && ambient && <ambient.ChannelTransitionPortal
               transition={portalTransition}
-              videoSrc={bgMedia.blobUrl || bgMedia.sourceUrl}
-              posterUrl={bgMedia.posterUrl}
               onComplete={() => {
                 setPortalTransition(null);
               }}

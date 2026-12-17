@@ -8,7 +8,11 @@ export type WaveInput = ReturnType<typeof createWaveInput>;
 
 interface Props {
   input: WaveInput;
-  channelName: string;
+  channelId: string;
+  onChannel: (id: string) => void;
+  playing: boolean;
+  onTogglePlay: () => void;
+  backLabel: string;
   automatic: boolean;
   onToggleAutomatic: () => void;
   onExit: () => void;
@@ -16,8 +20,11 @@ interface Props {
 
 const clamp = (n: number) => Math.max(-1, Math.min(1, n));
 
-export function VinylPlayground({ input, channelName, automatic, onToggleAutomatic, onExit }: Props) {
-  const { t } = useI18n();
+export function VinylPlayground({
+  input, channelId, onChannel, playing, onTogglePlay, backLabel, automatic, onToggleAutomatic, onExit,
+}: Props) {
+  const { t, locale, channelsCopy } = useI18n();
+  const playLabel = playing ? (locale === 'ru' ? 'Пауза' : 'Pause') : (locale === 'ru' ? 'Слушать' : 'Play');
   const surface = useRef<HTMLDivElement>(null);
   const owner = useRef<number | null>(null);
   const touches = useRef(new Map<number, [number, number]>());
@@ -172,8 +179,27 @@ export function VinylPlayground({ input, channelName, automatic, onToggleAutomat
         }}
       />
       <div className="vinyl-caption">
-        <div className="wave-station">ToniVecherRadio<span>{channelName}</span></div>
+        <div className="wave-station">
+          ToniVecherRadio
+          <label className="wave-channel">
+            <span key={channelId}>{channelsCopy[channelId]?.name}</span>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+              <path d="M2 4l4 4 4-4" />
+            </svg>
+            <select aria-label={t.header.channelsAria} value={channelId}
+              onChange={event => onChannel(event.target.value)}>
+              {Object.entries(channelsCopy).map(([id, ch]) => (
+                <option key={id} value={id}>{ch.name}</option>
+              ))}
+            </select>
+          </label>
+        </div>
         <div className="wave-actions">
+          <button type="button" className="wave-play" onClick={onTogglePlay} aria-label={playLabel} title={playLabel}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d={playing ? 'M5 4h5v16H5zm9 0h5v16h-5z' : 'M6 3.2v17.6L21 12z'} />
+            </svg>
+          </button>
           <button type="button" className="wave-auto" aria-pressed={automatic}
             aria-label={t.waves.automatic} title={t.waves.automatic} onClick={onToggleAutomatic}>
             <span aria-hidden="true" />{t.waves.auto}
@@ -192,7 +218,7 @@ export function VinylPlayground({ input, channelName, automatic, onToggleAutomat
               strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M15 9H3m5-5L3 9l5 5" />
             </svg>
-            {t.waves.back}
+            {backLabel}
           </button>
         </div>
       </div>

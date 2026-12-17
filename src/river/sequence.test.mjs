@@ -100,20 +100,22 @@ const frame = (time, solar, channel = 0) => {
     .flatMap((k) => u[k].value.toArray())
     .concat(u.night.value, u.lamps.value);
 };
-assert.equal(DAY_SECONDS, 480);
-assert.deepEqual(frame(0, 0), frame(480, 480));
-const dark = frame(126, 126);
+assert.equal(DAY_SECONDS, 120);
+assert.deepEqual(frame(0, 0), frame(DAY_SECONDS, DAY_SECONDS));
+const midnight = DAY_SECONDS / 4;
+const dark = frame(midnight, midnight);
 assert.equal(u.night.value, 1);
-assert.deepEqual(frame(175, 126), dark);
+assert.deepEqual(frame(175, midnight), dark);
 assert.equal(u.time.value, 175);
-frame(175, 126, 1);
+frame(175, midnight, 1);
 assert.deepEqual(u.solar.value.toArray(), dark.slice(0, 3));
-frame(370, 370);
+frame(175, DAY_SECONDS * 0.75);
 assert.equal(u.night.value, 0);
 assert.equal(u.lamps.value, 0);
 let previous = frame(0, 0);
 for (let i = 1; i <= 4800; i++) {
-  const current = frame(i * 0.1, i * 0.1);
+  const t = (i * DAY_SECONDS) / 4800;
+  const current = frame(t, t);
   assert(current.every((n, j) => Number.isFinite(n) && Math.abs(previous[j] - n) < 0.035));
   previous = current;
 }

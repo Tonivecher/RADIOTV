@@ -2,7 +2,7 @@ import * as T from 'three';
 const V = (...x) => new T.Vector3(...x);
 const smooth = (a, b, x) => T.MathUtils.smoothstep(x, a, b);
 const tau = 2 * Math.PI;
-export const DAY_SECONDS = 480;
+export const DAY_SECONDS = 120;
 // Solar elevation in radians, key light, horizon and upper atmosphere, in sRGB.
 const skyKeys = [
   [-0.33, 0.515, 0.671, 0.887, 0.123, 0.208, 0.354, 0.01, 0.018, 0.061],
@@ -15,8 +15,8 @@ const skyKeys = [
 ];
 const channels = [
   { tint: V(1, 1, 1), disc: V(1, 0.495, 0.16) },
-  { tint: V(0.913, 1.016, 1.097), disc: V(0.24, 0.57, 1) },
-  { tint: V(1.055, 0.928, 1.053), disc: V(0.98, 0.35, 0.64) },
+  { tint: V(0.826, 1.025, 1.142), disc: V(0.24, 0.57, 1) },
+  { tint: V(1.073, 0.87, 1.102), disc: V(0.98, 0.35, 0.64) },
 ];
 function direction(vector, azimuth, elevation) {
   const radius = Math.cos(elevation);
@@ -52,7 +52,7 @@ export function illumination(channel) {
   const colors = [u.warm.value, u.haze.value, u.zenith.value];
   function advance(dt, t, ch, portrait, skyTime = t) {
     const mood = channels[ch] || channels[0];
-    const response = 1 - Math.exp(-dt * 1.52);
+    const response = 1 - Math.exp(-dt * 2.45);
     tint.lerp(mood.tint, response);
     u.disc.value.lerp(mood.disc, response);
     u.time.value = t;

@@ -1,6 +1,7 @@
 import { GrooveEnvelope } from '../audio/grooveEnvelope';
 import { radioDsp } from '../audio/dspEngine';
 import { harbour, contextFor } from './harbour.js';
+import { DAY_SECONDS } from './illumination.js';
 import { sculpture } from './sculpture.js';
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 
@@ -238,7 +239,8 @@ export function startScene(host, bars, initial, clocks, actions) {
       const f = (running + was) * 0.5;
       clocks.train += delta * f * f * (3 - 2 * f);
       clocks.elapsed += delta;
-      if (!ui.skyPaused) clocks.sky += delta;
+      // Integrate only the new interval so speed changes never skip a sunrise.
+      if (!ui.skyPaused) clocks.sky += delta * (DAY_SECONDS / (60 * ui.skyMinutes));
       if (radio.playing && radio.setId) {
         const level = envelope.update(radio, dt);
         radio.bass = level[0];

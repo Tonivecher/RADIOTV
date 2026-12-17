@@ -236,8 +236,8 @@ export function sculpture(canvas, ui, r, update) {
       // changes of station never reset the phase or the pointer hit target.
       const drift = Math.sin(t * 0.158 - 0.75) + 0.32 * Math.sin(t * 0.314 + 1.6);
       const lift = Math.sin(t * 0.227 + 0.4) + 0.34 * Math.cos(t * 0.376);
-      const px = w * ease(0.723 + 0.052 * drift, 0.668 + 0.042 * drift, upright);
-      const py = h * ease(0.219 + 0.014 * lift, 0.317 + 0.017 * lift, upright);
+      const px = w * ease(0.723 + 0.052 * drift, 0.689 + 0.037 * drift, upright);
+      const py = h * ease(0.219 + 0.014 * lift, 0.345 + 0.015 * lift, upright);
       this.area = {
         x: px / w,
         y: py / h,

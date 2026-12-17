@@ -161,6 +161,8 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
   const envelope = new GrooveEnvelope();
   const size = new THREE.Vector2();
   const tint = new THREE.Vector3();
+  const nextTint = new THREE.Vector3();
+  let station = '';
   const sources = Array.from({ length: 7 }, () => new THREE.Vector4(0, 0, 0, 0));
   const rays = Array.from({ length: 7 }, () => new THREE.Vector4(0, 0, 0, 0));
   const uniforms = {
@@ -255,9 +257,15 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       uniforms.t.value = t;
       uniforms.flow.value += dt * (.55 + .72 * bands[0] + .38 * bands[1]);
       uniforms.opacity.value = mix;
-      if (source.channelId === 'ch-main') tint.set(.84,.655,.975);
-      else if (source.channelId === 'ch-deep') tint.set(.93,.53,.74);
-      else tint.set(.68,.53,1.);
+      const transfer = station !== '' && station !== source.channelId;
+      if (station !== source.channelId) {
+        station = source.channelId;
+        if (station === 'ch-main') nextTint.set(.99, .74, .53);
+        else if (station === 'ch-deep') nextTint.set(.39, .87, 1.);
+        else nextTint.set(.84, .51, .99);
+        if (!transfer) tint.copy(nextTint);
+      }
+      tint.lerp(nextTint, -Math.expm1(-dt * 2.4));
       renderer.getDrawingBufferSize(size);
       const scale = Math.min(1, Math.sqrt(1960000 / Math.max(1,size.x*size.y)));
       const w = Math.max(1,Math.floor(size.x*scale)), h = Math.max(1,Math.floor(size.y*scale));
@@ -285,6 +293,12 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       camera.updateProjectionMatrix();
       uniforms.focus.value = (7.55 - 1.1 * hold - .6 * zoom) / 26;
       if (mix > .08) interact(input, dt);
+      // Let the new station send one soft crest across the surface without resetting the camera.
+      if (transfer && mix > .08) {
+        const x = station === 'ch-main' ? -.56 : station === 'ch-deep' ? 0 : .56;
+        setRay(next, x, -.13, .45);
+        next = next % (rays.length - 1) + 1;
+      }
       renderer.setRenderTarget(buffer);
       renderer.render(scene,camera);
       renderer.setRenderTarget(null);

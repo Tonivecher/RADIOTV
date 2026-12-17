@@ -181,10 +181,9 @@ async function enterEther(page) {
 
 async function openStudio(page) {
   const stage = page.locator('.drift-stage');
-  await stage.locator('.drift-menu-toggle').click();
-  await stage.locator('.drift-open-studio').click();
+  await page.locator('.player-views button[data-view="studio"]').click();
   await stage.waitFor({ state: 'hidden' });
-  await page.locator('.drift-back').waitFor();
+  await page.locator('.player-views button[data-view="studio"][aria-pressed="true"]').waitFor();
   await page.locator('.chat-composer__input').waitFor();
 }
 
@@ -219,13 +218,66 @@ try {
     await stage.locator('.drift-train').waitFor();
     await stage.locator('.drift-form-toggle').waitFor();
     await stage.locator('.drift-menu-toggle').click();
-    await stage.locator('.drift-sky').first().waitFor();
+    const sky = stage.locator('.drift-sky');
+    await sky.waitFor();
+    if (await sky.isEnabled()) {
+      const rate = stage.locator('.drift-pace button[aria-pressed="true"]');
+      assert.equal(await rate.innerText(), '2');
+      await stage.locator('.drift-pace button').first().click();
+      assert.equal(await rate.innerText(), '1');
+      await sky.click();
+      assert.equal(await stage.locator('.drift-pace').count(), 0);
+      await sky.click();
+      assert.equal(await rate.innerText(), '1');
+      assert.equal(await pageA.evaluate(() => localStorage.getItem('radiotv_drift_skyMinutes')), '1');
+    }
     assert.equal(await stage.locator('.drift-channel').count(), 3);
     assert.equal(await stage.locator('.drift-channel[aria-pressed="true"]').count(), 1);
     await stage.locator('.drift-menu-toggle').click();
     await stage.locator('.drift-clean').click();
+    await pageA.locator('.player-views').waitFor({ state: 'hidden' });
     await stage.locator('.drift-reveal').click();
     await stage.locator('.drift-play').waitFor();
+  });
+
+  await check('view controls are independent of tuning and Waves can open in silence', async () => {
+    const nav = pageA.locator('.player-views');
+    const active = nav.locator('button[aria-pressed="true"]');
+    assert.deepEqual(await nav.locator('nav button').allTextContents(), ['Panorama', 'Studio', 'Waves']);
+    assert.equal(await active.getAttribute('data-view'), 'panorama');
+    await nav.locator('[data-view="waves"]').click();
+    await pageA.locator('.wave-field, .player-views[data-view="panorama"] .player-view-notice').first().waitFor();
+    if (await pageA.locator('.wave-field').count()) {
+      assert.equal(await active.getAttribute('data-view'), 'waves');
+      assert.equal(await pageA.locator('.wave-auto').getAttribute('aria-pressed'), 'false');
+      const station = pageA.locator('.wave-channel select');
+      await station.selectOption('ch-deep');
+      await pageA.waitForFunction(() => document.querySelector('audio').currentSrc.includes('ch-deep'));
+      await station.selectOption('ch-main');
+      await pageA.waitForFunction(() => document.querySelector('audio').currentSrc.includes('ch-main'));
+      assert.equal(await active.getAttribute('data-view'), 'waves');
+      await pageA.locator('.wave-field').focus();
+      assert(await pageA.evaluate(() => [...document.querySelectorAll('audio')].every(a => a.paused)));
+      await pageA.keyboard.press('Escape');
+    } else {
+      assert.equal(await pageA.evaluate(() => Boolean(document.createElement('canvas').getContext('webgl2'))), false);
+      await nav.locator('.player-view-notice button').click();
+    }
+    await pageA.locator('.drift-stage').waitFor();
+    assert.equal(await active.getAttribute('data-view'), 'panorama');
+    assert.equal(await pageA.locator('.drift-channel[aria-pressed="true"]').innerText(), 'Main');
+    assert(await pageA.evaluate(() => [...document.querySelectorAll('audio')].every(a => a.paused)));
+  });
+
+  await check('changing reduced motion keeps the current view and explains unavailable waves', async () => {
+    await pageA.emulateMedia({ reducedMotion: 'reduce' });
+    await pageA.locator('.drift-stage[data-still]').waitFor();
+    await pageA.locator('.player-views button[data-view="waves"]').click();
+    assert.match(await pageA.locator('.player-view-notice').innerText(), /motion/);
+    assert.equal(await pageA.locator('.player-views').getAttribute('data-view'), 'panorama');
+    await pageA.keyboard.press('Escape');
+    await pageA.emulateMedia({ reducedMotion: 'no-preference' });
+    await pageA.locator('.drift-stage:not([data-still])').waitFor();
   });
 
   await check('Drift and studio share the same playing audio and return controls', async () => {
@@ -240,10 +292,15 @@ try {
         audio.currentSrc.includes(id) && !audio.paused && audio.readyState >= 2 && !audio.error,
         { audio: direct, id });
       assert.equal(await stop.getAttribute('aria-pressed'), 'true');
+      await pageA.waitForFunction(index => {
+        const marker = document.querySelector('.drift-marker').getBoundingClientRect();
+        const point = document.querySelectorAll('.drift-channel i')[index].getBoundingClientRect();
+        return Math.abs(marker.left - point.left - point.width / 2) < 1;
+      }, index);
     }
     await Promise.all([openStudio(pageA), openStudio(pageB)]);
     assert(await direct.evaluate(playing), 'Opening the studio interrupted playback');
-    await pageA.locator('.drift-back').click();
+    await pageA.locator('.player-views button[data-view="panorama"]').click();
     await pageA.locator('.drift-stage .drift-play').waitFor();
     assert(await direct.evaluate(playing), 'Returning to Drift interrupted playback');
     await pageA.locator('.drift-play').click();
@@ -254,7 +311,7 @@ try {
 
   await check('car can be revisited, decluttered, rewound, cancelled or skipped without starting audio', async () => {
     const intro = pageA.locator('.moscow-intro');
-    await stableClick(pageA.locator('.island-links button:not(.drift-back)'));
+    await stableClick(pageA.locator('.island-links button'));
     await intro.locator('.moscow-intro__secondary').waitFor();
     await intro.locator('.moscow-intro__scroll-pill--interactive').click();
     await pageA.locator('.moscow-intro--riding').waitFor({ timeout: 5000 });
@@ -281,7 +338,7 @@ try {
     await intro.locator('.metro-skip').click();
     await intro.waitFor({ state: 'detached' });
     await pageA.locator('.drift-stage').waitFor({ state: 'hidden' });
-    await pageA.locator('.drift-back').waitFor();
+    await pageA.locator('.player-views button[data-view="studio"][aria-pressed="true"]').waitFor();
     assert.equal(await pageA.locator('.radio-content').getAttribute('inert'), null);
   });
 
@@ -589,7 +646,7 @@ try {
     await pageB.unroute('**/api/radio/state?*');
   });
 
-  await check('audio plays, instant glitch channel transfer never locks body, and all 3 themes meet visual token rules', async () => {
+  await check('audio plays, genre transition never locks body, and all 3 themes meet visual token rules', async () => {
     await stableClick(pageA.locator('.magnetic-cta--hero'));
     await pageA.waitForFunction(() => {
       const audio = document.querySelector('audio');
@@ -601,7 +658,7 @@ try {
     const rows = pageA.locator('.channel-lens-row');
     assert((await rows.count()) >= 3, 'Expected at least 3 channel rows');
 
-    // Main -> Deep (instant glitch transfer, no scroll lock, auto-completes without user input)
+    // Main -> Deep (genre transition, no scroll lock, auto-completes without user input)
     await stableClick(rows.nth(1));
     assert.equal(
       await pageA.evaluate(() => document.body.style.position),
@@ -803,6 +860,14 @@ try {
     const stage = pageA.locator('.spatial-root');
     const content = pageA.locator('.radio-content');
     const webgl = await pageA.locator('canvas.webgl3d').evaluate((canvas) => Boolean(canvas.getContext('webgl2')));
+    if (!webgl) {
+      assert.equal(await stage.getAttribute('data-screensaver'), null);
+      return;
+    }
+    await pageA.locator('.player-views button[data-view="waves"]').click();
+    await pageA.locator('.wave-auto[aria-pressed="false"]').click();
+    await pageA.locator('.player-views button[data-view="studio"]').click();
+    await pageA.locator('.wave-room').waitFor({ state: 'detached' });
     await pageA.locator('[data-screensaver="true"]').waitFor({ timeout: 17000 });
     if (webgl) {
       await pageA.locator('[data-vinyl="true"] .radio-content[inert]').waitFor({ timeout: 3000 });

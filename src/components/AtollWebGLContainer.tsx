@@ -13,12 +13,15 @@ import { createWaveInput, VinylPlayground } from './VinylPlayground';
 gsap.registerPlugin(ScrollTrigger);
 
 interface AtollWebGLContainerProps extends VinylSource {
-  channelName: string;
+  onChannel: (id: string) => void;
   immersive: boolean;
   focused: boolean;
   automatic: boolean;
   onToggleAutomatic: () => void;
-  onAvailableChange: (enabled: boolean) => void;
+  playing: boolean;
+  onTogglePlay: () => void;
+  backLabel: string;
+  onAvailableChange: (enabled: boolean | null) => void;
   onExit: () => void;
   active?: boolean;
 }
@@ -119,28 +122,24 @@ function createDubplateTextures(): {
  */
 export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   channelId,
-  channelName,
+  onChannel,
   setId,
   getActiveAudio,
   immersive,
   focused,
   automatic,
   onToggleAutomatic,
+  playing,
+  onTogglePlay,
+  backLabel,
   onAvailableChange,
   onExit,
   active = true,
 }) => {
-  const [motionQuery] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)'));
-  const [reducedMotion, setReducedMotion] = useState(motionQuery.matches);
-  useEffect(() => {
-    const sync = () => setReducedMotion(motionQuery.matches);
-    motionQuery.addEventListener('change', sync);
-    return () => motionQuery.removeEventListener('change', sync);
-  }, [motionQuery]);
-  const { motionPaused } = useSpatialMotion();
-  const [rendererReady, setRendererReady] = useState(false);
+  const { motionPaused, reducedMotion } = useSpatialMotion();
+  const [rendererReady, setRendererReady] = useState<boolean | null>(null);
   const [input] = useState(createWaveInput);
-  const available = active && rendererReady && !reducedMotion && !motionPaused;
+  const available = active && rendererReady === true && !reducedMotion && !motionPaused;
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   const flightRef = useRef(false);
@@ -152,8 +151,9 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   sourceRef.current = { channelId, setId, getActiveAudio };
   useEffect(() => {
     flightRef.current = immersive && available;
-    onAvailableChange(available);
-  }, [available, immersive, onAvailableChange]);
+    if (!document.hidden) onAvailableChange(rendererReady === null ? null : available);
+    wakeRenderer.current?.();
+  }, [available, immersive, rendererReady, onAvailableChange]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const channelIdRef = useRef(channelId);
@@ -830,7 +830,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       // Keep the original deck and macro view in one context. During the overlap
       // the lens pass crossfades over the last part of the dive into the disc.
       const previous = travel;
-      travel = THREE.MathUtils.clamp(travel + (flightRef.current ? dt / 3.2 : -dt / .85), 0, 1);
+      travel = THREE.MathUtils.clamp(travel + (flightRef.current ? dt / 1.65 : -dt / .74), 0, 1);
       const cover = THREE.MathUtils.smootherstep(travel, .45, .91);
       if (cover < 1) {
         const dock = THREE.MathUtils.smootherstep(travel, 0, .4);
@@ -976,7 +976,8 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
         <canvas ref={canvasRef} className="webgl3d" />
       </div>
       {immersive && available && (
-        <VinylPlayground input={input} channelName={channelName} onExit={onExit}
+        <VinylPlayground input={input} channelId={channelId} onChannel={onChannel} onExit={onExit}
+          playing={playing} onTogglePlay={onTogglePlay} backLabel={backLabel}
           automatic={automatic} onToggleAutomatic={onToggleAutomatic} />
       )}
     </>

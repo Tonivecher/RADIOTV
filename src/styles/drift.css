@@ -12,18 +12,6 @@
 .studio-layer[hidden] {
   display: none;
 }
-button.drift-back {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 36px;
-  height: 38px;
-  border-radius: 50%;
-  color: var(--text-primary);
-}
-button.drift-back:hover {
-  background: rgba(var(--accent-rgb), 0.14);
-}
 .drift-stage {
   --edge: max(5.7vw, env(safe-area-inset-left), env(safe-area-inset-right));
   --glow: #ffb369;
@@ -77,7 +65,7 @@ button.drift-back:hover {
       transparent 61%,
       rgba(7, 11, 23, 0.66)
     ),
-    radial-gradient(ellipse 52% 43% at 2% 14%, rgba(21, 13, 28, 0.32), transparent);
+    radial-gradient(ellipse 48% 39% at 10% 22%, rgba(15, 17, 35, 0.5) 18%, transparent);
   transition: opacity 0.42s ease;
 }
 .drift-stage[data-clean] .drift-chrome {
@@ -116,8 +104,7 @@ button.drift-back:hover {
 .drift-stage button:is(:hover, :focus-visible, [aria-expanded='true']):not(:disabled) {
   color: var(--glow);
 }
-.drift-stage :is(button, input):focus-visible,
-.drift-back:focus-visible {
+.drift-stage :is(button, input):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 3px;
   border-radius: 6px;
@@ -181,7 +168,9 @@ button.drift-back:hover {
   position: absolute;
   top: 13.6%;
   left: var(--edge);
-  text-shadow: 0 2px 12px rgba(13, 10, 26, 0.42);
+  text-shadow:
+    0 1px 5px rgba(13, 10, 26, 0.54),
+    0 2px 14px rgba(13, 10, 26, 0.38);
 }
 .drift-stage button.drift-live {
   gap: 12px;
@@ -203,12 +192,18 @@ button.drift-back:hover {
   font-weight: 400;
   opacity: 0.65;
 }
+.drift-caption {
+  position: relative;
+  width: max-content;
+}
+.drift-caption > div {
+  display: flow-root;
+}
 .drift-destination h1 {
   color: inherit;
   font: 300 clamp(54px, min(7.7vw, 13.3vh), 170px)/1.04 var(--face);
   margin: 1.35vh 0 0.45vh;
   letter-spacing: -0.044em;
-  animation: drift-in 0.54s ease-out;
 }
 .drift-destination p {
   margin: 0;
@@ -280,18 +275,76 @@ button.drift-back:hover {
   box-shadow: 0 0 0 4px #0f1122de;
   position: relative;
 }
-.drift-channel i::before {
-  content: '';
-  position: absolute;
-  border-radius: 50%;
-  inset: -6px;
-  border: 1.5px solid transparent;
-}
 .drift-stage .drift-channel[aria-pressed='true'] {
   color: var(--glow);
 }
-.drift-stage .drift-channel[aria-pressed='true'] i::before {
-  border-color: currentColor;
+/* Anchor the ring to the same track as the buttons at every viewport width. */
+.drift-marker {
+  --position: 0%;
+  position: absolute;
+  top: 13px;
+  width: 100%;
+  height: 0;
+  color: var(--glow);
+  pointer-events: none;
+  z-index: 1;
+  transform: translateX(var(--position));
+  transition:
+    transform 0.88s cubic-bezier(0.42, 0, 0.14, 1),
+    color 0.68s ease;
+}
+.drift-stage[data-ch='1'] .drift-marker {
+  --position: 50%;
+}
+.drift-stage[data-ch='2'] .drift-marker {
+  --position: 100%;
+}
+.drift-marker::before,
+.drift-marker::after {
+  content: '';
+  position: absolute;
+  translate: -50% -50%;
+}
+.drift-marker::before {
+  width: clamp(75px, 13vw, 212px);
+  height: 2px;
+  background: linear-gradient(90deg, transparent, currentColor, transparent);
+}
+.drift-marker::after {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  box-shadow: 0 0 15px color-mix(in srgb, currentColor 32%, transparent);
+}
+.drift-stage[data-still] .drift-marker {
+  transition: none;
+}
+.drift-stage[data-still] .drift-world {
+  animation: none;
+}
+.drift-pace {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 9px;
+  font-size: 12px;
+}
+.drift-pace span:first-child {
+  margin-right: auto;
+}
+.drift-pace span:last-child {
+  margin-left: 4px;
+}
+.drift-stage .drift-pace button {
+  min-width: 32px;
+  min-height: 34px;
+  border-radius: 16px;
+  font-size: 14px;
+}
+.drift-stage .drift-pace button[aria-pressed='true']:not(:disabled) {
+  background: var(--glow);
+  color: #14142a;
 }
 .drift-controls {
   gap: clamp(16px, 2.1vw, 42px);

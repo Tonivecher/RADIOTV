@@ -9,6 +9,7 @@ export interface SceneOptions {
   spectrum: boolean;
   showForm: boolean;
   skyPaused: boolean;
+  skyMinutes: number;
   stopped: boolean;
   reduced: boolean;
 }

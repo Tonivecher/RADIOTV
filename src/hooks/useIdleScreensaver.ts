@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { safeStorage } from '../utils/storage';
 
 interface UseIdleScreensaverOptions {
   enabled: boolean;
-  interactive: boolean;
+  onIdle: () => void;
   /** Inactivity threshold before entering screensaver mode (default: 12 seconds). */
   timeoutMs?: number;
 }
@@ -20,45 +20,16 @@ const POINTER_MOVE_THRESHOLD_PX = 3;
  */
 export function useIdleScreensaver({
   enabled,
-  interactive,
+  onIdle,
   timeoutMs = DEFAULT_IDLE_MS,
 }: UseIdleScreensaverOptions) {
-  const [isIdle, setIsIdle] = useState(false);
-  const [automatic, setAutomatic] = useState(() => safeStorage.getItem(AUTO_KEY) !== 'off');
-  // A track handoff can briefly change playback readiness. Only entering/leaving
-  // the interactive view should replace the inactivity timer and its listeners.
-  const inWaves = interactive && isIdle;
+  const [automatic, setAutomatic] = useState(() => safeStorage.getItem(AUTO_KEY) === 'on');
 
   useEffect(() => {
-    if (!enabled) {
-      setIsIdle(false);
-      return;
-    }
-
-    if (inWaves) {
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') setIsIdle(false);
-      };
-      const onVisibility = () => {
-        if (document.hidden) setIsIdle(false);
-      };
-      window.addEventListener('keydown', onKey);
-      document.addEventListener('visibilitychange', onVisibility);
-      return () => {
-        window.removeEventListener('keydown', onKey);
-        document.removeEventListener('visibilitychange', onVisibility);
-      };
-    }
-
-    if (!automatic) {
-      setIsIdle(false);
-      return;
-    }
-
+    if (!enabled || !automatic) return;
     let timer: number | undefined;
     let lastPointerX: number | null = null;
     let lastPointerY: number | null = null;
-    let ignoreScrollUntil = 0;
 
     const isEditingField = () => {
       const el = document.activeElement;
@@ -78,24 +49,15 @@ export function useIdleScreensaver({
           scheduleIdle();
           return;
         }
-        if (window.scrollY > 48) {
-          ignoreScrollUntil = Date.now() + 2000;
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-        setIsIdle(true);
+        onIdle();
       }, timeoutMs);
-    };
-
-    const wake = () => {
-      setIsIdle(false);
-      scheduleIdle();
     };
 
     const onPointerMove = (e: MouseEvent) => {
       if (lastPointerX === null || lastPointerY === null) {
         lastPointerX = e.clientX;
         lastPointerY = e.clientY;
-        wake();
+        scheduleIdle();
         return;
       }
       const dx = e.clientX - lastPointerX;
@@ -105,19 +67,12 @@ export function useIdleScreensaver({
       }
       lastPointerX = e.clientX;
       lastPointerY = e.clientY;
-      wake();
-    };
-
-    const onScroll = () => {
-      if (Date.now() < ignoreScrollUntil) {
-        return;
-      }
-      wake();
+      scheduleIdle();
     };
 
     const onVisibilityChange = () => {
       if (!document.hidden) {
-        wake();
+        scheduleIdle();
       }
     };
 
@@ -125,36 +80,31 @@ export function useIdleScreensaver({
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('mousemove', onPointerMove, { passive: true });
-    window.addEventListener('pointerdown', wake, { passive: true });
-    window.addEventListener('touchstart', wake, { passive: true });
-    window.addEventListener('wheel', wake, { passive: true });
-    window.addEventListener('keydown', wake);
-    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('pointerdown', scheduleIdle, { passive: true });
+    window.addEventListener('touchstart', scheduleIdle, { passive: true });
+    window.addEventListener('wheel', scheduleIdle, { passive: true });
+    window.addEventListener('keydown', scheduleIdle);
+    window.addEventListener('scroll', scheduleIdle, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('mousemove', onPointerMove);
-      window.removeEventListener('pointerdown', wake);
-      window.removeEventListener('touchstart', wake);
-      window.removeEventListener('wheel', wake);
-      window.removeEventListener('keydown', wake);
-      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pointerdown', scheduleIdle);
+      window.removeEventListener('touchstart', scheduleIdle);
+      window.removeEventListener('wheel', scheduleIdle);
+      window.removeEventListener('keydown', scheduleIdle);
+      window.removeEventListener('scroll', scheduleIdle);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [enabled, inWaves, automatic, timeoutMs]);
+  }, [enabled, automatic, timeoutMs, onIdle]);
 
-  const enter = useCallback(() => setIsIdle(true), []);
-  const exit = useCallback(() => setIsIdle(false), []);
   return {
-    isIdle,
     automatic,
     toggleAutomatic: () => {
       safeStorage.setItem(AUTO_KEY, automatic ? 'off' : 'on');
       setAutomatic(!automatic);
     },
-    enter,
-    exit,
   };
 }
