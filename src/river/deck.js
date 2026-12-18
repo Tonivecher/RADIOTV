@@ -79,8 +79,8 @@ const fragment = `
   varying float part;
   varying vec3 normalW,world,rest;
   uniform sampler2D wardrobe;
-  uniform float night,time,energy,variant,style;
-  uniform vec3 tint,sun,warm,disc;
+  uniform float night,lamps,time,energy,variant,style;
+  uniform vec3 tint,sun,warm,disc,stageKey;
   void main(){
     vec4 diffuse=texture2D(wardrobe,tex);
     if(part>1.5 && part<2.5 && diffuse.a<.45)discard;
@@ -199,16 +199,19 @@ const fragment = `
       if(part>5.5&&part<6.5){c=mix(coal,tint,.27+.115*n.y);shine=1.04;}
       if(part>6.5)c=tone;
     }
-    vec3 key=normalize(vec3(.48,.79,-.56)),rim=normalize(vec3(-.69,.55,.42));
-    float spec=pow(max(0.,dot(n,normalize(key+v))),27.);
+    vec3 fill=normalize(vec3(.48,.79,-.56)),rim=normalize(vec3(-.69,.55,.42));
+    float spec=pow(max(0.,dot(n,normalize(sun+v))),27.)*smoothstep(-.032,.04,sun.y);
+    float stageSpec=pow(max(0.,dot(n,normalize(stageKey+v))),27.);
     float edge=pow(1.-clamp(abs(dot(n,v)),0.,1.),3.);
     vec3 gold=vec3(1.,.69,.41),teal=vec3(.22,.74,.92);
     float spill=.55+.34*sin(world.z*.83+time*1.14)+energy*.31;
     vec3 lit=vec3(.42,.43,.48)+warm*max(0.,dot(n,sun))*(.63-.37*night)
-      +gold*max(0.,dot(key,n))*.59+teal*max(0.,dot(rim,n))*spill;
+      +gold*(max(0.,dot(fill,n))*(.48-.12*lamps)+max(0.,dot(stageKey,n))*(.15+.18*lamps))
+      +teal*max(0.,dot(rim,n))*spill;
     vec3 uv=mix(vec3(1.,.135,.36),vec3(.24,.313,1.),.5+.5*sin(.7*time+world.x*.722));
     lit+=uv*max(0.,dot(n,rim))*(.36+.5*energy);
-    c=c*(lit+glow)+gold*spec*shine+edge*(teal*spill+uv*.415+gold*.24)*(.38+.45*shine);
+    vec3 highlight=warm*spec*(.78-.66*night)+gold*stageSpec*(.32+.51*lamps);
+    c=c*(lit+glow)+highlight*shine+edge*(teal*spill+uv*.415+gold*.24)*(.38+.45*shine);
     c+=disc*(.11+.18*night)*max(0.,-n.x)*spill;
     float wash=.5+.5*sin(time*.78+world.z*.97);
     c+=mix(teal,gold,wash)*(.07+.17*energy)*max(0.,n.y)*(.31+night);
@@ -380,81 +383,159 @@ const limbs = [
   [24, 25, 0.061],
   [25, 26, 0.05],
 ];
-function deckShadows(count) {
+export function deckShadows(count) {
   const geometry = new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  // Two light sources overlap at twilight. Hip occlusion and both soles
+  // stay under each guest independently of the direction of either light.
+  const capacity = count * (2 * limbs.length + 3);
+  const profile = new T.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+  geometry.setAttribute('profile', profile.setUsage(T.DynamicDrawUsage));
   const shadow = new T.InstancedMesh(
     geometry,
     new T.ShaderMaterial({
       vertexShader: `
+    attribute vec3 profile;
+    varying vec3 shape,deck;
     varying vec2 coord;
     void main(){
       coord=uv*2.-1.;
-      gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
+      shape=profile;
+      vec4 p=instanceMatrix*vec4(position,1.);
+      deck=p.xyz;
+      gl_Position=projectionMatrix*modelViewMatrix*p;
     }`,
       fragmentShader: `
+    varying vec3 shape,deck;
     varying vec2 coord;
     void main(){
-      float r=dot(coord,coord);
-      gl_FragColor=vec4(.022,.015,.025,.265*max(0.,1.-r)*exp(-r*1.38));
+      // Round the ends of projected limbs without pinching at the joints.
+      float along=coord.x*(1.+shape.x);
+      float r=length(vec2(max(0.,abs(along)-shape.x),coord.y));
+      float f=clamp(.5+.5*along/max(.001,shape.x),0.,1.);
+      float opacity=mix(shape.y,shape.z,f)*(1.-smoothstep(.06,1.,r));
+      // Clip to the timber, including the rounded balcony and raised DJ booth.
+      float edge=9.62-abs(deck.z);
+      if(deck.y>8.)edge=2.62-length(max(vec2(-deck.x-12.96,abs(deck.z)-6.85),vec2(0.)));
+      else if(deck.y>5.2)edge=min(1.53-abs(deck.x+15.64),3.54-abs(deck.z));
+      gl_FragColor=vec4(.025,.025,.047,opacity*smoothstep(0.,.11,edge));
     }`,
       transparent: true,
       depthWrite: false,
     }),
-    count * (limbs.length + 1)
+    capacity
   );
   shadow.frustumCulled = false;
   shadow.instanceMatrix.setUsage(T.DynamicDrawUsage);
-  const m = new T.Matrix4(),
+  const rotation = new T.Quaternion(),
+    inverse = new T.Quaternion(),
+    sun = new T.Vector3(),
+    stage = new T.Vector3(),
+    heel = new T.Vector3(),
+    up = new T.Vector3(0, 1, 0),
+    m = new T.Matrix4(),
     ax = new T.Vector3(),
     az = new T.Vector3();
   const points = Array.from({ length: 27 }, () => new T.Vector3());
-  let cursor = 0;
-  function cast(actor, bind, y) {
-    const { mesh } = actor;
-    const rig = mesh.material.uniforms.rig.value;
-    if (!bind) {
-      shadow.setMatrixAt(
-        cursor++,
-        m.makeScale(1.63, 1, 0.97).setPosition(mesh.position.x, y + 0.01, mesh.position.z)
-      );
-      return;
-    }
-    mesh.updateMatrix();
-    for (let j = 0; j < points.length; j++) {
-      const v = points[j]
-        .fromArray(bind, j * 3)
-        .multiplyScalar(0.0001)
-        .applyMatrix4(rig[j])
-        .applyMatrix4(mesh.matrix);
-      if (j === 0)
-        shadow.setMatrixAt(cursor++, m.makeScale(1.61, 1, 1.12).setPosition(v.x, y + 0.009, v.z));
-      // Main key is upstage, with a second broad source from port.
-      const h = Math.max(0, v.y - y);
-      v.x -= h * 0.625;
-      v.z += h * 0.255;
-    }
+  let cursor = 0,
+    sunlight = 0,
+    lamps = 0;
+  function begin(group, light) {
+    // The parent has already pitched, rolled and turned through pi this frame.
+    group.getWorldQuaternion(rotation);
+    sun.copy(light.sun.value).applyQuaternion(inverse.copy(rotation).invert());
+    lamps = light.lamps.value;
+    // The shared sky key also tracks the rising moon. It must not bring
+    // back a solar projection after the sun has gone below the horizon.
+    const elevation = Math.min(sun.y, light.solar.value.y);
+    sunlight = 0.3 * T.MathUtils.smoothstep(elevation, 0, 0.15) * (1 - 0.56 * lamps);
+  }
+  function stamp(span, start, end = start) {
+    profile.setXYZ(cursor, span, start, end);
+    shadow.setMatrixAt(cursor++, m);
+  }
+  function segment(x, z, endX, endZ, y, width, start, end) {
+    const dx = endX - x,
+      dz = endZ - z;
+    const length = Math.hypot(dx, dz);
+    if (length < 0.0001) ax.set(1, 0, 0);
+    else ax.set(dx / length, 0, dz / length);
+    az.set(-ax.z, 0, ax.x).multiplyScalar(width);
+    ax.multiplyScalar(length + width);
+    m.makeBasis(ax, up, az).setPosition((x + endX) * 0.5, y + 0.009, (z + endZ) * 0.5);
+    stamp(length / width, start, end);
+  }
+  function project(key, strength, y) {
+    if (strength <= 0) return;
+    // Limit the run at grazing incidence. Keep both sources independent so
+    // the cast fades in place as the sun sets instead of swinging across feet.
+    const slope = -1 / Math.max(0.39, key.y);
+    const dx = key.x * slope,
+      dz = key.z * slope;
     for (const [a, b, r] of limbs) {
       const u = points[a],
-        v = points[b],
-        x = v.x - u.x,
-        z = v.z - u.z;
-      const length = Math.hypot(x, z);
-      const width = 2.84 * r + 0.085 * Math.max(0, u.y - y);
-      if (length < 0.0001) ax.set(1, 0, 0);
-      else ax.set(x / length, 0, z / length);
-      az.set(-ax.z, 0, ax.x).multiplyScalar(width);
-      ax.multiplyScalar(length * 1.38 + width);
-      m.makeBasis(ax, up, az).setPosition((v.x + u.x) * 0.5, y + 0.011, (v.z + u.z) * 0.5);
-      shadow.setMatrixAt(cursor++, m);
+        v = points[b];
+      const h = Math.max(0, u.y - y),
+        k = Math.max(0, v.y - y);
+      const height = (h + k) * 0.5;
+      const width = 2.85 * r + 0.115 * height;
+      segment(
+        u.x + h * dx,
+        u.z + h * dz,
+        v.x + k * dx,
+        v.z + k * dz,
+        y,
+        width,
+        strength / (1 + 0.43 * height)
+      );
     }
   }
-  const up = new T.Vector3(0, 1, 0);
+  function contact(height) {
+    return 0.57 / (1 + 29 * Math.max(0, height - 0.01));
+  }
+  function cast(actor, bind, y) {
+    const { mesh } = actor;
+    if (!bind) {
+      m.makeScale(1.63, 1, 0.97).setPosition(mesh.position.x, y + 0.01, mesh.position.z);
+      stamp(0, 0.24);
+      return;
+    }
+    const { rig, stageKey } = mesh.material.uniforms;
+    // Blend the nearest lamps with the centre of the overhead bar in liner space.
+    const { x, z } = mesh.position;
+    stage.set(-16.08 - x, 8.886 - y, T.MathUtils.clamp(0.62 * z, -3.6, 3.6) - z).normalize();
+    stageKey.value.copy(stage).applyQuaternion(rotation);
+    mesh.updateMatrix();
+    for (let j = 0; j < points.length; j++) {
+      points[j]
+        .fromArray(bind, j * 3)
+        .multiplyScalar(0.0001)
+        .applyMatrix4(rig.value[j])
+        .applyMatrix4(mesh.matrix);
+    }
+    m.makeScale(1.54, 1, 1.02).setPosition(points[0].x, y + 0.009, points[0].z);
+    stamp(0, 0.16);
+    for (let ankle = 8; ankle <= 21; ankle += 13) {
+      // The ankle joint is 10 cm above the sole. Follow the rotated heel
+      // and the independent toe bone, even when only one end has landed.
+      heel.fromArray(bind, ankle * 3).multiplyScalar(0.0001);
+      heel.y = 0;
+      heel.z -= 0.023;
+      heel.applyMatrix4(rig.value[ankle]).applyMatrix4(mesh.matrix);
+      const toe = points[ankle + 1];
+      const width = 0.2 * mesh.scale.x + Math.max(0, heel.y + toe.y - 2 * y) * 0.47;
+      segment(heel.x, heel.z, toe.x, toe.z, y, width, contact(heel.y - y), contact(toe.y - y));
+    }
+    project(sun, sunlight, y);
+    if (y < 8) project(stage, 0.19 * lamps, y);
+  }
   return {
     mesh: shadow,
+    begin,
     cast,
     flush() {
       shadow.count = cursor;
       cursor = 0;
+      profile.needsUpdate = true;
       shadow.instanceMatrix.needsUpdate = true;
     },
     dispose() {
@@ -599,6 +680,7 @@ export function deckParty(parent, light, invalidate) {
           side: T.DoubleSide,
           uniforms: {
             ...light,
+            stageKey: { value: new T.Vector3() },
             rig: { value: rig },
             tint: { value: tint },
             variant: { value: Math.floor(i / 7) % 5 },
@@ -651,6 +733,7 @@ export function deckParty(parent, light, invalidate) {
       const beat = radio.beat ?? light.time.value * 2;
       energy.value = Math.min(1, (radio.bass || 0) * 0.71 + (radio.mid || 0) * 0.41);
       const pulse = Math.max(0, Math.cos(beat * 2 * Math.PI)) ** 3 * (0.19 + 0.81 * energy.value);
+      shadows.begin(group, light);
       for (let i = 0; i < actors.length; i++) {
         const { y, phase, heading } = spots[i];
         const who = actors[i];
