@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-// A shared atlas for the lit recesses, cab reflections, destination and paint stencils.
+// Four columns. Rows 0–1 hold six seating bays and two vestibules, row 2
+// holds their back walls, and row 3 is reserved for signs and paint stencils.
 export function makeAtlas() {
   const canvas = document.createElement('canvas');
   canvas.width = 2048;
@@ -13,66 +14,118 @@ export function makeAtlas() {
     g.fillStyle = c;
     g.fillRect(x, y, w, h);
   }
-  function shade(a, b, c) {
-    const f = g.createLinearGradient(0, 0, 0, 255);
-    f.addColorStop(0, a);
-    f.addColorStop(0.48, b);
-    f.addColorStop(1, c);
+  function shade(y, h, top, mid, bottom) {
+    const f = g.createLinearGradient(0, y, 0, y + h);
+    f.addColorStop(0, top);
+    f.addColorStop(0.48, mid);
+    f.addColorStop(1, bottom);
     return f;
+  }
+  function roundedPath(x, y, w, h, r) {
+    g.beginPath();
+    if (typeof g.roundRect === 'function') {
+      g.roundRect(x, y, w, h, r);
+      return;
+    }
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+  function rounded(c, x, y, w, h, r) {
+    g.fillStyle = c;
+    roundedPath(x, y, w, h, r);
+    g.fill();
+  }
+  // Opposite wall, with a darker view through the far windows. The light
+  // trough stays on this plane as the nearer handrails move across it.
+  function wall(k) {
+    const doors = k === 3;
+    rect(shade(34, 196, '#be956c', '#f3d9aa', '#423737'), 0, 0, 512, 256);
+    for (let x = doors ? 52 : 70 + 54 * k; x < 512; x += doors ? 211 : 352) {
+      const w = doors ? 184 : 302;
+      rounded('#4a3931', x, 98, w, 101, 12);
+      rounded(shade(100, 92, '#735952', '#b4906a', '#394452'), x + 5, 102, w - 10, 92, 9);
+      rect('#fce0a753', x + 5, 116, w - 10, 3);
+      rect('#211e26b0', x + 6, 125, w - 12, 4);
+      if (doors) rect('#453635', x - 8, 87, 5, 169);
+      else rect('#332d30', x + w * 0.6, 100, 5, 97);
+    }
+    rect(shade(18, 75, '#3a302f', '#dcac76', '#f3d29f'), 0, 0, 512, 89);
+    rect('#836049', 0, 88, 512, 4);
+    rect('#ffdea0', 0, 92, 512, 2);
+    const start = 12 + k * 71;
+    for (let x = start - 353; x < 512; x += 353) {
+      g.shadowColor = '#ffcb79';
+      g.shadowBlur = 20;
+      rounded('#fff9dc', x, 68, 332, 9, 4);
+      g.shadowBlur = 0;
+      rect('#ffe5aa', x, 76, 332, 2);
+    }
+  }
+  // Passenger profiles, seat shells and grab poles occupy a second, premultiplied layer.
+  function interior(k) {
+    const doors = k >= 6;
+    const riders = [1, 2, 0, 2, 1, 3, 0, 1][k];
+    for (let j = 0; j < riders; j++) {
+      const x = 256 + (j - (riders - 1) / 2) * 112 + (random() - 0.5) * 74;
+      const y = doors ? 128 : 141 + random() * 16;
+      g.save();
+      g.translate(x, y);
+      g.scale(random() < 0.5 ? -1 : 1, 0.76);
+      g.rotate(random() * 0.38 - 0.18);
+      g.fillStyle = shade(-23, 86, '#674638', '#31272a', ['#303542', '#493335', '#2c292b'][j]);
+      g.beginPath();
+      g.moveTo(-44, 149);
+      g.bezierCurveTo(-40, 42, -39, 38, -14, 30);
+      g.quadraticCurveTo(-8, 24, -16, 11);
+      g.bezierCurveTo(-36, -36, 15, -33, 17, -10);
+      g.lineTo(22, 1);
+      g.lineTo(18, 3);
+      g.quadraticCurveTo(18, 14, 10, 14);
+      g.lineTo(11, 24);
+      g.bezierCurveTo(36, 36, 39, 39, 46, 149);
+      g.fill();
+      if ((j + k) % 3 === 0) {
+        g.beginPath();
+        g.moveTo(-22, 21);
+        g.bezierCurveTo(-30, -36, 1, -35, 14, -17);
+        g.quadraticCurveTo(-6, -18, 1, 21);
+        g.fill();
+      }
+      g.restore();
+    }
+    if (!doors) {
+      for (let x = 24 + random() * 64; x < 512; x += 132) {
+        rounded('#a58463', x, 182, 116, 95, 14);
+        rounded(shade(182, 53, '#76615b', '#35303a', '#191f2a'), x + 2, 184, 112, 90, 13);
+        rounded('#dfb07757', x + 20, 188, 76, 3, 1.5);
+      }
+    }
+    const pole = doors ? 146 : 128 + random() * 243;
+    rect('#473533', pole, 83, 8, 173);
+    rect('#f5d399', pole + 1, 83, 2, 173);
+    rect('#ae8055', pole + 3, 83, 2, 173);
+    rect('#533e32', 0, 82, 512, 5);
+    rect('#f7d8a2', 0, 82, 512, 2);
+    for (let x = 40 + (k % 3) * 34; x < 512; x += 98) {
+      rect('#573f32', x - 1.5, 85, 3, 17);
+      roundedPath(x - 8, 102, 16, 10, 4);
+      g.strokeStyle = '#594134';
+      g.lineWidth = 2.5;
+      g.stroke();
+    }
   }
   for (let k = 0; k < 12; k++) {
     g.save();
     g.translate((k % 4) * 512, Math.floor(k / 4) * 256);
-    rect(shade('#99816a', '#ffdfab', '#5a4640'), 0, 0, 512, 256);
-    rect('#593b32', 0, 78, 512, 121);
-    for (let q = 0; q < 4; q++) {
-      let left = q * 148 - 56 + 23 * random();
-      rect(shade('#e8cda4', '#bf8f63', '#3c353b'), left, 81, 133, 91);
-      rect('#544030', left, 145, 132, 3);
-      rect('#ffdb90', left - 6, 64, 6, 137);
-    }
-    rect('#ffc57a', 0, 0, 512, 46);
-    rect('#fff8d7', 0, 17, 512, 15);
-    rect('#9b6b44', 0, 43, 512, 6);
-    for (let j = 0; j < 7; j++) {
-      rect('#ad7e56', j * 83 + 21, 48, 1.8, 20);
-      g.strokeStyle = '#7d5e43';
-      g.lineWidth = 3;
-      g.beginPath();
-      g.ellipse(j * 83 + 21, 72, 8, 7, 0, 0, Math.PI * 2);
-      g.stroke();
-    }
-    for (let j = 0; j < 5; j++) {
-      let sx = 100 * j + 15 + random() * 38;
-      if (random() > 0.32) {
-        let head = 88 + random() * 70;
-        let c = ['#573b31', '#261d25', '#412b2a', '#372a2e'][Math.floor(random() * 4)];
-        g.fillStyle = c;
-        g.beginPath();
-        g.ellipse(
-          sx - 3,
-          head,
-          15 + random() * 5,
-          19 + random() * 7,
-          (random() - 0.5) * 0.8,
-          0,
-          Math.PI * 2
-        );
-        g.fill();
-        rect(c, sx - 12, head + 15, 19, 18);
-        g.beginPath();
-        g.ellipse(sx, head + 53, 37, 29, 0.12, 0, Math.PI * 2);
-        g.fill();
-        rect(c, sx - 37, head + 50, 74, 90);
-      }
-      rect('#221d2499', sx - 13, 192 + random() * 12, 76, 72);
-    }
-    rect('#44312c', 123 + (k % 3) * 72, 45, 7, 220);
-    rect('#e4aa63', 121 + (k % 3) * 72, 45, 3, 220);
-    rect('#34212672', 0, 213, 512, 44);
-    let spark = shade('#14243e61', '#ffb46412', '#161624b0');
-    rect(spark, 0, 0, 512, 256);
-    for (let j = 0; j < 12; j++) rect('#fff4bb19', random() * 512, 0, random() * 2, 256);
+    g.beginPath();
+    g.rect(0, 0, 512, 256);
+    g.clip();
+    if (k < 8) interior(k);
+    else wall(k - 8);
     g.restore();
   }
   g.save();
@@ -104,6 +157,7 @@ export function makeAtlas() {
   g.fillText('II', 1792, 180);
   g.restore();
   const tex = new T.CanvasTexture(canvas);
+  tex.premultiplyAlpha = true;
   tex.anisotropy = 4;
   return tex;
 }
@@ -360,9 +414,9 @@ function shell(b, cab) {
     );
   }
 }
-function glass(b, x, w, tile, center = 2.826, h = 1.015, z = 1.573) {
+function glass(b, x, w, tile, center = 2.826, h = 1.015, z = 1.573, offset = 0) {
   // Rounded panes have an embedded graphite gasket and an anodized sill.
-  function pane(dw, dh, dz, rad, c, k, t = -1) {
+  function pane(dw, dh, dz, rad, c, k) {
     const width = w + dw,
       H = h + dh;
     patch(
@@ -370,28 +424,39 @@ function glass(b, x, w, tile, center = 2.826, h = 1.015, z = 1.573) {
       1,
       16,
       (a, o) => {
-        const y = (o - 0.5) * H;
+        // Concentrate the existing rows at the rounded corners of the seal.
+        const t = o * 2 - 1;
+        const y = t * (0.5 + 0.23 * (1 - t * t)) * H;
         const r = Math.max(0, Math.abs(y) + rad - H * 0.5);
         const f = width * 0.5 - rad + Math.sqrt(Math.max(0, rad * rad - r * r));
         return [x + (a * 2 - 1) * f, center + y, z + dz];
       },
       c,
       k,
-      t,
+      -1,
       true
     );
   }
   pane(0.094, 0.082, 0, 0.112, 0x707078, 1);
   pane(0.065, 0.064, 0.009, 0.106, 0x11151c, 0);
-  pane(0, 0, 0.018, 0.088, white, 4, tile);
+  // Project a 2.6 x 1.8 m slice onto the actual pane, including the curved
+  // corners. Both leaves look into the same vestibule at the same scale.
+  const first = b.kind.length;
+  const cell = offset ? 6 + (Math.floor(tile / 4) % 2) : tile % 6;
+  pane(0, 0, 0.018, 0.088, white, 4);
+  for (let i = first; i < b.kind.length; i++) {
+    b.uv[2 * i] = ((cell % 4) + 0.5 + (b.pos[3 * i] - x + offset) / 2.6) / 4;
+    b.uv[2 * i + 1] = (3.5 - Math.floor(cell / 4) + (b.pos[3 * i + 1] - 2.826) / 1.8) / 4;
+  }
   b.box(x, center - h * 0.5 - 0.041, z + 0.006, w - 0.18, 0.022, 0.035, 0x968d83, 1);
 }
 function door(b, x, tile) {
   b.box(x, 2.282, 1.549, 1.624, 2.557, 0.046, black);
   for (let d of [-1, 1]) {
-    const u = x + d * 0.386;
+    const offset = d * 0.386,
+      u = x + offset;
     b.box(u, 2.277, 1.58, 0.746, 2.47, 0.038, 0xdad7cd, 6);
-    glass(b, u, 0.518, tile, 2.782, 1.076, 1.609);
+    glass(b, u, 0.518, tile, 2.782, 1.076, 1.609, offset);
     b.box(u, 1.165, 1.608, 0.738, 0.16, 0.026, steel, 1);
     b.box(u, 1.38, 1.604, 0.737, 0.188, 0.021, red, 2);
     b.wheel(u - d * 0.24, 1.946, 1.613, 0.069, 0.026, 0x36393d);

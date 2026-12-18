@@ -3,7 +3,12 @@ import { roofStudios } from './booth.js';
 import { wheelSparks } from './sparks.js';
 import { bodies, makeAtlas, headlights, wheelbase } from './coach.js';
 
+const pitch = 20.25,
+  count = 7,
+  length = pitch * count;
+
 const vertexShader = `
+ uniform float trainFront;
  attribute float kind;
  attribute vec3 base;
  varying vec3 world,local,norm,pigment;
@@ -16,6 +21,14 @@ const vertexShader = `
    norm=mat3(modelMatrix)*normal;
    pigment=base;
    tex=uv;
+   if(kind==4.){
+     // Keep the seat layout fixed on each shared body across origin rebases.
+     float car=floor((trainFront-modelMatrix[3].x)/${pitch}+.5)+step(position.z,0.);
+     vec2 cell=floor(uv*4.);
+     float bay=cell.x+(3.-cell.y)*4.;
+     bay=bay<6.?mod(bay+car,6.):6.+mod(bay+car,2.);
+     tex+=(vec2(mod(bay,4.),3.-floor(bay*.25))-cell)*.25;
+   }
    materialId=kind;
    orientation=modelMatrix[0][0];
    gl_Position=projectionMatrix*viewMatrix*p;
@@ -40,6 +53,7 @@ const fragmentShader = `
    // Derivatives must be taken before the material branches, including at a
    // sub-pixel window edge. Otherwise the implicit mip choice can shimmer.
    vec2 atlasDX=dFdx(tex),atlasDY=dFdy(tex);
+   vec2 footprint=fwidth(local.xy);
    vec3 n=normalize(norm);
    vec3 sight=cameraPosition-world;
    float dist=length(sight);
@@ -78,34 +92,56 @@ const fragmentShader = `
    float yaw=atan(-sun.x,-sun.z)-atan(-ray.x,-ray.z);
    vec2 lookup=vec2(.611939+yaw*.159155+skyPhase,clamp((abs(ray.y)*.65+.08)*1.24,.02,.992));
    vec3 cloudReflection=textureLod(cloudProbe,lookup,2.35-cloudBias).rgb;
-   environment+=smoothstep(.0,.21,horizon)*(cloudReflection-.36)*vec3(.69,.66,.68)*(1.-night*.75);
+   // The azimuth of a vertical reflection is undefined at the zenith.
+   float azimuthWeight=1.-smoothstep(.79,.98,abs(ray.y));
+   environment+=azimuthWeight*smoothstep(.0,.21,horizon)*(cloudReflection-.36)*vec3(.69,.66,.68)*(1.-night*.75);
    float glint=pow(max(0.,dot(ray,sun)),24.);
-   float stream=band(mod(street*1.04+2.,8.55)-4.275,.04,.54+fragmentWidth)*(.27+.73*abs(n.z));
+   float stream=azimuthWeight*band(mod(street*1.04+2.,8.55)-4.275,.04,.54+fragmentWidth)*(.27+.73*abs(n.z));
    float scattered=pow(.5+.5*sin(.499*x+ray.x*2.7),15.);
    float lightLine=band(horizon-.025,.006,.071);
-   environment+=warm*(glint*.76+lightLine*(.19+.23*scattered)+stream*.12+scattered*.092);
+   float scatterStrength=id>3.5&&id<4.5?.036:.092;
+   environment+=warm*(glint*.76+lightLine*(.19+.23*scattered)+stream*.12+scattered*scatterStrength);
    if(id>.5&&id<2.5 || id>5.5&&id<6.5){
-     float gloss=id<1.5?.22:.105;
+     float gloss=id<1.5?.15:.105;
      float shoulder=pow(1.-clamp(abs(ray.y-.16)*1.56,0.,1.),5.);
-     c=mix(c,environment,gloss+edge*.38);
+     // Brushed trim spreads the sky reflection. The lacquer on the flank
+     // retains a narrower reflected band across panel joints and decals.
+     vec3 finish=id<1.5?mix(environment,pale*sky,.42):environment;
+     c=mix(c,finish,gloss+edge*.38);
      c+=sunlight*shoulder*(.07+.10*edge)+pale*sky*.036;
      c+=warm*(.11*glint+.049*stream+.083*scattered);
+     if(id>1.5){
+       float sweep=band(ray.y+.17*(h-1.92)+.009*sin(local.x*3.49),.012,.107+fragmentWidth);
+       c+=pale*abs(n.z)*sweep*(.046+.083*edge)*(1.-.68*night);
+     }
    }
    c*=shadow*(1.-.34*low);
    float streak=random2(vec2(floor(local.x*31.),floor(h*2.7)));
-   c*=1.-fine*(.049*low+.016)*streak;
-   c+=.014*fine*(random2(floor(local.xy*46.))-.5);
+   c*=1.-fine*(.049*low+.016)*streak*(1.-smoothstep(.012,.036,footprint.x));
+   c+=.014*fine*(random2(floor(local.xy*46.))-.5)*(1.-smoothstep(.007,.023,max(footprint.x,footprint.y)));
    if(id>2.5&&id<3.5)c=pigment;
    if(id>3.5&&id<5.5 || id>7.5&&id<8.5){
      vec3 glass=environment*(.61+.28*edge)+vec3(.02,.031,.047);
      glass+=pale*.043*band(h-3.27,.022,.11)+warm*.087*stream;
      glass+=mix(vec3(.033,.051,.081),pale*.15,smoothstep(2.31,3.54,h));
      if(id<4.5){
-       vec3 interior=textureGrad(cabin,tex,atlasDX,atlasDY).rgb;
-       float keyWindow=random2(floor(tex*4.));
-       float transmission=.83+.31*keyWindow-.29*edge;
-       c=interior*transmission+glass*(.27+.32*edge);
-       c+=warm*.039+.084*interior*night;
+       vec2 cell=floor(tex*4.);
+       vec2 pane=fract(tex*4.);
+       float bay=cell.x+(3.-cell.y)*4.;
+       // The view direction bounds both offsets inside the atlas gutter even
+       // at grazing angles. Keep gradients continuous across material IDs.
+       vec2 shift=vec2(v.x*orientation,v.y)*vec2(.041,.035);
+       vec2 wall=(vec2(floor(bay*.5),1.)+pane)*.25;
+       // Filter narrow poles and lights behind glass more than the paint stencils.
+       vec4 nearLayer=textureGrad(cabin,tex-.46*shift,atlasDX*1.5,atlasDY*1.5);
+       vec3 back=textureGrad(cabin,wall-shift,atlasDX*1.65,atlasDY*1.65).rgb;
+       vec3 interior=nearLayer.rgb+(1.-nearLayer.a)*back;
+       float grazing=1.-clamp(dot(n,v),0.,1.);
+       float transmission=(.55+.44*night)*(.86+.21*random2(cell))*(1.-.86*grazing);
+       float dx=abs(pane.x-.5)*2.6;
+       float jamb=bay<6.?.774-dx:.259-abs(dx-.386);
+       float reveal=smoothstep(0.,.085,jamb)*smoothstep(2.26,2.52,h)*(1.-smoothstep(3.21,3.41,h));
+       c=interior*transmission*(.43+.57*reveal)+glass*(.49-.22*night+.46*grazing);
      }else if(id<5.5){
        c=glass*(.86+.14*cloud)+vec3(.01,.015,.029);
        c+=pale*.047*band(h+.16*local.z-3.026,.018,.091)*abs(n.x);
@@ -140,9 +176,6 @@ const liveries = [
   [0.035, 0.423, 1],
   [1, 0.691, 0.048],
 ];
-const pitch = 20.25,
-  count = 7,
-  length = pitch * count;
 
 // A spatial response, in metres, shared by every wheelset. The three
 // wavelengths give broad undulations and a shorter damped component.
@@ -180,6 +213,7 @@ export function createFleet(scene, light, invalidate) {
     ...light,
     arrival,
     route: { value: 0 },
+    trainFront: { value: 0 },
     cabin: { value: atlas },
     livery: { value: new T.Vector3().fromArray(liveries[0]) },
     velocity: { value: 0 },
@@ -220,6 +254,7 @@ export function createFleet(scene, light, invalidate) {
       for (let i = 0; i < count; i++) pose(coaches[i], i, distance);
       studios.update(state, radio.beat ?? light.time.value * 2, radio);
       material.visible = arrival.value > 0;
+      uniforms.trainFront.value = group.position.x;
       material.transparent = arrival.value < 1;
       uniforms.route.value = liveries[index] ? index : 0;
       uniforms.livery.value.fromArray(liveries[uniforms.route.value]);
