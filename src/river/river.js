@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { contactUniforms, createDolphins } from './dolphins.js';
+import { trailLifetime } from './dolphinMotion.js';
 
 // Periodic slopes instead of screen-space grain. Mips progressively remove waves
 // that are too small for a pixel, notably at the opposite bank.
@@ -40,12 +42,43 @@ function waveSlopes() {
   return tex;
 }
 
+// Deep-water dispersion (omega² = g |k|). Displace the near field and use
+// the same analytic derivatives for the mirror, glints and dolphin waterline.
+const surface = `
+  vec3 swell(vec2 p){
+    vec2 world=p+vec2(origin,0.);
+    vec3 kx=vec3(.396,.589,-.363),kz=vec3(.192,-.416,.973);
+    vec3 phase=world.x*kx+world.y*kz-time*vec3(2.078,2.66,3.192);
+    vec3 amp=vec3(.033,.016,.009);
+    vec3 slope=cos(phase)*amp;
+    return vec3(dot(sin(phase),amp),dot(slope,kx),dot(slope,kz))*
+      (1.-smoothstep(54.,104.,distance(p,cameraPosition.xz)));
+  }
+`;
+
+function surfaceGrid() {
+  // Keep the dense patch around the camera and stretch only the outer
+  // rings. The horizon still spans the full 10.4 km of the original plane.
+  const plane = new T.PlaneGeometry(2, 2, 144, 144);
+  plane.rotateX(-Math.PI / 2);
+  const p = plane.attributes.position;
+  const span = (u) => 100 * u + Math.sign(u) * 5100 * Math.pow(Math.max(0, Math.abs(u) * 5 - 4), 5);
+  for (let i = 0; i < p.count; i++) p.setXYZ(i, span(p.getX(i)), 0, span(p.getZ(i)));
+  return plane;
+}
+
 const vertexShader = `
   uniform mat4 mirrorVP;
+  uniform float origin,time;
   varying vec3 pos;
+  varying vec2 gradient;
   varying vec4 projected;
+  ${surface}
   void main(){
     vec4 p=modelMatrix*vec4(position,1.);
+    vec3 wave=swell(p.xz);
+    p.y+=wave.x;
+    gradient=wave.yz;
     pos=p.xyz;
     projected=mirrorVP*p;
     gl_Position=projectionMatrix*viewMatrix*p;
@@ -57,7 +90,9 @@ const fragmentShader = `
   uniform vec3 warm,zenith,haze,sun;
   uniform vec4 ships[3];
   uniform float time,night,waterY,bank,origin;
+  ${contactUniforms}
   varying vec3 pos;
+  varying vec2 gradient;
   varying vec4 projected;
   vec3 layer(vec2 uv){return texture2D(ripples,uv).rgb*2.-1.;}
   float sq(float x){return x*x;}
@@ -91,7 +126,33 @@ const fragmentShader = `
     vec3 c=layer((st+vec2(-st.y,st.x)*.31)/vec2(39.,16.)+time*vec2(.008,-.013)+b.xy*.002);
     vec3 f=layer(st/vec2(17.,8.4)-time*vec2(.01,-.029)+b.xy*.005);
     vec2 waves=(.56*a.xy+.79*b.xy+.67*c.xy+.52*f.xy)*vec2(.59,1.);
-    vec2 ripple=waves*axes;
+    vec2 ripple=waves*axes-gradient*12.;
+    float spray=0.;
+    if(impactCount>0 && d<152.){
+      for(int i=0;i<impactCount;i++){
+        vec4 hit=impacts[i];
+        vec2 q=p-hit.xy;
+        if(dot(q,q)>49.)continue;
+        float age=hit.z;
+        float strength=abs(hit.w)*smoothstep(0.,.18,age)*(1.-smoothstep(.2,${trailLifetime},age));
+        float r=length(q);
+        float front=r-.25-2.14*age+.09*b.z;
+        float ring=exp(-abs(front)*1.84)*strength;
+        float phase=front*8.6;
+        ripple+=q/max(r,.001)*ring*(.86*cos(phase)+.29*sin(phase*1.65));
+        // Aerated water spreads out behind the impact, with a broken rim
+        // and a short streak along the direction of travel.
+        vec2 dir=travelDir[i];
+        float along=dot(q,dir);
+        float across=dot(q,vec2(-dir.y,dir.x));
+        float churn=length(vec2((along-.67*age)*.49,across));
+        float foam=1.-smoothstep(.08,.51+age*.63,churn+.13*b.z+.225*f.z);
+        float bubbles=clamp(.65+.58*f.z+.43*c.z,0.,1.);
+        float stream=exp(-abs(across+.14*c.z)*3.2)*smoothstep(-.3,.28,along)*
+          (1.-smoothstep(0.,2.+age*2.7,along));
+        spray+=bubbles*(strength*(foam*1.31+stream*.73)+ring*(.39+.32*sin(phase)));
+      }
+    }
     float eddy=contact*sin(7.*wall-2.6*time+b.z*2.);
     ripple+=.19*eddy*normalize(pier+vec2(.0001));
     vec3 N=normalize(vec3(.039*ripple.x,1.,.039*ripple.y));
@@ -113,8 +174,7 @@ const fragmentShader = `
     vec3 deep=mix(vec3(.047,.132,.155),vec3(.023,.055,.093),night)+.076*zenith;
     float modulation=clamp(.24*a.z+.32*b.z+.18*c.z+.26*ripple.y,-1.,1.);
     deep*=1.+.27*modulation;
-    float bank=smoothstep(95.,360.,d);
-    deep=mix(deep,haze*.52,.31*bank);
+    deep=mix(deep,haze*.52,.31*smoothstep(95.,360.,d));
     vec3 result=mix(deep,mirror*vec3(.94,.955,.985),.37+.53*fresnel);
     float crest=smoothstep(.18,.84,abs(ripple.y)+.16*c.z);
     result+=.036*modulation*(1.-.36*night);
@@ -168,6 +228,8 @@ const fragmentShader = `
         result+=foam*(.85+.36*f.z)*(1.-smoothstep(18.,144.,travel))*mix(vec3(.48,.46,.43),vec3(.18,.24,.31),night);
       }
     }
+    vec3 froth=mix(vec3(.74,.87,.93),warm,.24)*(1.-.56*night);
+    result=mix(result,froth,min(.92,spray));
     gl_FragColor=vec4(result,1.);
   }
 `;
@@ -181,9 +243,13 @@ export function createRiver(scene, light, wakes) {
   target.texture.name = 'River reflection';
   const mirror = new T.PerspectiveCamera(),
     vp = new T.Matrix4(),
+    clip = new T.Vector4(),
+    corner = new T.Vector4(),
+    dolphins = createDolphins(scene, light, wakes[2], surface),
     waves = waveSlopes();
   const uniforms = {
     ...light,
+    ...dolphins.contacts,
     planar: { value: target.texture },
     ships: { value: wakes },
     mirrorVP: { value: vp },
@@ -195,8 +261,7 @@ export function createRiver(scene, light, wakes) {
     uniforms,
     toneMapped: false,
   });
-  const geometry = new T.PlaneGeometry(10400, 10400);
-  geometry.rotateX(-Math.PI / 2);
+  const geometry = surfaceGrid();
   const water = new T.Mesh(geometry, material);
   water.position.y = light.waterY.value;
   water.name = 'River';
@@ -209,10 +274,12 @@ export function createRiver(scene, light, wakes) {
       o.visible = false;
     }
   }
-  function reflect(renderer, camera, width, height) {
-    const y = (water.position.y = light.waterY.value);
+  function reflect(renderer, camera, width, height, route = light.time.value) {
+    const y = light.waterY.value;
+    dolphins.update(route);
     camera.updateWorldMatrix(true, false);
     mirror.position.setFromMatrixPosition(camera.matrixWorld);
+    water.position.set(mirror.position.x, y, mirror.position.z);
     mirror.position.y = 2 * y - mirror.position.y;
     const q = camera.quaternion;
     mirror.quaternion.set(-q.x, q.y, -q.z, q.w);
@@ -232,8 +299,26 @@ export function createRiver(scene, light, wakes) {
     e[8] *= 0.92;
     e[5] *= sy;
     e[9] = 1 - 0.13 * sy;
-    mirror.projectionMatrixInverse.copy(proj).invert();
     mirror.updateMatrixWorld(true);
+    // Oblique near plane in mirror space. Keep the troughs but exclude the
+    // submerged hull and foundations from the reflected image.
+    const m = mirror.matrixWorld.elements;
+    clip.set(m[1], m[5], m[9], m[13] - y + 0.06);
+    corner.set(
+      (Math.sign(clip.x) + e[8]) / e[0],
+      (Math.sign(clip.y) + e[9]) / e[5],
+      -1,
+      (1 + e[10]) / e[14]
+    );
+    const spanToWater = clip.dot(corner);
+    if (spanToWater > 1e-5) {
+      clip.multiplyScalar(2 / spanToWater);
+      e[2] = clip.x;
+      e[6] = clip.y;
+      e[10] = clip.z + 1;
+      e[14] = clip.w;
+    }
+    mirror.projectionMatrixInverse.copy(proj).invert();
     vp.multiplyMatrices(proj, mirror.matrixWorldInverse);
     const ratio = Math.min(0.54, 1232 / Math.max(1, width));
     // Horizon drifts as the camera travels. Keep the allocation stable until the viewport resizes.
@@ -259,6 +344,7 @@ export function createRiver(scene, light, wakes) {
   return {
     reflect,
     dispose() {
+      dolphins.dispose();
       scene.remove(water);
       geometry.dispose();
       material.dispose();

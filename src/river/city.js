@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { buildLandmarks, skylineHeight } from './landmarks.js';
 
 // Raw atlas channels: diffuse wall, specular glass, room lighting.
 // Sampling a mip chain avoids flicker as individual floors go below one pixel.
@@ -64,6 +65,9 @@ function facadeAtlas(random) {
 const bankProjection = `
 attribute float station;
 uniform float time,bank,distant;
+float atSeam(float x){
+  return smoothstep(655.,822.,abs(x-position.x+station-cameraPosition.x));
+}
 float onBank(vec4 data){
   if(data.w!=0.)return cameraPosition.x+mod(time*data.w+data.z+122.-bank,1664.)-832.;
   if(station< -15000.)return cameraPosition.x;
@@ -83,6 +87,9 @@ void main(){
   vWorld=p;
   vFace=normal;
   vInfo=info;
+  // Lose the silhouette in the distance before a whole lot wraps to the
+  // other end of the river. Use the same bank offset in the mirror pass.
+  if(info.x>2.5)vInfo.w=atSeam(p.x);
   vUV=uv;
   vTone=tone;
   gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
@@ -108,7 +115,30 @@ void main(){
   float backlight=pow(max(0.,dot(reflect(-v,n),sun)),28.);
   vec3 hazeColor=mix(haze*vec3(.75,.81,.94),haze,directSun*.82);
   float air=1.-exp(-.00092*max(0.,d-105.)*(1.15-.27*alt));
-  if(vInfo.x>1.5){
+  if(vInfo.x>2.5){
+    // Pale stone, brick and iron pick up diffuse sky on the shaded bank.
+    // Floodlights follow the same twilight envelope as the quay.
+    if(vInfo.w>0.){
+      float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+      if(grain<vInfo.w)discard;
+    }
+    float flood=vInfo.y*lamps;
+    base=vTone*(sky*(.81+.24*n.y+.27*n.x)+warm*side*.68+vec3(.16,.15,.13));
+    base+=vTone*vec3(1.,.79,.54)*flood*(.84+.16*n.x);
+    if(vInfo.z<0.){
+      // Mortar courses resolve only in a close shot.
+      float line=abs(fract(vWorld.y*1.6)-.5);
+      base*=1.-.19*smoothstep(.35,.5,line)*(1.-smoothstep(.15,.55,fwidth(vWorld.y)));
+    }else if(vInfo.z>0.){
+      vec3 tiles=texture2D(facades,vUV).rgb;
+      vec3 glass=mix(sky,hazeColor,.33+.21*n.x+.24*alt);
+      glass+=warm*(.62*backlight+.035)*(1.-night);
+      glass*=.82+.24*n.x+.18*alt;
+      glass+=vInfo.z*vec3(.014,.032,.056)*(1.-night);
+      base=mix(base*(.52+.67*tiles.r),glass*(.49+.43*vInfo.z),tiles.g);
+      base+=tiles.b*vec3(.92,.8,.63)*(.07+.73*lamps);
+    }
+  }else if(vInfo.x>1.5){
     float rim=max(0.,dot(n,sun));
     base=vec3(.041,.062,.07)+vTone*(.16+.21*rim+.16*n.y);
   }else if(vInfo.x>.5){
@@ -163,6 +193,7 @@ const lightVertex = `
     gl_PointSize=clamp(span,3.,42.);
     gl_Position=projected;
     vLight=tone*clamp(span/3.,.14,1.)*exp(-d*.00069)*(.12+.76*lamps+.42*night);
+    if(info.y>0.)vLight*=1.-atSeam(p.x);
   }`;
 const lightFragment = `
 varying vec3 vLight;
@@ -202,10 +233,10 @@ export function createCity(scene, light) {
   }
   const facades = facadeAtlas(random);
   const uniforms = { ...light, facades: { value: facades }, focal: { value: 940 } };
-  const lamp = (x, y, z, diameter, c = amber, phase = 0, speed = 0) => {
+  const lamp = (x, y, z, diameter, c = amber, phase = 0, speed = 0, landmark = 0) => {
     lp.push(x, y, z);
     lt.push(...c);
-    li.push(diameter, 0, phase, speed);
+    li.push(diameter, landmark, phase, speed);
   };
   const wall = (x0, z0, x1, z1, y, h, c, style = -1, phase = 0, speed = 0) => {
     const start = pos.length / 3,
@@ -278,6 +309,10 @@ export function createCity(scene, light) {
   }
 
   function district(x, z, w, h, d, repeat = false) {
+    if (repeat) {
+      h = skylineHeight(x, z, w, h, d);
+      if (!h) return;
+    }
     const c = [bronze, gray, slate, [0.67, 0.53, 0.42], [0.37, 0.35, 0.37]][
       Math.floor(random() * 5)
     ];
@@ -328,76 +363,48 @@ export function createCity(scene, light) {
     }
   }
 
-  function landmark(x, z, w, h, kind) {
-    if (x > -400) h *= 0.81;
-    const offset = base + h;
-    const c = kind % 2 ? slate : bronze;
-    if (kind === 1) {
-      for (let j = 0; j < 4; j++) {
-        const a = 1 - j * 0.15;
-        const y = base + h * [0, 0.61, 0.8, 0.93][j];
-        const dy = h * [0.61, 0.19, 0.13, 0.07][j];
-        block(x, y, z, w * a, dy, w * a * 0.78, c, 2);
-        block(x, y + dy - 0.62, z, w * a + 0.81, 0.75, w * a * 0.78 + 0.63, bronze);
-        if (j === 2)
-          block(
-            x,
-            y + dy - 1.6,
-            z,
-            w * a + 0.45,
-            0.62,
-            w * a * 0.78 + 0.47,
-            [0.89, 0.64, 0.34],
-            -2
-          );
-      }
-      block(x, offset, z, 1.3, 5, 1.3, bronze);
-      block(x, offset + 5, z, 0.74, 12, 0.73, gray);
-      lamp(x, offset + 17, z, 5.6, red);
-    } else if (kind === 2) {
-      const s = 8;
-      prism(x, base, z, w * 0.55, h, s, gray, 1);
-      prism(x, offset, z, w * 0.56, 2.1, s, slate);
-      prism(x, offset + 2.1, z, w * 0.556, 0.5, s, [0.97, 0.78, 0.62], -2);
-      prism(x, offset + 2.6, z, w * 0.46, 3.5, s, dark);
-      lamp(x, offset + 6.2, z, 4.9, red);
-    } else {
-      const k = kind === 3 ? 0.85 : 0.56;
-      block(x, base, z, w * 0.65, h, w * 0.85, c, 1);
-      block(x + w * 0.4, base, z, w * 0.42, h * k, w * 0.94, gray, 3);
-      block(x, offset, z, w * 0.56, 2.5, w * 0.63, slate);
-      for (const m of [-1, 1]) {
-        block(x + m * 0.32 * w, base, z + w * 0.425, 0.68, h, 0.9, gray);
-        if (kind === 3)
-          block(
-            x + m * 0.32 * w,
-            base + h * 0.6,
-            z + w * 0.426 + 0.49,
-            0.36,
-            h * 0.4,
-            0.26,
-            [0.94, 0.76, 0.53],
-            -2
-          );
-      }
-      if (kind === 3) lamp(x, offset + 2.6, z, 5.8, red);
+  // Distant offices on the bend use parallax instead of the repeating bank.
+  prism(-891, base, 113, 19.8, 82, 8, gray, 1);
+  prism(-891, base + 82, 113, 20.2, 2.1, 8, slate);
+  lamp(-891, base + 85, 113, 4.9, red);
+  anchor();
+  district(-861, 61, 44, 71, 37);
+
+  // Append flat-shaded panels to the existing mesh. Both the main and
+  // mirrored cameras see the same geometry, including the open arcades.
+  const normal = new T.Vector3(),
+    edge = new T.Vector3(),
+    origin = new T.Vector3();
+  function face([r, g, b, flood, glass = 0], ...points) {
+    const start = pos.length / 3;
+    origin.fromArray(points[0]);
+    edge.fromArray(points[1]).sub(origin);
+    normal.fromArray(points[2]).sub(origin);
+    normal.crossVectors(edge, normal).normalize();
+    const width = Math.min(484, edge.length() * (glass > 0.5 ? 19 : 14));
+    const offset = Math.floor(Math.abs(origin.x * 17 + origin.z * 41) % (490 - width));
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      pos.push(...p);
+      norm.push(normal.x, normal.y, normal.z);
+      tone.push(r, g, b);
+      info.push(3, flood, glass, 0);
+      // One office tile, with floors aligned across adjacent stepped wings.
+      uv.push(
+        (522 + offset + (i === 1 || i === 2 ? width : 0)) / 2048,
+        (520 + (p[1] - base) * 4.2) / 2048
+      );
     }
-    anchor(z < -160 ? x : undefined);
+    indices.push(start, start + 1, start + 2);
+    if (points.length === 4) indices.push(start, start + 2, start + 3);
   }
-  // Low left horizon under the titles, with two distinct groups of crown silhouettes.
-  landmark(-891, 113, 36, 82, 2);
-  landmark(-861, 61, 44, 71, 0);
-  landmark(-714, -205, 45, 72, 0);
-  landmark(-699, -259, 37, 80, 1);
-  landmark(-640, -244, 27, 69, 3);
-  landmark(-613, -310, 27, 63, 2);
-  landmark(-252, -418, 38, 61, 2);
-  landmark(-212, -390, 27, 75, 3);
-  landmark(-196, -427, 32, 89, 0);
-  landmark(-159, -471, 37, 71, 1);
-  landmark(65, -405, 28, 63, 2);
-  landmark(103, -437, 33, 69, 3);
-  landmark(237, -495, 33, 73, 0);
+  buildLandmarks({
+    base,
+    face,
+    anchor,
+    lamp: (x, y, z, size, color) => lamp(x, y, z, size, color, 0, 0, 1),
+  });
+
   // Embankment, coping, service wall, access lights and waterside road.
   const quay = -170;
   block(-165, -19, quay - 128, 2190, 13.16, 256, slate);

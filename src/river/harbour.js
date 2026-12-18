@@ -209,7 +209,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     orb.quaternion.copy(camera.quaternion);
     orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
-    river.reflect(renderer, camera, w, h);
+    river.reflect(renderer, camera, w, h, t);
     post.render(scene, camera, s.focus);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
       firstFrame = true;
