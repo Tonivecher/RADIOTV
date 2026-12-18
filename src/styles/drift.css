@@ -75,7 +75,7 @@
     opacity 0.42s ease,
     visibility 0s 0.42s;
 }
-.drift-stage :is(button, input, .drift-panel) {
+.drift-stage :is(button, input, a, .drift-panel) {
   pointer-events: auto;
 }
 .drift-stage button {
@@ -104,7 +104,7 @@
 .drift-stage button:is(:hover, :focus-visible, [aria-expanded='true']):not(:disabled) {
   color: var(--glow);
 }
-.drift-stage :is(button, input):focus-visible {
+.drift-stage :is(button, input, a):focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 3px;
   border-radius: 6px;
@@ -474,6 +474,42 @@
 .drift-menu > button {
   border-top: 1px solid var(--line);
 }
+.drift-menu__credit {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: inherit;
+}
+.drift-menu__credit .creator-credit__handle {
+  color: var(--glow);
+}
+.drift-menu__credit .creator-credit__arrow {
+  margin-left: auto;
+}
+.drift-credit {
+  position: absolute;
+  right: 0;
+  bottom: -24px;
+  font-size: 11.5px;
+  letter-spacing: 0.015em;
+  color: #f4e8d2;
+  opacity: 0.64;
+  text-shadow: 0 1px 6px #070916d0;
+  transition: opacity 0.24s ease;
+}
+.drift-credit .creator-credit__handle {
+  color: var(--glow);
+}
+.drift-credit:hover,
+.drift-credit:focus-visible {
+  opacity: 1;
+}
 .drift-panel .drift-option i {
   width: 28px;
   height: 16px;
@@ -603,6 +639,9 @@
   .drift-bottom {
     bottom: max(3.65%, calc(env(safe-area-inset-bottom) + 10px));
   }
+  .drift-credit {
+    display: none;
+  }
 }
 @media (max-height: 520px) and (orientation: landscape) {
   .drift-header {
@@ -644,6 +683,9 @@
   }
   .drift-panel {
     max-height: calc(100dvh - 69px);
+  }
+  .drift-credit {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

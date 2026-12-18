@@ -118,11 +118,11 @@ export const CHANNEL_TRANSLATIONS: Record<
 > = {
   en: {
     'ch-main': {
-      name: 'Main',
+      name: 'Terrace',
       description: 'Deep-tech and tech with a steady groove.',
       genreTags: ['deep-tech · tech · deep', 'minimal tech', 'steady groove'],
-      portalEyebrow: '01 · MAIN',
-      portalTitle: 'MAIN',
+      portalEyebrow: '01 · TERRACE',
+      portalTitle: 'TERRACE',
     },
     'ch-deep': {
       name: 'Deep',
@@ -141,11 +141,11 @@ export const CHANNEL_TRANSLATIONS: Record<
   },
   ru: {
     'ch-main': {
-      name: 'Основной',
+      name: 'Terrace',
       description: 'Deep-tech и tech. Ровный ход.',
       genreTags: ['deep-tech · tech · deep', 'minimal tech', 'ровный ход'],
-      portalEyebrow: '01 · ОСНОВНОЙ',
-      portalTitle: 'ОСНОВНОЙ',
+      portalEyebrow: '01 · TERRACE',
+      portalTitle: 'TERRACE',
     },
     'ch-deep': {
       name: 'Deep',
@@ -212,7 +212,7 @@ export const UI_STRINGS = {
   en: {
     pageTitle: 'ToniVecherRadio · Car 4:20 — Live Deep-Tech & Deep House Radio',
     metaDescription:
-      'Listen to ToniVecherRadio 24/7 across Main, Deep, and DeepTech channels. Blind deep-tech and deep house sets with a 10-band DSP EQ, waveform markers, and chat.',
+      'Listen to ToniVecherRadio 24/7 across Terrace, Deep, and DeepTech channels. Blind deep-tech and deep house sets with a 10-band DSP EQ, waveform markers, and chat.',
     carTag: 'Car 4:20',
     startupCrash: 'Could not open the radio. Reload the page and try again.',
     retryLoad: 'Retry loading',
@@ -473,7 +473,7 @@ export const UI_STRINGS = {
   ru: {
     pageTitle: 'ToniVecherRadio · Вагон 4:20 — Deep-Tech и Deep House радио 24/7',
     metaDescription:
-      'Слушай ToniVecherRadio 24/7: три канала Main, Deep и DeepTech без треклистов, 10-полосный DSP-эквалайзер, отметки на волне и живой чат.',
+      'Слушай ToniVecherRadio 24/7: три канала Terrace, Deep и DeepTech без треклистов, 10-полосный DSP-эквалайзер, отметки на волне и живой чат.',
     carTag: 'Вагон 4:20',
     startupCrash: 'Не удалось открыть радио. Попробуйте загрузить страницу ещё раз.',
     retryLoad: 'Повторить загрузку',

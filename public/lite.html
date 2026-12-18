@@ -21,11 +21,11 @@
       <p class="station">
         <span id="status" role="status">Connecting...</span><span id="code"></span>
       </p>
-      <h1 id="title">Main</h1>
+      <h1 id="title">Terrace</h1>
       <p id="genre">Minimal tech</p>
       <div id="dial" aria-hidden="true"><div></div></div>
       <div id="channels" role="group" aria-label="Channels">
-        <button type="button" data-channel="ch-main" aria-pressed="true">Main</button>
+        <button type="button" data-channel="ch-main" aria-pressed="true">Terrace</button>
         <button type="button" data-channel="ch-deep" aria-pressed="false">Deep</button>
         <button type="button" data-channel="ch-afterglow" aria-pressed="false">DeepTech</button>
       </div>
@@ -61,6 +61,17 @@
       <audio id="audio" preload="none"></audio>
       <noscript><audio controls preload="none" src="/api/radio/stream/ch-main"></audio></noscript>
     </main>
-    <footer><span id="edition">Lite</span><a id="full" href="/">Full version ↗</a></footer>
+    <footer>
+      <span id="edition">Lite</span>
+      <a
+        class="credit"
+        href="https://t.me/ai_Nickolai"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Created by @ai_Nickolai on Telegram"
+        ><span>created by</span> <strong>@ai_Nickolai</strong></a
+      >
+      <a id="full" href="/">Full version ↗</a>
+    </footer>
   </body>
 </html>

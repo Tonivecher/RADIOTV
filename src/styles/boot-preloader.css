@@ -291,15 +291,19 @@
 }
 .moscow-intro__error p { margin: 0; }
 .moscow-intro__error button { min-height: 40px; text-decoration: underline; }
-.metro-signature {
+.metro-signature,
+.metro-signature.creator-credit {
   position: absolute;
   bottom: var(--bottom);
   right: var(--edge);
-  display: grid;
+  display: inline-flex;
   align-items: center;
   min-height: 44px;
   color: #fff0dfdf;
   text-decoration: none;
+}
+.metro-signature .creator-credit__handle {
+  color: #ffe4bb;
 }
 .metro-track {
   position: absolute;
@@ -517,6 +521,7 @@
     translate: 0;
     bottom: max(0px, env(safe-area-inset-bottom));
     min-height: 44px;
+    font-size: 12px;
   }
   .moscow-intro .moscow-intro__corner-actions {
     left: 50%;

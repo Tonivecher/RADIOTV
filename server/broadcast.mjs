@@ -5,8 +5,8 @@ const UPCOMING_SCHEDULE_SLOTS = 4;
 export const CHANNELS = {
   'ch-main': {
     id: 'ch-main',
-    name: 'Основной',
-    title: 'Основной эфир',
+    name: 'Terrace',
+    title: 'Terrace',
     subtitle: 'Deep-tech и tech',
     frequency: '',
     mhz: '',

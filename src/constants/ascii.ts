@@ -137,10 +137,10 @@ export const ASCII_CHANNEL_PROFILES: Record<string, AsciiChannelProfile> = {
 
 const CHANNEL_PORTAL_COPY: Record<string, ChannelPortalCopy> = {
   'ch-main': {
-    eyebrow: '01 · MAIN',
+    eyebrow: '01 · TERRACE',
     title: 'MAIN',
     tagline: 'Deep-tech and tech. Steady groove.',
-    skipLabel: 'Main',
+    skipLabel: 'Terrace',
     accentHex: '#e7bb94',
     secondaryHex: '#b8c6ad',
     bgHex: '#1a1612',

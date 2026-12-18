@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
+import { CreatorCredit } from './CreatorCredit';
 
 export function createWaveInput() {
   return { x: 0, y: 0, depth: 0, held: false, motion: 0, tap: 0, release: 0 };
@@ -223,6 +224,7 @@ export function VinylPlayground({
         </div>
       </div>
       {showHint && <div className="wave-hint" aria-hidden="true">{t.waves.hint}</div>}
+      <CreatorCredit className="wave-credit" />
     </div>
   );
 }

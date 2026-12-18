@@ -265,7 +265,7 @@ try {
     }
     await pageA.locator('.drift-stage').waitFor();
     assert.equal(await active.getAttribute('data-view'), 'panorama');
-    assert.equal(await pageA.locator('.drift-channel[aria-pressed="true"]').innerText(), 'Main');
+    assert.equal(await pageA.locator('.drift-channel[aria-pressed="true"]').innerText(), 'Terrace');
     assert(await pageA.evaluate(() => [...document.querySelectorAll('audio')].every(a => a.paused)));
   });
 

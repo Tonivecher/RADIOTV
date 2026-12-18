@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 import { RadioMark } from '../RadioMark';
+import { CREATOR_HANDLE, CREATOR_TELEGRAM_URL } from '../CreatorCredit';
 import { createMetroLights } from './metroLights';
 
 export type FrameLoad = { loaded: number; failed: number; total: number };
@@ -19,7 +20,7 @@ export interface MetroHeroProps {
   scrollHint?: string;
   scrollSubHint?: string;
   tagline?: string;
-  signature?: { name: string; url: string } | false;
+  signature?: { prefix?: string; name: string; url: string } | false;
   /** Total input distance (px) needed to scrub the full sequence. */
   scrubDistance?: number;
   touchScrubDistance?: number;
@@ -47,8 +48,9 @@ const DEFAULT_MOBILE_FRAMES_BASE = '/media/metro-frames/mobile';
 const DEFAULT_DESKTOP_COUNT = 64;
 const DEFAULT_MOBILE_COUNT = 48;
 const DEFAULT_SIGNATURE = {
-  name: 'tonivecher.online',
-  url: 'https://radio.tonivecher.online',
+  prefix: 'created by',
+  name: CREATOR_HANDLE,
+  url: CREATOR_TELEGRAM_URL,
 };
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
@@ -675,8 +677,23 @@ export default function MetroHero({
           ) : <div className="moscow-intro__scroll-pill">{cue}</div>)}
         </div>
         {signature && (
-          <a className="metro-signature" href={signature.url} target="_blank" rel="noopener noreferrer">
-            {signature.name}
+          <a
+            className="metro-signature creator-credit"
+            href={signature.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={
+              signature.prefix
+                ? `${signature.prefix} ${signature.name} on Telegram`
+                : signature.name
+            }
+          >
+            {signature.prefix && (
+              <>
+                <span className="creator-credit__prefix">{signature.prefix}</span>{' '}
+              </>
+            )}
+            <span className="creator-credit__handle">{signature.name}</span>
           </a>
         )}
         <div className="metro-track" aria-hidden="true"><div ref={progressBarRef} /></div>

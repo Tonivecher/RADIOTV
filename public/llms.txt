@@ -7,10 +7,11 @@
 - English (default): https://radio.tonivecher.online/
 - Russian: https://radio.tonivecher.online/?lang=ru
 - Publisher: https://tonivecher.online
+- Creator: [@ai_Nickolai](https://t.me/ai_Nickolai)
 
 ## Live 24/7 Channels
 
-- **Main** (`ch-main`): Deep-tech and tech with a steady groove.
+- **Terrace** (`ch-main`): Deep-tech and tech with a steady groove.
 - **Deep** (`ch-deep`): Deep house and warm low end, unhurried.
 - **DeepTech** (`ch-afterglow`): Late-night deep tech, darker and heavier.
 

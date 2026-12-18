@@ -9,6 +9,7 @@ import { formatTimecode } from '../utils/pow';
 import { safeStorage } from '../utils/storage';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { RadioMark } from './RadioMark';
+import { CreatorCredit } from './CreatorCredit';
 import '../styles/drift.css';
 
 const icons = {
@@ -549,6 +550,7 @@ export function DriftStage(p: Props) {
                   onChange={(e) => p.onVolume(+e.target.value)}
                 />
               </label>
+              <CreatorCredit className="drift-menu__credit" showArrow />
             </section>
           )}
         </header>
@@ -658,6 +660,7 @@ export function DriftStage(p: Props) {
               </button>
             </div>
           </div>
+          <CreatorCredit className="drift-credit" />
         </div>
       </div>
       {clean && (

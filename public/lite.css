@@ -88,6 +88,27 @@ footer a {
   display: flex;
   align-items: center;
 }
+footer a.credit {
+  gap: 0.35em;
+  text-decoration: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+footer a.credit span {
+  opacity: 0.72;
+}
+footer a.credit strong {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 4px;
+  transition: text-decoration-color 0.2s ease;
+}
+footer a.credit:hover strong,
+footer a.credit:focus-visible strong {
+  text-decoration-color: currentColor;
+}
 :is(button, a):focus-visible {
   outline: 2px solid var(--paper);
   outline-offset: 3px;

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { PauseSignalIcon, PlaySignalIcon, VolumeDspIcon } from './icons/RadioIcons';
+import { CreatorCredit } from './CreatorCredit';
 
 interface Props {
   playing: boolean;
@@ -42,6 +43,7 @@ export function RecordView({ playing, channel, volume, onVolume, onToggle, onClo
           onChange={event => onVolume(event.currentTarget.valueAsNumber)} />
         <span>{volume}%</span>
       </div>
+      <CreatorCredit className="record-view__credit" />
     </dialog>
   );
 }

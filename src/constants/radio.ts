@@ -45,7 +45,7 @@ export const EMPTY_STATE: RadioStatePayload = {
 
 export const CHANNEL_COPY: Record<string, { name: string; description: string }> = {
   'ch-main': {
-    name: 'Main',
+    name: 'Terrace',
     description: 'Deep-tech and tech. Steady groove.',
   },
   'ch-deep': {

@@ -5,7 +5,7 @@
   const query = new URLSearchParams(location.search);
   const copy = {
     en: {
-      names: ['Main', 'Deep', 'DeepTech'],
+      names: ['Terrace', 'Deep', 'DeepTech'],
       status: {
         loading: 'Connecting...',
         ready: 'Live radio',
@@ -23,7 +23,7 @@
       channels: 'Channels',
     },
     ru: {
-      names: ['Основной', 'Deep', 'DeepTech'],
+      names: ['Terrace', 'Deep', 'DeepTech'],
       status: {
         loading: 'Подключаемся...',
         ready: 'Прямой эфир',

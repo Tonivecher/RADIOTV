@@ -9,6 +9,7 @@ import { LanguageSwitcher } from './LanguageSwitcher';
 import { LiveBeaconIcon } from './icons/RadioIcons';
 import { LiveEtherChat } from './LiveEtherChat';
 import { RadioMark } from './RadioMark';
+import { CreatorCredit } from './CreatorCredit';
 import { BackgroundMotionControl, MagneticMark } from './SpatialMotion';
 import { StationWordmark } from './StationWordmark';
 import { LinkLadder } from './living/LinkLadder';
@@ -231,6 +232,8 @@ export function StudioLayer({
           </MagneticMark>
           <span className="radio-footer__wordmark">ToniVecherRadio</span>
           <span>{t.carTag}</span>
+          <span className="radio-footer__sep" aria-hidden="true">·</span>
+          <CreatorCredit className="radio-footer__credit" showArrow />
         </footer>
 
         <FloatingMiniDock

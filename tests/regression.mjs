@@ -942,7 +942,7 @@ test('SEO static crawlability assets and OG image are served with proper MIME ty
   assert(llms.headers.get('content-type')?.startsWith('text/plain'));
   const llmsText = await llms.text();
   assert(llmsText.includes('ToniVecherRadio'));
-  assert(llmsText.includes('Main'));
+  assert(llmsText.includes('Terrace'));
   assert(llmsText.includes('Deep'));
   assert(llmsText.includes('DeepTech'));
 

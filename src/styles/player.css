@@ -320,6 +320,18 @@ html:has(.record-view[open]) { overflow: hidden; }
   backdrop-filter: blur(14px);
 }
 .record-view__top button { min-height: 44px; }
+.record-view__credit {
+  align-self: flex-end;
+  font-size: 12px;
+  color: var(--text-secondary);
+  opacity: 0.72;
+  min-height: 32px;
+  align-items: center;
+}
+.record-view__credit:hover,
+.record-view__credit:focus-visible {
+  opacity: 1;
+}
 .record-view__transport { align-self: center; padding: 9px 22px 9px 9px; font-size: 13px; }
 .record-view__play {
   display: grid;
