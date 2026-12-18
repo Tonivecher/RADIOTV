@@ -49,7 +49,7 @@
   <img src="./assets/readme/architecture.svg" width="100%" alt="Схема тракта сигнала ToniVecherRadio: очистка аудио и генерация волны на сервере, часы вещания с SQLite WAL и SSE, клиентский Web Audio DSP и LivePhaseLock">
 </p>
 
-- **Сервер (`server/`)** написан на чистом Node.js (`v26.5.0`) без внешних npm-зависимостей в рантайме. Использует встроенные `node:http`, `node:sqlite`, `node:crypto` и вызовы `ffmpeg`/`ffprobe`.
+- **Сервер (`server/`)** написан на Node.js без внешних npm-зависимостей в рантайме. Использует встроенные `node:http`, `node:sqlite`, `node:crypto` и вызовы `ffmpeg`/`ffprobe`.
 - **Клиент (`src/`)** собран на React 19, TypeScript 5.7, Vite 6 и Tailwind CSS 4. Двухконтурный аудиотракт (`src/hooks/useAudioTransport.ts`) держит основной `<audio>` на прямом системном выходе `AVPlayer` для непрерывного воспроизведения при заблокированном экране iPhone (Lock Screen / `MediaSession`), а при включении 10-полосного эквалайзера бесшовно переключается на Web Audio DSP (`src/audio/dspEngine.ts`) с автоматическим возвратом на прямой тракт при сворачивании вкладки.
 
 <details>
@@ -68,7 +68,7 @@
 
 ## Быстрый старт
 
-Понадобятся Node.js 26+ (с поддержкой `node:sqlite`), а также `ffmpeg` и `ffprobe` в `PATH`, `/opt/homebrew/bin` или `/usr/local/bin`.
+Понадобятся Node.js 22.22.1 или новее (с поддержкой `node:sqlite`), а также `ffmpeg` и `ffprobe` в `PATH`, `/opt/homebrew/bin` или `/usr/local/bin`.
 
 1. Установите зависимости и соберите фронтенд в `dist/`:
 
@@ -102,7 +102,8 @@ npm run dev
 | `npm run dev` | Запуск Vite dev-сервера на порту `5173` |
 | `npm run typecheck` | Проверка типов TypeScript (`tsc --noEmit`) |
 | `npm run build` | Проверка типов и сборка фронтенда в `dist/` |
-| `npm test` | Полный прогон `tests/run.mjs` во временной директории |
+| `npm test` | Серверные тесты на временных данных. Playwright запускается, если он доступен |
+| `npm run check:local` | Сборка, тесты сценариев, сервера и бота с заглушками, без браузера |
 
 ### Переменные окружения
 
@@ -115,16 +116,18 @@ npm run dev
 | `RADIOTV_DATA_DIR` | `./server` | Каталог с базой `radiotv.sqlite` и подкаталогом `sets/` |
 | `RADIOTV_SETS_DIRS` | `<RADIOTV_DATA_DIR>/sets` | Каталоги с аудиосетами через `:` (на Windows `;`) |
 | `RADIOTV_AUDIO_CACHE` | `/var/cache/radiotv/audio` | Каталог кеша пересобранных аудиофайлов без метаданных |
-| `RADIOTV_SECRET` | из `server/.secret` | Ключ подписи токенов (от 32 символов); при отсутствии генерируется в `server/.secret` |
+| `RADIOTV_SECRET` | из `<RADIOTV_DATA_DIR>/.secret` | Ключ подписи токенов от 32 символов. Без значения в окружении сервер ищет ключ в каталоге данных, затем в прежнем `server/.secret`. Если обоих файлов нет, создаёт ключ в каталоге данных |
 | `RADIOTV_TRUSTED_PROXIES` | пусто | Доверенные IP прокси через запятую для разбора `X-Forwarded-For` |
 | `RADIOTV_PREVIEW_API` | пусто | Прокси `/api` для `vite dev`; включает read-only режим (блокирует мутирующие методы) |
+
+При обновлении сервера включите [`server/seo-locales.json`](./server/seo-locales.json) в поставку вместе с серверными модулями. В файле хранятся метаданные RU и EN. Пока на сайте нет формы согласия, аналитика и запись сессий остаются выключенными даже при заданных идентификаторах.
 
 ## HTTP и SSE API
 
 | Метод и путь | Назначение |
 | --- | --- |
 | `GET /api/health` | Статус сервиса, число проиндексированных сетов и список каналов |
-| `GET /api/radio/state?channel=ch-main` | Полное состояние канала: активный сет, расписание, 240 пиков волны, тепловая карта, отметки и 50 последних сообщений |
+| `GET /api/radio/state?channel=ch-main` | Состояние канала: активный сет, расписание, 240 пиков волны, тепловая карта, первая страница отметок и до 50 последних сообщений. Курсор для более старых отметок приходит в `momentsNextBeforeId` |
 | `GET /api/radio/channels` | Сводка по трём каналам (`ch-main`, `ch-deep`, `ch-afterglow`) и счётчик подключений |
 | `GET /api/radio/events?channel=ch-main` | Поток `Server-Sent Events` (`connected`, `broadcast:tick` каждые 8 с, `moment:*`, `chat:*`, `listeners:update`) |
 | `GET /api/radio/stream/:channel` | Стриминг текущего сета канала с поддержкой `Range` (`206 Partial Content`) |
@@ -134,10 +137,16 @@ npm run dev
 | `POST /api/auth/login` | Вход или регистрация позывного с PIN-кодом (6–16 цифр) после проверки PoW |
 | `POST /api/auth/guest` | Быстрый гостевой вход с автоматически сгенерированным позывным |
 | `GET /api/auth/me` | Проверка текущей сессии по `Bearer`, `X-Auth-Token` или `X-Session-Token` |
+| `GET /api/radio/moments?setId=<id>&beforeId=<курсор>` | Отметки сета по запросу, до 240 за страницу. Для первой страницы `beforeId` можно опустить. Ответ содержит `nextBeforeId` для следующей страницы |
 | `POST /api/radio/moments` | Добавление отметки реакции на таймкод волны (требуется токен) |
 | `POST /api/radio/moments/:id/react` | Лайк отметки на волне |
 | `POST /api/radio/chat` | Отправка сообщения в чат канала (ограничение частоты 1.5 с и антиспам) |
 | `POST /api/radio/chat/:id/react` | Добавление или снятие реакции на сообщении в чате |
+
+## Лицензии ресурсов
+
+- Файлы `EditorialCyrillic-*` основаны на Cormorant Garamond. [OFL 1.1 в сборке](public/fonts/LICENSE-Cormorant-Garamond.txt), [исходник Google Fonts](https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/OFL.txt).
+- Лицензия MIT для моделей и текстур Microsoft Rocketbox приложена [к сборке](public/licenses/Microsoft-Rocketbox-MIT.txt). [Исходник Microsoft](https://raw.githubusercontent.com/microsoft/Microsoft-Rocketbox/master/LICENSE.md).
 
 ## Тесты
 
@@ -145,9 +154,9 @@ npm run dev
 npm test
 ```
 
-Скрипт `tests/run.mjs` проверяет свежесть `dist/`, генерирует три тестовых WAV-файла во временном каталоге ОС с канареечными метаданными, поднимает изолированный сервер на случайном порту и выполняет `node --test tests/regression.mjs`. Если в окружении доступен `playwright` или задана переменная `PLAYWRIGHT_MODULE_PATH`, запускается браузерная проверка `tests/browser.mjs` (с флагом `--with-browser` отсутствие Playwright считается ошибкой). Временные файлы удаляются автоматически.
+Скрипт `tests/run.mjs` проверяет свежесть `dist/`, генерирует три тестовых WAV-файла во временном каталоге ОС и поднимает сервер на случайном порту. Прогон проверяет API, включая постраничную выдачу отметок, Range, SEO и устойчивость воспроизведения. Если в окружении доступен `playwright` или задана переменная `PLAYWRIGHT_MODULE_PATH`, запускается браузерная проверка `tests/browser.mjs` (с флагом `--with-browser` отсутствие Playwright считается ошибкой). Временные файлы удаляются автоматически.
 
-Для проверки развёрнутого стенда предусмотрен отдельный скрипт:
+Для проверки развёрнутого стенда укажите его адрес в `RADIOTV_PUBLIC_URL`. Smoke проверяет загрузку основного JS-модуля со страницы стенда и метаданные аудиопотоков через `FFPROBE_BIN`. Локальная сборка для этой проверки не нужна.
 
 ```bash
 node tests/public-smoke.mjs

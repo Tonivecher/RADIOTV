@@ -8,6 +8,7 @@ import { loadPlaywright, writeEvidenceJson } from './helpers.mjs';
 import { FFMPEG_BIN } from '../server/media.mjs';
 
 const withBrowserFlag = process.argv.includes('--with-browser');
+const serverOnly = process.argv.includes('--server-only');
 
 function newestSourceMtimeMs(targetPath) {
   if (!fs.existsSync(targetPath)) {
@@ -74,7 +75,7 @@ function createSyntheticSets(setsDir) {
 }
 
 async function runNodeCommand(args, env) {
-  const child = spawn('node', args, { env, stdio: 'inherit' });
+  const child = spawn(process.execPath, args, { env, stdio: 'inherit' });
   const [code] = await once(child, 'exit');
   if (code !== 0) {
     throw new Error(`Test failed: node ${args.join(' ')} (exit ${code})`);
@@ -96,8 +97,19 @@ createSyntheticSets(setsDir);
 
 const port = await getAvailablePort();
 const baseEnv = {
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('RADIOTV_'))),
+  ...(process.env.RADIOTV_EVIDENCE_DIR ? { RADIOTV_EVIDENCE_DIR: process.env.RADIOTV_EVIDENCE_DIR } : {}),
   PORT: String(port),
+  RADIOTV_HOST: '127.0.0.1',
+  RADIOTV_TRUSTED_PROXIES: '',
+  RADIOTV_TRUSTED_PROXY_HOPS: '1',
+  RADIOTV_MEDIA_EDGES: '',
+  RADIOTV_MEDIA_SIGN_SECRET: '',
+  RADIOTV_MEDIA_REDIRECT: '0',
+  RADIOTV_GTM_ID: 'GTM-TEST123',
+  RADIOTV_GA_MEASUREMENT_ID: 'G-TEST12345',
+  RADIOTV_YANDEX_METRIKA_ID: '12345678',
+  RADIOTV_CLARITY_ID: 'abc123def4',
   RADIOTV_TEST_URL: `http://127.0.0.1:${port}`,
   RADIOTV_SETS_DIRS: `${setsDir}${path.delimiter}${movedDir}`,
   RADIOTV_AUDIO_CACHE: cacheDir,
@@ -106,15 +118,16 @@ const baseEnv = {
 
 let server = null;
 
-async function startServer(dataDir) {
+async function startServer(dataDir, overrides = {}) {
   const serverEnv = {
     ...baseEnv,
     RADIOTV_TEST_DATA_DIR: dataDir,
     RADIOTV_DATA_DIR: dataDir,
+    ...overrides,
   };
   const logPath = path.join(dataDir, 'server.log');
   const fd = fs.openSync(logPath, 'a');
-  server = spawn('node', ['server/index.mjs'], { env: serverEnv, stdio: ['ignore', fd, fd] });
+  server = spawn(process.execPath, ['server/index.mjs'], { env: serverEnv, stdio: ['ignore', fd, fd] });
   fs.closeSync(fd);
 
   for (let i = 0; i < 100; i += 1) {
@@ -158,13 +171,22 @@ async function stopServer() {
 
 try {
   const regressionEnv = await startServer(root);
-  await runNodeCommand(['--test', 'tests/regression.mjs'], regressionEnv);
+  await runNodeCommand(['--test', 'tests/regression.mjs', 'tests/privacy-seo.test.mjs'], regressionEnv);
+  await runNodeCommand(['--test', 'tests/resilience.mjs'], regressionEnv);
   await stopServer();
 
-  const playwright = await loadPlaywright({ optional: true });
+  const sharedDataDir = path.join(root, 'shared-proxy-data');
+  fs.mkdirSync(sharedDataDir, { recursive: true });
+  const sharedEnv = await startServer(sharedDataDir, { RADIOTV_TRUSTED_PROXIES: '127.0.0.1' });
+  await runNodeCommand(['--test', 'tests/shared-proxy.mjs'], sharedEnv);
+  await stopServer();
+
+  const playwright = serverOnly ? null : await loadPlaywright({ optional: true });
   let browserRan = false;
 
-  if (!playwright) {
+  if (serverOnly) {
+    console.log('[tests] Server-only suites complete.');
+  } else if (!playwright) {
     if (withBrowserFlag) {
       throw new Error(
         '--with-browser was specified, but Playwright is not installed. Install "playwright" or set PLAYWRIGHT_MODULE_PATH.'
@@ -179,7 +201,7 @@ try {
     browserRan = true;
   }
 
-  writeEvidenceJson('verification-result.json', {
+  if (!serverOnly) writeEvidenceJson('verification-result.json', {
     ok: true,
     regressionRan: true,
     browserRan,

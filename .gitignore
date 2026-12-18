@@ -11,6 +11,9 @@ server/radiotv.sqlite
 server/radiotv.sqlite-*
 server/sets/
 server/cache/
+seobrat-bot/data/
+*.sqlite
+*.sqlite-*
 
 # Переменные окружения
 .env

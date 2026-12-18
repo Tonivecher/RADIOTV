@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,7 +14,7 @@ const root =
 
 Object.assign(process.env, {
   RADIOTV_DATA_DIR: root,
-  RADIOTV_SETS_DIRS: `${root}/sets:${root}/moved`,
+  RADIOTV_SETS_DIRS: `${root}/sets${path.delimiter}${root}/moved`,
   RADIOTV_AUDIO_CACHE: `${root}/cache`,
   RADIOTV_SECRET: 'isolated-regression-test-secret-not-production',
 });
@@ -21,6 +22,7 @@ Object.assign(process.env, {
 const {
   getClientIp,
   checkRateLimit,
+  checkAccountPin,
   checkChatSpam,
   isStrongPin,
   signToken,
@@ -36,9 +38,11 @@ const {
   getMomentsForSet,
   getRecentChatMessages,
   sanitizeSetRow,
+  getMomentHeatmap,
+  MOMENT_PAGE_SIZE,
 } = await import('../server/db.mjs');
 const { resolvePublicFile } = await import('../server/static.mjs');
-const { renderSeoHtml } = await import('../server/seo.mjs');
+const { writeSse } = await import('../server/sse.mjs');
 const {
   sanitizedAudioPath,
   hasFaststartMoovBeforeMdat,
@@ -46,6 +50,8 @@ const {
   FFPROBE_BIN,
 } = await import('../server/media.mjs');
 const { signNginxSecureLink, buildStreamUrlsForSet } = await import('../server/mediaEdge.mjs');
+const { validateSyncTarget, parseRemoteState, quoteRemoteArg, quoteRsyncShellArgs, remoteDeleteCommand, remoteListCommand } =
+  await import('../server/sync-args.mjs');
 const { computeHeatmap } = await import('../server/waveform.mjs');
 
 const base = process.env.RADIOTV_TEST_URL || 'http://127.0.0.1:44321';
@@ -110,28 +116,79 @@ test('untrusted XFF is ignored; configured proxies are traversed from the socket
     }),
     '203.0.113.9'
   );
-  assert.equal(
-    getClientIp({
+  for (const forwarded of ['garbage', '198.51.100.10, 127.0.0.1']) {
+    assert.equal(getClientIp({
       socket: { remoteAddress: '127.0.0.1' },
-      headers: { 'x-forwarded-for': 'garbage' },
-    }),
-    '127.0.0.1'
-  );
+      headers: { 'x-forwarded-for': forwarded },
+    }), null);
+  }
+  assert.equal(getClientIp({
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { 'x-forwarded-for': 'garbage, 203.0.113.9' },
+  }), '203.0.113.9');
+
+  process.env.RADIOTV_TRUSTED_PROXY_HOPS = '2';
+  assert.equal(getClientIp({
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { 'x-forwarded-for': '198.51.100.10, 127.0.0.1' },
+  }), '198.51.100.10');
+  assert.equal(getClientIp({
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { 'x-forwarded-for': '198.51.100.10, 203.0.113.9' },
+  }), null);
+  delete process.env.RADIOTV_TRUSTED_PROXY_HOPS;
   delete process.env.RADIOTV_TRUSTED_PROXIES;
 });
 
-test('account limiter is independent of changing IP', () => {
-  for (let i = 0; i < 5; i += 1) {
-    assert.equal(checkRateLimit('loginAccount', 'same-account').allowed, true);
+test('PIN failures are account-wide, serialize checks, and expire without extending on rejection', async (t) => {
+  const { hash, salt } = await hashPin('372918');
+  const user = { id: 'account-limit', pin_hash: hash, pin_salt: salt };
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const pending = checkAccountPin(user, '372918');
+  assert((await checkAccountPin(user, '372918')).retryAfterMs > 0);
+  assert.equal((await pending).verified, true);
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await checkAccountPin(user, '919273')).verified, false);
   }
-  assert.equal(checkRateLimit('loginAccount', 'same-account').allowed, false);
-  assert.equal(checkRateLimit('loginAccount', 'another-account').allowed, true);
+  assert.equal((await checkAccountPin(user, '372918')).retryAfterMs, 60_000);
+  now += 59_000;
+  assert.equal((await checkAccountPin(user, '372918')).retryAfterMs, 1000);
+  now += 1000;
+  assert.equal((await checkAccountPin(user, '372918')).verified, true);
+  assert.equal((await checkAccountPin(user, '919273')).verified, false);
+  assert.equal((await checkAccountPin(user, '372918')).verified, true);
 });
 
-test('static roots, hidden names, traversal and escaping symlinks', () => {
+test('scrypt limits pending work and lets timers run while hashing', async () => {
+  const hashes = Array.from({ length: 11 }, () => hashPin('372918'));
+  const all = Promise.allSettled(hashes);
+  let completed = false;
+  void all.then(() => { completed = true; });
+  await sleep(0);
+  assert.equal(completed, false);
+  const results = await all;
+  assert.equal(results.filter((item) => item.status === 'fulfilled').length, 10);
+  assert.equal(results[10].reason.statusCode, 503);
+});
+
+test('bounded rate buckets retain existing keys when full and reopen after expiry', (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (let i = 0; i < 4096; i++) assert(checkRateLimit('api', `rate-test-${i}`).allowed);
+  assert.equal(checkRateLimit('api', 'rate-test-overflow').allowed, false);
+  assert(checkRateLimit('api', 'rate-test-0').allowed);
+  now += 600_000;
+  assert(checkRateLimit('api', 'rate-test-overflow').allowed);
+});
+
+test('static roots, hidden names, traversal and escaping symlinks', async () => {
   const dir = path.join(root, 'static-check');
-  fs.mkdirSync(path.join(dir, 'dist'), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'public'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'dist', 'fonts'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'public', 'fonts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'dist', 'fonts', 'Aeonik-Regular.woff2'), 'stale build copy');
+  fs.writeFileSync(path.join(dir, 'public', 'fonts', 'Aeonik-Medium.woff2'), 'stale public copy');
+  fs.symlinkSync('fonts/Aeonik-Regular.woff2', path.join(dir, 'dist', 'font-alias.woff2'));
   fs.writeFileSync(path.join(dir, 'dist', 'index.html'), 'ok');
   fs.writeFileSync(path.join(dir, 'secret.txt'), 'private');
   fs.writeFileSync(path.join(dir, 'public', '.env'), 'private');
@@ -142,10 +199,14 @@ test('static roots, hidden names, traversal and escaping symlinks', () => {
   }
 
   assert.equal(
-    resolvePublicFile(dir, '/'),
+    await resolvePublicFile(dir, '/'),
     path.join(fs.realpathSync(dir), 'dist', 'index.html')
   );
   const blockedUrls = [
+    '/fonts/Aeonik-Regular.woff2',
+    '/fonts%2FAeonik%2DMedium.woff2',
+    '/fonts//Aeonik-Regular.woff2',
+    '/font-alias.woff2',
     '/secret.txt',
     '/.env',
     '/%2eenv',
@@ -155,7 +216,7 @@ test('static roots, hidden names, traversal and escaping symlinks', () => {
     '/package.json',
   ];
   for (const url of blockedUrls) {
-    assert.equal(resolvePublicFile(dir, url), null, url);
+    assert.equal(await resolvePublicFile(dir, url), null, url);
   }
 });
 
@@ -305,7 +366,7 @@ test('verifyChallenge rejects tampered HMAC signatures, invalid formats, bad non
   const ch = createChallenge(3);
   const nonce = solvePow(ch.prefix, ch.difficulty);
 
-  // Tampering with the trailing HMAC signature forces stateless validation and must fail
+  // Tampering with the trailing HMAC signature forces lookup of an ID that the server never issued
   const parts = ch.challengeId.split('.');
   assert.equal(parts.length, 5);
   const badSig = (parts[4][0] === 'a' ? 'b' : 'a') + parts[4].slice(1);
@@ -326,11 +387,31 @@ test('verifyChallenge rejects tampered HMAC signatures, invalid formats, bad non
   assert.equal(verifyChallenge('', nonce).ok, false);
   assert.equal(verifyChallenge('malformed.id', nonce).ok, false);
   assert.equal(verifyChallenge(ch.challengeId, 'x'.repeat(65)).ok, false);
-  assert.equal(verifyChallenge(ch.challengeId, 'definitely-wrong-nonce').ok, false);
+  const unsolved = ['bad-nonce-1', 'bad-nonce-2', 'bad-nonce-3'].find((value) =>
+    !crypto.createHash('sha256').update(ch.prefix + value).digest('hex').startsWith(ch.target)
+  );
+  assert(unsolved);
+  assert.equal(verifyChallenge(ch.challengeId, unsolved).ok, false);
 
   // Valid solution succeeds once and replay is rejected
   assert.equal(verifyChallenge(ch.challengeId, nonce).ok, true);
   assert.equal(verifyChallenge(ch.challengeId, nonce).ok, false);
+});
+
+test('PoW capacity recovers after consumption and expiry without accepting replay', (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const first = createChallenge(3);
+  const nonce = solvePow(first.prefix, first.difficulty);
+  for (let i = 1; i < 4096; i++) assert(createChallenge(3));
+  assert.equal(createChallenge(3), null);
+  assert(verifyChallenge(first.challengeId, nonce).ok);
+  const last = createChallenge(3);
+  assert(last);
+  assert.equal(verifyChallenge(first.challengeId, nonce).ok, false);
+  now += 10 * 60_000;
+  assert(createChallenge(3));
+  assert.equal(verifyChallenge(last.challengeId, solvePow(last.prefix, last.difficulty)).ok, false);
 });
 
 test('computeHeatmap normalizes reaction density and handles edge cases', () => {
@@ -396,10 +477,18 @@ test('sanitizeSetRow strips internal paths and original filenames', () => {
 });
 
 test('checkChatSpam blocks immediate duplicate messages per user', () => {
-  assert.equal(checkChatSpam('u-spam-1', 'Hello Ether').allowed, true);
+  const first = checkChatSpam('u-spam-1', 'Hello Ether');
+  assert.equal(first.allowed, true);
+  assert.equal(checkChatSpam('u-spam-1', '  hello ether  ').allowed, true);
+  first.record();
   assert.equal(checkChatSpam('u-spam-1', '  hello ether  ').allowed, false);
   assert.equal(checkChatSpam('u-spam-2', 'Hello Ether').allowed, true);
   assert.equal(checkChatSpam('u-spam-1', 'Next track hits').allowed, true);
+  const guestMessage = checkChatSpam('guest-a', 'Same text', '198.51.100.15');
+  assert.equal(guestMessage.allowed, true);
+  guestMessage.record();
+  assert.equal(checkChatSpam('guest-b', 'same text', '198.51.100.15').allowed, false);
+  assert.equal(checkChatSpam('guest-c', 'same text', '198.51.100.16').allowed, true);
 });
 
 test('guest is unique session-only; missing PIN and seeded identities cannot log in', async () => {
@@ -416,7 +505,7 @@ test('guest is unique session-only; missing PIN and seeded identities cannot log
     401
   );
 
-  const pin = hashPin('372918');
+  const pin = await hashPin('372918');
   db.prepare('INSERT INTO users VALUES (?,?,?,?,?,0,?,?)').run(
     'u-seed-test',
     'seed_test',
@@ -443,6 +532,48 @@ test('guest is unique session-only; missing PIN and seeded identities cannot log
     (await login({ callsign: 'normal_test', pin: '372918' }, 'login')).data.user.id,
     normal.data.user.id
   );
+});
+
+test('legacy sessions preserve real users and reject default PIN, bad credentials, and mismatched proof', async () => {
+  const insert = db.prepare('INSERT INTO users VALUES (?,?,?,?,?,0,?,?)');
+  const now = Date.now();
+  const credentials = await hashPin('372918');
+  const outdated = await hashPin('0000');
+  insert.run('u-legacy', 'Legacy_user', credentials.hash, credentials.salt, '#123456', now, now);
+  insert.run('u-default', 'Default_user', outdated.hash, outdated.salt, '#123456', now, now);
+  insert.run('u-invalid', 'Invalid_user', '', '', '#123456', now, now);
+
+  async function me(token) {
+    return fetchJson('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } });
+  }
+  const legacyToken = signToken({ id: 'u-legacy', callsign: 'Legacy_user' });
+  assert.equal((await me(legacyToken)).status, 200);
+  assert.equal((await me(legacyToken)).data.user.id, 'u-legacy');
+  assert.equal((await me(signToken({ id: 'u-default', callsign: 'Default_user' }))).status, 401);
+  assert.equal((await me(signToken({ id: 'u-invalid', callsign: 'Invalid_user' }))).status, 401);
+
+  const changedToken = signToken({ id: 'u-legacy', callsign: 'Legacy_user' },
+    { id: 'u-legacy', pin_hash: outdated.hash, pin_salt: outdated.salt });
+  assert.equal((await me(changedToken)).status, 401);
+  const matchingToken = signToken({ id: 'u-legacy', callsign: 'Legacy_user' },
+    { id: 'u-legacy', pin_hash: credentials.hash, pin_salt: credentials.salt });
+  assert.equal((await me(matchingToken)).status, 200);
+  db.prepare('UPDATE users SET pin_hash = ?, pin_salt = ? WHERE id = ?')
+    .run(outdated.hash, outdated.salt, 'u-legacy');
+  assert.equal((await me(legacyToken)).status, 401);
+  assert.equal((await me(matchingToken)).status, 401);
+});
+
+test('concurrent registration of ASCII case variants creates one account', async () => {
+  const [a, b] = await Promise.all([
+    login({ callsign: 'Race_test', pin: '372918' }, 'login'),
+    login({ callsign: 'rACE_TEST', pin: '372918' }, 'login'),
+  ]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(Number(a.data.isNew) + Number(b.data.isNew), 1);
+  assert.equal(a.data.user.id, b.data.user.id);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM users WHERE callsign = 'race_test'").get().n, 1);
 });
 
 test('API stores server IDs; unauthorized writes fail; reactions toggle and likes deduplicate', async () => {
@@ -537,6 +668,135 @@ test('SSE emits one canonical named frame and truthful connection counts', async
     controller.abort();
     await consume;
   }
+});
+
+test('SSE closes a backpressured response before accepting further frames', () => {
+  let writes = 0;
+  let cleanups = 0;
+  const res = {
+    write() { writes++; return false; },
+    destroy() { this.destroyed = true; },
+  };
+  writeSse({ res, cleanup() { cleanups++; } }, 'event: test\n\n');
+  assert.equal(writes, 1);
+  assert.equal(cleanups, 1);
+  assert.equal(res.destroyed, true);
+});
+
+test('request parsing, channel lookup, and range validation return their intended status', async () => {
+  for (const body of ['null', '123', '[]', '{']) {
+    assert.equal((await fetchJson('/api/radio/chat', { method: 'POST', body })).status, 400);
+  }
+  const oversized = await fetchJson('/api/radio/chat', { method: 'POST', body: 'x'.repeat(33_000) });
+  assert.equal(oversized.status, 413);
+  const chunks = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(20_000));
+      controller.enqueue(new Uint8Array(20_000));
+      controller.close();
+    },
+  });
+  assert.equal((await fetchJson('/api/radio/chat', {
+    method: 'POST', body: chunks, duplex: 'half',
+  })).status, 413);
+  assert.equal((await fetchJson('/api/radio/stream-set/%ZZ')).status, 400);
+  assert.equal((await fetchJson('/api/radio/state?channel=constructor')).data.channelId, 'ch-main');
+  const asset = await fetch(`${base}/robots.txt`, { headers: { Range: 'bytes=-' } });
+  assert.equal(asset.status, 416);
+  await asset.arrayBuffer();
+  const suffix = await fetch(`${base}/robots.txt`, { headers: { Range: 'bytes=-4' } });
+  assert.equal(suffix.status, 206);
+  assert.equal((await suffix.arrayBuffer()).byteLength, 4);
+  assert.equal(suffix.headers.get('x-frame-options'), 'SAMEORIGIN');
+  assert.equal(suffix.headers.get('access-control-allow-origin'), null);
+});
+
+test('studio background can stream a byte range from the static server', async () => {
+  for (const viewport of ['desktop', 'mobile']) {
+    const response = await fetch(`${base}/media/evening-${viewport}.mp4`, {
+      headers: { Range: 'bytes=0-63' },
+    });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('content-type'), 'video/mp4');
+    assert.match(response.headers.get('content-range'), /^bytes 0-63\/\d+$/);
+    assert.equal((await response.arrayBuffer()).byteLength, 64);
+  }
+});
+
+test('SQLite writer contention returns a bounded retryable response', async () => {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const started = performance.now();
+    const response = await fetch(`${base}/api/radio/moments`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${second.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ setId: moment.setId, timestampSec: 8 }),
+    });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '2');
+    await response.json();
+    assert(performance.now() - started < 900);
+  } finally {
+    db.exec('ROLLBACK');
+  }
+  assert.equal((await postJson('/api/radio/moments', {
+    setId: moment.setId, timestampSec: 8,
+  }, second.token)).status, 201);
+});
+
+test('moment history is paginated, heatmap includes older records, and old markers remain reactable', async () => {
+  const set = getAvailableSets()[0];
+  const fixture = Array.from({ length: MOMENT_PAGE_SIZE + 10 }, (_, i) => ({
+    timestampSec: i < 10 ? 5 : 100,
+    likesCount: 0,
+  }));
+  const insert = db.prepare(`
+    INSERT INTO waveform_moments (set_id, user_id, callsign, avatar_color, timestamp_sec, reaction_type, created_at)
+    VALUES (?, 'u-history', 'History', '#123456', ?, 'heart', ?)
+  `);
+  db.exec('BEGIN');
+  try {
+    for (const row of fixture) row.id = Number(insert.run(set.id, row.timestampSec, Date.now()).lastInsertRowid);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  const page = await fetchJson(`/api/radio/moments?setId=${set.id}`);
+  assert.equal(page.status, 200);
+  assert.equal(page.data.moments.length, MOMENT_PAGE_SIZE);
+  assert(page.data.moments.every((row) => row.timestampSec === 100));
+  const older = await fetchJson(`/api/radio/moments?setId=${set.id}&beforeId=${page.data.nextBeforeId}`);
+  assert(older.data.moments.some((row) => row.id === fixture[0].id));
+  assert.equal(older.data.nextBeforeId, null);
+
+  const all = db.prepare(`
+    SELECT m.timestamp_sec AS timestampSec,
+      (SELECT COUNT(*) FROM moment_likes l WHERE l.moment_id = m.id AND l.user_key NOT GLOB 'u-seed-*') AS likesCount
+    FROM waveform_moments m WHERE set_id = ? AND user_id NOT GLOB 'u-seed-*'
+  `);
+  assert.deepEqual(getMomentHeatmap(set.id, set.duration_sec), computeHeatmap(all.all(set.id), set.duration_sec, 60));
+  const liked = await postJson(`/api/radio/moments/${fixture[0].id}/react`, {}, second.token);
+  assert.equal(liked.status, 200);
+  assert.equal(liked.data.moment.id, fixture[0].id);
+  assert.equal(liked.data.moment.likesCount, 1);
+  assert.deepEqual(liked.data.heatmap, computeHeatmap(all.all(set.id), set.duration_sec, 60));
+});
+
+test('sync argument handling preserves spaces, apostrophes and newlines in filenames', () => {
+  const location = "/mnt/Radio Cache/DJ's archive";
+  const name = "DJ's track\npart 2.m4a";
+  const listing = Buffer.from(`Avail\n 12345\n\0${92}\0${name}\0`);
+  assert.deepEqual(parseRemoteState(listing), { availBytes: 12345, remoteFiles: new Map([[name, 92]]) });
+  assert.equal(execFileSync('/bin/sh', ['-c', `printf %s ${quoteRemoteArg(name)}`], { encoding: 'utf8' }), name);
+  validateSyncTarget('radio@edge.example.test', location);
+  assert.throws(() => validateSyncTarget('-invalid-host', location));
+  assert.throws(() => validateSyncTarget('edge.example.test', '/'));
+  assert.throws(() => parseRemoteState(Buffer.from('Avail\n 12345\n\0' + '6\0../track.m4a\0')));
+  assert.equal(remoteDeleteCommand(location, [name]), `rm -f -- ${quoteRemoteArg(`${location}/${name}`)}`);
+  assert(remoteListCommand(location).includes(quoteRemoteArg(location)));
+  assert.equal(quoteRsyncShellArgs(['ssh', '-i', "/key path/key's name"]),
+    "'ssh' '-i' '/key path/key''s name'");
 });
 
 test('stream GET/HEAD/Range serve sanitized bytes; missing original never falls back', async () => {
@@ -639,8 +899,8 @@ test('legacy demo rows survive but are hidden from normal API reads', () => {
 });
 
 test('changing forged XFF does not reset HTTP login limit', async () => {
-  let limited = false;
-  for (let i = 0; i < 18; i += 1) {
+  const started = performance.now();
+  const statuses = await Promise.all(Array.from({ length: 40 }, async (_, i) => {
     const res = await fetch(`${base}/api/auth/login`, {
       method: 'POST',
       headers: {
@@ -649,14 +909,14 @@ test('changing forged XFF does not reset HTTP login limit', async () => {
       },
       body: '{}',
     });
-    if (res.status === 429) {
-      limited = true;
-    }
-    if (limited) {
-      assert.equal(res.status, 429);
-    }
-  }
-  assert(limited);
+    await res.json();
+    return res.status;
+  }));
+  assert(statuses.every((status) => status === 403 || status === 429));
+  assert(statuses.includes(429));
+  const admitted = statuses.filter((status) => status === 403).length;
+  const refilledTokens = Math.ceil((performance.now() - started) / 1000);
+  assert(admitted <= 15 + refilledTokens);
 });
 
 test('SEO static crawlability assets and OG image are served with proper MIME types', async () => {
@@ -716,7 +976,7 @@ test('SSR SEO metadata serves EN default, RU localized HTML, valid JSON-LD, and 
   assert(enHtml.includes('property="og:image" content="https://radio.tonivecher.online/brand/og-cover.jpg"'));
   assert(enHtml.includes('name="twitter:card" content="summary_large_image"'));
 
-  const ldMatch = enHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  const ldMatch = enHtml.match(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/);
   assert(ldMatch, 'Expected JSON-LD script tag in / HTML');
   const ldJson = JSON.parse(ldMatch[1]);
   assert.equal(ldJson['@context'], 'https://schema.org');
@@ -735,138 +995,4 @@ test('SSR SEO metadata serves EN default, RU localized HTML, valid JSON-LD, and 
   const healthRes = await fetch(`${base}/api/health`);
   assert.equal(healthRes.status, 200);
   assert.equal(healthRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-});
-
-test('renderSeoHtml injects validated GA4 + verification tags and rejects malicious IDs', () => {
-  const sampleHtml = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
-
-  const withGaAndVerify = renderSeoHtml(sampleHtml, {
-    locale: 'en',
-    env: {
-      RADIOTV_GA_MEASUREMENT_ID: 'G-TEST12345',
-      RADIOTV_GOOGLE_SITE_VERIFICATION: 'google-token-abc_123',
-      RADIOTV_YANDEX_VERIFICATION: 'yandex-token-456',
-    },
-  });
-  assert(
-    withGaAndVerify.includes('https://www.googletagmanager.com/gtag/js?id=G-TEST12345'),
-    'Expected gtag.js script with G-TEST12345'
-  );
-  assert(
-    withGaAndVerify.includes('window.__RADIOTV_CONFIG__={gaMeasurementId:"G-TEST12345"}'),
-    'Expected runtime __RADIOTV_CONFIG__ injection'
-  );
-  assert(
-    withGaAndVerify.includes('<meta name="google-site-verification" content="google-token-abc_123" />')
-  );
-  assert(
-    withGaAndVerify.includes('<meta name="yandex-verification" content="yandex-token-456" />')
-  );
-
-  const withMalicious = renderSeoHtml(sampleHtml, {
-    locale: 'en',
-    env: {
-      RADIOTV_GTM_ID: 'GTM-123"><script>alert(1)</script>',
-      RADIOTV_GA_MEASUREMENT_ID: 'G-123"><script>alert(1)</script>',
-      RADIOTV_YANDEX_METRIKA_ID: '12345;alert(1)',
-      RADIOTV_CLARITY_ID: 'abc"><script>alert(1)</script>',
-      RADIOTV_GOOGLE_SITE_VERIFICATION: 'bad"token><script>',
-      RADIOTV_YANDEX_VERIFICATION: 'bad token with spaces',
-      RADIOTV_BING_VERIFICATION: 'bad"bing><script>',
-    },
-  });
-  assert(!withMalicious.includes('googletagmanager.com/gtag/js'));
-  assert(!withMalicious.includes('googletagmanager.com/gtm.js'));
-  assert(!withMalicious.includes('googletagmanager.com/ns.html'));
-  assert(!withMalicious.includes('mc.yandex.ru'));
-  assert(!withMalicious.includes('clarity.ms/tag'));
-  assert(!withMalicious.includes('window.__RADIOTV_CONFIG__'));
-  assert(!withMalicious.includes('alert(1)'));
-  assert(!withMalicious.includes('google-site-verification'));
-  assert(!withMalicious.includes('yandex-verification'));
-  assert(!withMalicious.includes('msvalidate.01'));
-  assert(!withMalicious.includes('<!--RADIOTV_ANALYTICS_HEAD-->'));
-  assert(!withMalicious.includes('<!--RADIOTV_ANALYTICS_BODY-->'));
-});
-
-test('renderSeoHtml deduplicates GA4 when GTM is active and injects Metrika, Clarity, and Bing verification', () => {
-  const sampleHtml = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
-
-  const withGtmAndGa = renderSeoHtml(sampleHtml, {
-    locale: 'en',
-    env: {
-      RADIOTV_GTM_ID: 'GTM-TEST123',
-      RADIOTV_GA_MEASUREMENT_ID: 'G-TEST12345',
-    },
-  });
-  assert(
-    withGtmAndGa.includes('window.__RADIOTV_CONFIG__={gaMeasurementId:"G-TEST12345",gtmId:"GTM-TEST123"}'),
-    'Expected both gaMeasurementId and gtmId in __RADIOTV_CONFIG__'
-  );
-  assert(
-    withGtmAndGa.includes("https://www.googletagmanager.com/gtm.js?id="),
-    'Expected GTM loader script in head'
-  );
-  assert(
-    withGtmAndGa.includes('"GTM-TEST123"'),
-    'Expected GTM container ID in GTM loader'
-  );
-  assert(
-    withGtmAndGa.includes('function gtag(){dataLayer.push(arguments);}'),
-    'Expected gtag bridge before GTM snippet'
-  );
-  assert(
-    withGtmAndGa.includes(
-      '<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-TEST123" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>'
-    ),
-    'Expected GTM noscript iframe in body'
-  );
-  assert(
-    !withGtmAndGa.includes('googletagmanager.com/gtag/js'),
-    'Must not duplicate gtag/js when GTM is active'
-  );
-  assert(!withGtmAndGa.includes('<!--RADIOTV_ANALYTICS_BODY-->'));
-
-  const withFullExtraStack = renderSeoHtml(sampleHtml, {
-    locale: 'ru',
-    env: {
-      RADIOTV_YANDEX_METRIKA_ID: '12345678',
-      RADIOTV_CLARITY_ID: 'abc123def4',
-      RADIOTV_BING_VERIFICATION: 'BINGTOKEN123',
-    },
-  });
-  assert(
-    withFullExtraStack.includes(
-      'window.__RADIOTV_CONFIG__={yandexMetrikaId:"12345678",clarityId:"abc123def4"}'
-    ),
-    'Expected Metrika and Clarity IDs in __RADIOTV_CONFIG__'
-  );
-  assert(
-    withFullExtraStack.includes('https://mc.yandex.ru/metrika/tag.js'),
-    'Expected Yandex Metrika tag.js script'
-  );
-  assert(
-    withFullExtraStack.includes(
-      'ym(12345678,"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:true})'
-    ),
-    'Expected Yandex Metrika init with webvisor:true'
-  );
-  assert(
-    withFullExtraStack.includes(
-      '<noscript><div><img src="https://mc.yandex.ru/watch/12345678" style="position:absolute;left:-9999px;" alt="" /></div></noscript>'
-    ),
-    'Expected Yandex Metrika noscript watch pixel in body'
-  );
-  assert(
-    withFullExtraStack.includes('https://www.clarity.ms/tag/'),
-    'Expected Microsoft Clarity loader script'
-  );
-  assert(
-    withFullExtraStack.includes('"abc123def4"'),
-    'Expected Clarity project ID in Clarity snippet'
-  );
-  assert(
-    withFullExtraStack.includes('<meta name="msvalidate.01" content="BINGTOKEN123" />'),
-    'Expected Bing msvalidate.01 verification tag'
-  );
 });

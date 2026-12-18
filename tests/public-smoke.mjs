@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { FFPROBE_BIN } from '../server/media.mjs';
 import {
   getEvidenceFilePath,
   loadPlaywright,
@@ -61,7 +61,7 @@ for (const channel of state.channels) {
 
   const probe = JSON.parse(
     execFileSync(
-      'ffprobe',
+      FFPROBE_BIN,
       ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', url],
       { encoding: 'utf8', timeout: 60000 }
     )
@@ -97,6 +97,15 @@ try {
     viewport: { width: 1440, height: 1000 },
     serviceWorkers: 'block',
   });
+  const scriptStatuses = new Map();
+  page.on('response', (response) => {
+    let request = response.request();
+    if (request.resourceType() !== 'script' || request.frame() !== page.mainFrame()) return;
+    for (let previous = request.redirectedFrom(); previous; previous = request.redirectedFrom()) {
+      request = previous;
+    }
+    scriptStatuses.set(request.url(), response.status());
+  });
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/*', (route) => {
     const method = route.request().method();
@@ -105,7 +114,14 @@ try {
     return route.abort('blockedbyclient');
   });
 
-  await page.goto(`${origin}/`);
+  const documentResponse = await page.goto(`${origin}/`);
+  assert(documentResponse?.ok(), 'The tested page must return a successful HTTP response');
+  const entryScript = page.locator('head > script[type="module"][src], body > script[type="module"][src]');
+  assert.equal(await entryScript.count(), 1, 'Expected one external entry module on the tested page');
+  const entryUrl = await entryScript.evaluate((script) => script.src);
+  const entryStatus = scriptStatuses.get(entryUrl);
+  assert(entryStatus >= 200 && entryStatus < 300, `Entry module HTTP status: ${entryStatus ?? 'no response'}`);
+  checks.push('public-entry-module-loaded');
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
   await page.locator('.lang-switcher--preloader [data-lang="en"][aria-pressed="true"]').waitFor();
   const enterQuietBtn = page.locator('.moscow-intro__secondary');
@@ -130,14 +146,6 @@ try {
   await page.locator('.lang-switcher--header [data-lang="en"]').click();
   await page.waitForFunction(() => document.documentElement.lang === 'en');
   assert((await page.locator('.chat-online-pill').innerText()).includes('Connections:'));
-
-  if (fs.existsSync('dist/index.html')) {
-    const scripts = await page
-      .locator('script[src]')
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('src')));
-    const html = fs.readFileSync('dist/index.html', 'utf8');
-    assert(scripts.some((src) => src && html.includes(src)));
-  }
 
   await page.locator('.magnetic-cta--hero').focus();
   await page.locator('.magnetic-cta--hero').click();

@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=22.22.1" },
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
@@ -10,7 +11,8 @@
     "preview": "vite preview",
     "server": "node server/index.mjs",
     "start": "node server/index.mjs",
-    "test": "node src/river/sequence.test.mjs && node tests/run.mjs"
+    "test": "node src/river/sequence.test.mjs && node tests/run.mjs",
+    "check:local": "npm run build && node src/river/sequence.test.mjs && node --test tests/webgl-lifetime.test.mjs && node tests/run.mjs --server-only && npm --prefix seobrat-bot test"
   },
   "dependencies": {
     "framer-motion": "^12.38.0",

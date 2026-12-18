@@ -465,23 +465,45 @@ try {
     await pageB.locator('.waveform-stem-btn[title*="Browser marker"]').waitFor();
   });
 
-  await check('expired session is cleared and draft remains for retry', async () => {
-    await pageA.route('**/api/auth/me', (route) =>
-      route.fulfill({
-        status: 401,
-        contentType: 'application/json',
-        body: '{"ok":false,"error":"Сессия истекла"}',
-      })
-    );
-    await chatInput.fill('draft-expired');
-    await sendButton.click();
-    await pageA.getByRole('dialog').waitFor();
-    assert.equal(await chatInput.inputValue(), 'draft-expired');
-    assert.equal(
-      await pageA.evaluate(() => localStorage.getItem('radiotv_session')),
-      null
-    );
-    await pageA.unroute('**/api/auth/me');
+  await check('401 on restored GET session or validated POST clears session and preserves draft', async () => {
+    const saved = await pageA.evaluate(() => localStorage.getItem('radiotv_session'));
+    assert(saved);
+    const expired = (route) => route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: '{"ok":false,"error":"Сессия истекла"}',
+    });
+    const restoreContext = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+    try {
+      await restoreContext.addInitScript((session) => {
+        if (window.location.protocol.startsWith('http')) {
+          localStorage.setItem('radiotv_session', session);
+        }
+      }, saved);
+      const restored = await restoreContext.newPage();
+      await restored.route('**/api/auth/me', expired);
+      await enterEther(restored);
+      await openStudio(restored);
+      const draft = restored.locator('.chat-composer__input');
+      await draft.fill('draft-restored-expired');
+      await restored.locator('.chat-composer button[type=submit]').click();
+      await restored.getByRole('dialog').waitFor();
+      assert.equal(await draft.inputValue(), 'draft-restored-expired');
+      assert.equal(await restored.evaluate(() => localStorage.getItem('radiotv_session')), null);
+    } finally {
+      await restoreContext.close();
+    }
+
+    await pageA.route('**/api/radio/chat', expired);
+    try {
+      await chatInput.fill('draft-expired');
+      await sendButton.click();
+      await pageA.getByRole('dialog').waitFor();
+      assert.equal(await chatInput.inputValue(), 'draft-expired');
+      assert.equal(await pageA.evaluate(() => localStorage.getItem('radiotv_session')), null);
+    } finally {
+      await pageA.unroute('**/api/radio/chat', expired);
+    }
     await stableClick(pageA.locator('.auth-modal__close'));
   });
 
@@ -948,6 +970,47 @@ try {
     }
   });
 
+  await check('Studio loads after entry and Panorama stays usable while its chunk is delayed', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+    page.on('pageerror', (error) => errors.push(error.message));
+    const studioChunk = /\/assets\/StudioLayer-[^/]+\.js$/;
+    const requested = [];
+    page.on('request', (request) => requested.push(new URL(request.url()).pathname));
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    try {
+      await page.route(studioChunk, async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.goto(base + '/?lang=en', { waitUntil: 'domcontentloaded' });
+      await page.locator('.moscow-intro__secondary').waitFor();
+      assert(!requested.some((path) => studioChunk.test(path) || /\/assets\/atoll-motion-/.test(path)));
+
+      const prefetch = page.waitForRequest(studioChunk);
+      await page.locator('.moscow-intro__secondary').click();
+      await prefetch;
+      const panorama = page.locator('.player-views button[data-view="panorama"]');
+      const studio = page.locator('.player-views button[data-view="studio"]');
+      const audio = await page.locator('.spatial-root > audio').first().elementHandle();
+      await studio.click();
+      assert.equal(await panorama.getAttribute('aria-pressed'), 'true');
+      await page.locator('.drift-stage .drift-play').waitFor();
+
+      release();
+      await page.locator('.studio-layer:not([hidden]) .chat-composer__input').waitFor();
+      assert.equal(await studio.getAttribute('aria-pressed'), 'true');
+      assert(await audio.evaluate((node) => node === document.querySelector('.spatial-root > audio')));
+      await panorama.click();
+      await studio.click();
+      await page.locator('.studio-layer:not([hidden]) .chat-composer__input').waitFor();
+      assert.equal(requested.filter((path) => studioChunk.test(path)).length, 1);
+    } finally {
+      release();
+      await page.close();
+    }
+  });
+
   await check('lite player switches all three streams without downloading the 3D app', async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     const requested = [];
@@ -957,14 +1020,18 @@ try {
       await page.goto(base + '/lite.html?lang=ru');
       await page.locator('#code:not(:empty)').waitFor();
       assert.equal(await page.locator('html').getAttribute('lang'), 'ru');
+      assert.equal(await page.locator('#full').getAttribute('href'), '/?lang=ru');
+      assert.equal(await page.locator('#brand').getAttribute('href'), '/?lang=ru');
       assert(!requested.some((path) => path.startsWith('/api/radio/stream/')));
       await page.locator('#play').click();
       for (const id of ['ch-main', 'ch-deep', 'ch-afterglow']) {
         await page.locator('button[data-channel="' + id + '"]').click();
         await page.waitForFunction((channel) => {
           const audio = document.querySelector('audio');
-          return audio.currentSrc.endsWith('/stream/' + channel) && audio.readyState >= 3 &&
-            !audio.paused && !audio.muted && !audio.seeking;
+          if (!audio.currentSrc) return false;
+          const source = new URL(audio.currentSrc);
+          return source.pathname.endsWith('/stream/' + channel) && source.searchParams.has('set') &&
+            audio.readyState >= 3 && !audio.paused && !audio.muted && !audio.seeking;
         }, id);
         const first = await page.locator('audio').evaluate((audio) => audio.currentTime);
         await page.waitForFunction((t) => document.querySelector('audio').currentTime > t + 0.2, first);
@@ -972,7 +1039,10 @@ try {
       await page.locator('#play').click();
       assert(await page.locator('audio').evaluate((audio) => audio.paused));
       await page.locator('#language').click();
-      assert.equal(await page.locator('#full').getAttribute('href'), '/?lang=en');
+      assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+      assert.equal(await page.locator('#full').getAttribute('href'), '/');
+      assert.equal(await page.locator('#brand').getAttribute('href'), '/');
+      assert.equal(await page.evaluate(() => localStorage.getItem('radiotv_lang')), 'en');
       assert.deepEqual(requested.filter((path) => /^\/(media|assets|fonts)\//.test(path)), []);
     } finally {
       await page.close();
