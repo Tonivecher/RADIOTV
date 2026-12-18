@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { scheduleFfmpegWaveform, computeHeatmap } from './waveform.mjs';
+import { scheduleFfmpegWaveform, renderHeatmap } from './waveform.mjs';
+import { CHANNELS, CHANNEL_IDS, calculateBroadcast, formatTimecode, listIndexedSets, readAvailableSets } from './broadcast.mjs';
 import { FFPROBE_BIN } from './media.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +21,8 @@ const FFPROBE_TIMEOUT_MS = 6000;
 const MIN_VALID_DURATION_SEC = 30;
 const REFINED_WAVEFORM_POINTS = 240;
 const HEATMAP_SEGMENTS = 60;
-const UPCOMING_SCHEDULE_SLOTS = 4;
+export const MOMENT_PAGE_SIZE = 240;
+const FFPROBE_CONCURRENCY = 4;
 const DEFAULT_CHAT_LIMIT = 50;
 
 const AUDIO_EXT_MIME = {
@@ -32,47 +34,12 @@ const AUDIO_EXT_MIME = {
   '.ogg': 'audio/ogg',
 };
 
-export const CHANNELS = {
-  'ch-main': {
-    id: 'ch-main',
-    name: 'Основной',
-    title: 'Основной эфир',
-    subtitle: 'Deep-tech и tech',
-    frequency: '',
-    mhz: '',
-    accent: '#E85D2A',
-    epochOffsetSec: 0,
-  },
-  'ch-deep': {
-    id: 'ch-deep',
-    name: 'Deep',
-    title: 'Deep',
-    subtitle: 'Deep и мягкий бас',
-    frequency: '',
-    mhz: '',
-    accent: '#38BDF8',
-    epochOffsetSec: 19420,
-  },
-  'ch-afterglow': {
-    id: 'ch-afterglow',
-    name: 'DeepTech',
-    title: 'DeepTech',
-    subtitle: 'DeepTech',
-    frequency: '',
-    mhz: '',
-    accent: '#A78BFA',
-    epochOffsetSec: 41890,
-  },
-};
-
-export const CHANNEL_IDS = Object.keys(CHANNELS);
-
-// Fixed broadcast anchor: Jan 1, 2026 00:00:00 UTC
-const BROADCAST_EPOCH_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
+export { CHANNELS, CHANNEL_IDS };
 
 export const db = new DatabaseSync(DB_PATH);
 
 db.exec(`
+  PRAGMA busy_timeout = 20;
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
   PRAGMA foreign_keys = ON;
@@ -123,6 +90,9 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_moments_set_id ON waveform_moments(set_id, timestamp_sec);
 
+  CREATE INDEX IF NOT EXISTS idx_moments_set_recent ON waveform_moments(set_id, id DESC)
+    WHERE user_id NOT GLOB 'u-seed-*';
+
   CREATE TABLE IF NOT EXISTS moment_likes (
     moment_id INTEGER NOT NULL,
     user_key TEXT NOT NULL,
@@ -143,7 +113,8 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
-  CREATE INDEX IF NOT EXISTS idx_chat_created ON chat_messages(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_chat_visible ON chat_messages(id DESC)
+    WHERE user_id NOT GLOB 'u-seed-*';
 
   CREATE TABLE IF NOT EXISTS chat_reactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -201,19 +172,6 @@ function probeDurationAsync(filepath) {
       }
     );
   });
-}
-
-function formatTimecode(sec) {
-  const total = Math.max(0, Math.floor(Number(sec) || 0));
-  const hrs = Math.floor(total / 3600);
-  const mins = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  const mm = String(mins).padStart(2, '0');
-  const ss = String(secs).padStart(2, '0');
-  if (hrs > 0) {
-    return `${hrs}:${mm}:${ss}`;
-  }
-  return `${mm}:${ss}`;
 }
 
 function repairMovedSetPath(existingByKey, dedupKey, fullPath, name) {
@@ -288,9 +246,12 @@ export async function scanAndSyncSets() {
   }
 
   if (candidates.length > 0) {
-    const durations = await Promise.all(
-      candidates.map((c) => probeDurationAsync(c.fullPath))
-    );
+    const durations = [];
+    for (let i = 0; i < candidates.length; i += FFPROBE_CONCURRENCY) {
+      durations.push(...await Promise.all(
+        candidates.slice(i, i + FFPROBE_CONCURRENCY).map((c) => probeDurationAsync(c.fullPath))
+      ));
+    }
 
     const insertStmt = db.prepare(`
       INSERT OR IGNORE INTO sets (
@@ -334,6 +295,7 @@ export async function scanAndSyncSets() {
     }
   }
 
+  if (availableSetsSnapshot) await refreshAvailableSets();
   return db.prepare('SELECT COUNT(*) AS cnt FROM sets').get().cnt;
 }
 
@@ -351,7 +313,7 @@ export function sanitizeSetRow(row) {
     shortCode: row.short_code,
     channelId: row.channel_id,
     frequency: '',
-    sonicTag: CHANNELS[row.channel_id]?.subtitle || '',
+    sonicTag: Object.hasOwn(CHANNELS, row.channel_id) ? CHANNELS[row.channel_id].subtitle : '',
     durationSec: row.duration_sec,
     durationFormatted: formatTimecode(row.duration_sec),
   };
@@ -360,217 +322,74 @@ export function sanitizeSetRow(row) {
 /**
  * Resolves a set row (including internal filepath for streaming ONLY) by id, shortCode, code, or seq_num.
  */
+const SET_LOOKUP_COLUMNS = `
+  id, seq_num, code, short_code, channel_id, frequency, sonic_tag,
+  filepath, original_name, dedup_key, file_size, mime_type, ext, duration_sec, waveform_refined, created_at
+`;
+
 export function getInternalSetById(rawId) {
-  if (!rawId) return null;
+  if (!rawId || (typeof rawId !== 'string' && !Number.isSafeInteger(rawId))) return null;
   const val = String(rawId).trim();
   const lower = val.toLowerCase();
 
   let row = db
     .prepare(
-      `SELECT * FROM sets WHERE lower(id) = ? OR lower(short_code) = ? OR lower(code) = ?`
+      `SELECT ${SET_LOOKUP_COLUMNS} FROM sets
+       WHERE id = ? COLLATE NOCASE OR lower(short_code) = ? OR lower(code) = ?`
     )
     .get(lower, lower, lower);
 
   if (!row && /^\d+$/.test(val)) {
-    row = db.prepare(`SELECT * FROM sets WHERE seq_num = ?`).get(Number(val));
+    row = db.prepare(`SELECT ${SET_LOOKUP_COLUMNS} FROM sets WHERE seq_num = ?`).get(Number(val));
   }
   return row || null;
 }
 
+let availableSetsSnapshot;
+
+export async function refreshAvailableSets() {
+  availableSetsSnapshot = await readAvailableSets(db);
+}
+
 /**
- * Returns all indexed sets whose backing audio files are currently readable on disk.
+ * HTTP uses a periodically refreshed catalog. Direct callers without a refresher
+ * (e.g. maintenance tools) get the current filesystem state on every call.
  */
 export function getAvailableSets() {
-  return db
-    .prepare('SELECT * FROM sets ORDER BY seq_num ASC')
-    .all()
-    .filter((row) => {
-      try {
-        return (
-          Number.isFinite(row.duration_sec) &&
-          row.duration_sec > 0 &&
-          fs.statSync(row.filepath).isFile()
-        );
-      } catch {
-        return false;
-      }
-    });
-}
-
-function getChannelLineup(channelId, availableSets = getAvailableSets()) {
-  if (availableSets.length === 0) return [];
-
-  const primary = availableSets.filter((s) => s.channel_id === channelId);
-  const others = availableSets.filter((s) => s.channel_id !== channelId);
-
-  const lineup = [];
-  const maxLen = Math.max(primary.length, others.length);
-  for (let i = 0; i < maxLen; i++) {
-    if (i < primary.length) lineup.push(primary[i]);
-    if (channelId === 'ch-deep' && i < others.length) {
-      lineup.push(others[(i * 3) % others.length]);
-    } else if (channelId === 'ch-afterglow' && i < others.length) {
-      lineup.push(others[(i * 5 + 1) % others.length]);
+  return availableSetsSnapshot ?? listIndexedSets(db).filter((row) => {
+    try {
+      return fs.statSync(row.filepath).isFile();
+    } catch {
+      return false;
     }
-  }
-
-  const seen = new Set();
-  const uniqueLineup = [];
-  for (const s of lineup) {
-    if (!seen.has(s.id)) {
-      seen.add(s.id);
-      uniqueLineup.push(s);
-    }
-  }
-  return uniqueLineup.length > 0 ? uniqueLineup : availableSets;
+  });
 }
 
-function buildEmptyBroadcast(channelId, channelMeta, nowMs) {
-  return {
-    available: false,
-    channelId,
-    channelName: channelMeta.name,
-    channelTitle: channelMeta.title,
-    channelSubtitle: channelMeta.subtitle,
-    setId: '',
-    code: 'ЭФИР НЕДОСТУПЕН',
-    shortCode: '',
-    frequency: channelMeta.frequency,
-    sonicTag: '',
-    durationSec: 0,
-    positionSec: 0,
-    progress: 0,
-    startsInSec: 0,
-    startedAtMs: nowMs,
-    nextSetId: '',
-    nextCode: '',
-    nextShortCode: '',
-    nextSonicTag: '',
-    streamUrl: '',
-    schedule: [],
-  };
-}
-
-function buildUpcomingSchedule(lineup, activeIdx, startsInSec, channelMeta, nowMs) {
-  const schedule = [];
-  let accumStartsIn = startsInSec;
-
-  for (let step = 1; step <= UPCOMING_SCHEDULE_SLOTS; step++) {
-    const row = lineup[(activeIdx + step) % lineup.length];
-    schedule.push({
-      setId: row.id,
-      code: row.code,
-      shortCode: row.short_code,
-      sonicTag: channelMeta.subtitle,
-      frequency: channelMeta.frequency,
-      durationSec: row.duration_sec,
-      durationFormatted: formatTimecode(row.duration_sec),
-      startsInSec: accumStartsIn,
-      startsAtMs: nowMs + accumStartsIn * 1000,
-    });
-    accumStartsIn += row.duration_sec;
-  }
-
-  return schedule;
-}
-
-/**
- * Deterministic Live Broadcast Clock for any of the 3 channels (`ch-main`, `ch-deep`, `ch-afterglow`).
- * Computes which anonymous set is on air right now and its exact playback second (`positionSec`).
- */
-export function getCurrentBroadcast(
-  channelId = 'ch-main',
-  nowMs = Date.now(),
-  availableSets = null
-) {
-  const normalizedChannel = CHANNELS[channelId] ? channelId : 'ch-main';
-  const channelMeta = CHANNELS[normalizedChannel];
-  const sets = availableSets ?? getAvailableSets();
-  const lineup = getChannelLineup(normalizedChannel, sets);
-
-  if (lineup.length === 0) {
-    return buildEmptyBroadcast(normalizedChannel, channelMeta, nowMs);
-  }
-
-  const totalCycleSec = lineup.reduce((acc, s) => acc + s.duration_sec, 0);
-  const elapsedSec =
-    Math.floor((nowMs - BROADCAST_EPOCH_MS) / 1000) + channelMeta.epochOffsetSec;
-  const cyclePosSec = ((elapsedSec % totalCycleSec) + totalCycleSec) % totalCycleSec;
-
-  let cursor = 0;
-  let activeIdx = 0;
-  let positionSec = 0;
-
-  for (let i = 0; i < lineup.length; i++) {
-    const dur = lineup[i].duration_sec;
-    if (cyclePosSec < cursor + dur) {
-      activeIdx = i;
-      positionSec = cyclePosSec - cursor;
-      break;
-    }
-    cursor += dur;
-  }
-
-  const currentRow = lineup[activeIdx];
-  const nextRow = lineup[(activeIdx + 1) % lineup.length];
-  const durationSec = currentRow.duration_sec;
-  const startsInSec = Math.max(1, durationSec - positionSec);
-  const progress = Number((positionSec / durationSec).toFixed(4));
-  const schedule = buildUpcomingSchedule(
-    lineup,
-    activeIdx,
-    startsInSec,
-    channelMeta,
-    nowMs
-  );
-
-  if (!currentRow.waveform_refined && currentRow.filepath) {
+export function getCurrentBroadcast(channelId = 'ch-main', nowMs = Date.now(), availableSets = getAvailableSets()) {
+  const broadcast = calculateBroadcast(channelId, nowMs, availableSets);
+  const currentRow = availableSets.find((row) => row.id === broadcast.setId);
+  if (currentRow && !currentRow.waveform_refined && currentRow.filepath) {
     scheduleFfmpegWaveform(currentRow.id, currentRow.filepath, (refinedPeaks) => {
       try {
         db.prepare(
           `UPDATE sets SET waveform_json = ?, waveform_refined = 1 WHERE id = ?`
         ).run(JSON.stringify(refinedPeaks), currentRow.id);
-      } catch {
-        // ignore update error
+        currentRow.waveform_refined = 1;
+        const cached = availableSetsSnapshot?.find((row) => row.id === currentRow.id);
+        if (cached) cached.waveform_refined = 1;
+      } catch (err) {
+        console.error('[RADIOTV] Waveform update failed:', err.code || err.name);
       }
     });
   }
-
-  return {
-    channelId: normalizedChannel,
-    channelName: channelMeta.name,
-    channelTitle: channelMeta.title,
-    channelSubtitle: channelMeta.subtitle,
-    accent: channelMeta.accent,
-    setId: currentRow.id,
-    code: currentRow.code,
-    shortCode: currentRow.short_code,
-    frequency: channelMeta.frequency,
-    mhz: channelMeta.mhz,
-    sonicTag: channelMeta.subtitle,
-    durationSec,
-    durationFormatted: formatTimecode(durationSec),
-    positionSec,
-    positionFormatted: formatTimecode(positionSec),
-    progress,
-    startsInSec,
-    startedAtMs: nowMs - positionSec * 1000,
-    endsAtMs: nowMs + startsInSec * 1000,
-    nextSetId: nextRow.id,
-    nextCode: nextRow.code,
-    nextShortCode: nextRow.short_code,
-    nextSonicTag: channelMeta.subtitle,
-    streamUrl: `/api/radio/stream/${normalizedChannel}`,
-    preloadNextUrl: `/api/radio/stream-set/${nextRow.id}`,
-    schedule,
-  };
+  return broadcast;
 }
 
 /**
  * Only verified ffmpeg peaks are public. Legacy byte envelopes remain private.
  */
 export function getWaveformForSet(setId) {
-  const row = getInternalSetById(setId);
+  const row = db.prepare('SELECT waveform_json, waveform_refined FROM sets WHERE id = ?').get(setId);
   if (!row || row.waveform_refined !== 1 || !row.waveform_json) return [];
   try {
     const parsed = JSON.parse(row.waveform_json);
@@ -604,26 +423,63 @@ function formatMomentRow(r) {
   };
 }
 
-/**
- * Returns waveform moments for a set ordered by timestamp_sec ASC.
- */
-export function getMomentsForSet(setId) {
-  const rows = db
-    .prepare(
-      `SELECT m.*, COALESCE(l.real_likes_count, 0) AS real_likes_count
-       FROM waveform_moments m
-       LEFT JOIN (
-         SELECT moment_id, COUNT(*) AS real_likes_count
-         FROM moment_likes
-         WHERE user_key NOT GLOB 'u-seed-*'
-         GROUP BY moment_id
-       ) l ON l.moment_id = m.id
-       WHERE set_id = ? AND ${SOCIAL_FILTER}
-       ORDER BY timestamp_sec ASC, id ASC`
-    )
-    .all(setId);
+function momentLikeCount(momentId) {
+  return `(SELECT COUNT(*) FROM moment_likes
+    WHERE moment_id = ${momentId} AND user_key NOT GLOB 'u-seed-*')`;
+}
 
+export function getMomentsForSet(setId, { beforeId } = {}) {
+  const hasCursor = beforeId !== undefined;
+  const rows = db.prepare(`
+    SELECT m.*, ${momentLikeCount('m.id')} AS real_likes_count
+    FROM waveform_moments m
+    WHERE set_id = ? AND ${SOCIAL_FILTER} ${hasCursor ? 'AND id < ?' : ''}
+    ORDER BY id DESC LIMIT ${MOMENT_PAGE_SIZE + 1}
+  `).all(...(hasCursor ? [setId, beforeId] : [setId]));
   return rows.map(formatMomentRow);
+}
+
+const momentDensityCache = new Map();
+const dataVersion = db.prepare('PRAGMA data_version');
+let momentDensityVersion;
+
+function getMomentDensity(setId, durationSec) {
+  if (!(durationSec > 0)) return new Float64Array(HEATMAP_SEGMENTS);
+  const version = dataVersion.get().data_version;
+  if (version !== momentDensityVersion) {
+    momentDensityCache.clear();
+    momentDensityVersion = version;
+  }
+  const cached = momentDensityCache.get(setId);
+  if (cached?.durationSec === durationSec) return cached.density;
+
+  const density = new Float64Array(HEATMAP_SEGMENTS);
+  const groups = db.prepare(`
+    SELECT CAST(MAX(0, MIN(0.9999, CAST(m.timestamp_sec AS REAL) / ?)) * ? AS INTEGER) AS bucket,
+      SUM(1.0 + MIN(5.0, 0.35 * (
+        SELECT COUNT(*) FROM (
+          SELECT 1 FROM moment_likes
+          WHERE moment_id = m.id AND user_key NOT GLOB 'u-seed-*' LIMIT 15
+        )
+      ))) AS weight
+    FROM waveform_moments m
+    WHERE m.set_id = ? AND ${SOCIAL_FILTER}
+    GROUP BY bucket
+  `).all(durationSec, HEATMAP_SEGMENTS, setId);
+  for (const { bucket, weight } of groups) density[bucket] = weight;
+  if (momentDensityCache.size >= 32) momentDensityCache.delete(momentDensityCache.keys().next().value);
+  momentDensityCache.set(setId, { durationSec, density });
+  return density;
+}
+
+export function getMomentHeatmap(setId, durationSec) {
+  return renderHeatmap(getMomentDensity(setId, durationSec));
+}
+
+function addMomentDensity(density, durationSec, timestampSec, weight) {
+  if (!(durationSec > 0) || weight === 0) return;
+  const bucket = Math.floor(Math.max(0, Math.min(0.9999, timestampSec / durationSec)) * HEATMAP_SEGMENTS);
+  density[bucket] += weight;
 }
 
 /**
@@ -648,6 +504,8 @@ export function createWaveformMoment({
     Math.min(maxDur - 1, Math.floor(Number(timestampSec) || 0))
   );
   const now = Date.now();
+  const density = getMomentDensity(resolvedSetId, maxDur);
+  const beforeWriteVersion = momentDensityVersion;
 
   const res = db
     .prepare(
@@ -671,59 +529,49 @@ export function createWaveformMoment({
     .prepare(`SELECT * FROM waveform_moments WHERE id = ?`)
     .get(res.lastInsertRowid);
 
-  const allMoments = getMomentsForSet(resolvedSetId);
-  const heatmap = computeHeatmap(allMoments, maxDur, HEATMAP_SEGMENTS);
-
-  return {
-    moment: formatMomentRow(created),
-    heatmap,
-    momentsCount: allMoments.length,
-  };
+  if (dataVersion.get().data_version !== beforeWriteVersion) {
+    return { moment: formatMomentRow(created), heatmap: getMomentHeatmap(resolvedSetId, maxDur) };
+  }
+  addMomentDensity(density, maxDur, clampedTs, 1);
+  return { moment: formatMomentRow(created), heatmap: renderHeatmap(density) };
 }
 
-/**
- * Increments likes_count on a waveform moment (deduplicated per userKey).
- */
 export function likeWaveformMoment(momentId, userKey) {
-  const existing = db
-    .prepare(`SELECT * FROM waveform_moments WHERE id = ?`)
-    .get(Number(momentId));
-  if (
-    !existing ||
-    existing.user_id.startsWith('u-seed-') ||
-    String(userKey).startsWith('u-seed-')
-  ) {
-    return null;
+  if (String(userKey).startsWith('u-seed-')) return null;
+  let existing;
+  let changes;
+  let durationSec;
+  let density;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    existing = db.prepare(`
+      SELECT m.*, ${momentLikeCount('m.id')} AS real_likes_count
+      FROM waveform_moments m WHERE id = ? AND ${SOCIAL_FILTER}
+    `).get(momentId);
+    if (existing) {
+      durationSec = getInternalSetById(existing.set_id)?.duration_sec ?? 0;
+      density = getMomentDensity(existing.set_id, durationSec);
+      ({ changes } = db.prepare(`
+        INSERT INTO moment_likes (moment_id, user_key, created_at) VALUES (?, ?, ?)
+        ON CONFLICT(moment_id, user_key) DO NOTHING
+      `).run(existing.id, userKey, Date.now()));
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
+  if (!existing) return null;
 
-  const alreadyLiked = db
-    .prepare(`SELECT 1 FROM moment_likes WHERE moment_id = ? AND user_key = ?`)
-    .get(existing.id, userKey);
-
-  if (!alreadyLiked) {
-    db.prepare(
-      `INSERT OR IGNORE INTO moment_likes (moment_id, user_key, created_at) VALUES (?, ?, ?)`
-    ).run(existing.id, userKey, Date.now());
-    db.prepare(
-      `UPDATE waveform_moments SET likes_count = likes_count + 1 WHERE id = ?`
-    ).run(existing.id);
-  }
-
-  const updated = db
-    .prepare(`SELECT * FROM waveform_moments WHERE id = ?`)
-    .get(existing.id);
-  const setRow = getInternalSetById(updated.set_id);
-  const allMoments = getMomentsForSet(updated.set_id);
-  const heatmap = computeHeatmap(
-    allMoments,
-    setRow ? setRow.duration_sec : 0,
-    HEATMAP_SEGMENTS
-  );
+  const previousLikes = existing.real_likes_count;
+  existing.real_likes_count += changes;
+  const delta = Math.min(5, existing.real_likes_count * 0.35) - Math.min(5, previousLikes * 0.35);
+  addMomentDensity(density, durationSec, existing.timestamp_sec, delta);
 
   return {
-    moment: allMoments.find((moment) => moment.id === updated.id),
-    heatmap,
-    alreadyLiked: Boolean(alreadyLiked),
+    moment: formatMomentRow(existing),
+    heatmap: renderHeatmap(density),
+    alreadyLiked: changes === 0,
   };
 }
 
@@ -846,22 +694,31 @@ export function reactToChatMessage({ messageId, userId, reactionType }) {
     return null;
   }
 
-  const existing = db
-    .prepare(
-      `SELECT id FROM chat_reactions
-       WHERE message_id = ? AND user_id = ? AND reaction_type = ?`
-    )
-    .get(msg.id, userId, reactionType);
+  let action;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db
+      .prepare(
+        `SELECT id FROM chat_reactions
+         WHERE message_id = ? AND user_id = ? AND reaction_type = ?`
+      )
+      .get(msg.id, userId, reactionType);
 
-  let action = 'added';
-  if (existing) {
-    db.prepare(`DELETE FROM chat_reactions WHERE id = ?`).run(existing.id);
-    action = 'removed';
-  } else {
-    db.prepare(
-      `INSERT INTO chat_reactions (message_id, user_id, reaction_type, created_at)
-       VALUES (?, ?, ?, ?)`
-    ).run(msg.id, userId, reactionType, Date.now());
+    action = 'added';
+    if (existing) {
+      db.prepare(`DELETE FROM chat_reactions WHERE id = ?`).run(existing.id);
+      action = 'removed';
+    } else {
+      db.prepare(
+        `INSERT INTO chat_reactions (message_id, user_id, reaction_type, created_at)
+         VALUES (?, ?, ?, ?)`
+      ).run(msg.id, userId, reactionType, Date.now());
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 
   const rows = db

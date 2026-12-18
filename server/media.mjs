@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const execFileAsync = promisify(execFile);
 
@@ -48,8 +49,20 @@ const HAS_IONICE = process.platform === 'linux' && fs.existsSync('/usr/bin/ionic
 const pendingJobs = new Map();
 const pendingFastJobs = new Map();
 let encodeQueue = Promise.resolve();
-let prebakeStopped = false;
-let prebakeRunning = false;
+let fastQueue = Promise.resolve();
+let prebakeController;
+let prebakeTask;
+const mediaShutdown = new AbortController();
+
+function runMediaCommand(bin, args, { timeout, signal = mediaShutdown.signal }) {
+  signal.throwIfAborted();
+  const job = execFileAsync(bin, args, {
+    timeout, killSignal: 'SIGKILL', maxBuffer: EXEC_MAX_BUFFER_BYTES,
+  });
+  const cancel = () => job.child.kill('SIGKILL');
+  signal.addEventListener('abort', cancel, { once: true });
+  return job.finally(() => signal.removeEventListener('abort', cancel));
+}
 
 export function getAudioCacheDir() {
   return process.env.RADIOTV_AUDIO_CACHE || DEFAULT_CACHE_DIR;
@@ -126,7 +139,7 @@ function buildEncodeArgs(source, outputPath) {
   ];
 }
 
-function wrapLowPriorityCommand(bin, args) {
+export function wrapLowPriorityCommand(bin, args) {
   if (HAS_NICE && HAS_IONICE) {
     return { bin: '/usr/bin/nice', args: ['-n', '19', '/usr/bin/ionice', '-c', '3', bin, ...args] };
   }
@@ -176,11 +189,11 @@ export async function hasFaststartMoovBeforeMdat(filePath) {
   }
 }
 
-export async function verifySanitizedAudio(filePath) {
-  const { stdout } = await execFileAsync(
+export async function verifySanitizedAudio(filePath, signal) {
+  const { stdout } = await runMediaCommand(
     FFPROBE_BIN,
     ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', filePath],
-    { timeout: PROBE_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER_BYTES }
+    { timeout: PROBE_TIMEOUT_MS, signal }
   );
 
   const info = JSON.parse(stdout);
@@ -218,7 +231,8 @@ export async function verifySanitizedAudio(filePath) {
   return info;
 }
 
-async function encodeToCache(source, key, targetPath, initialStat) {
+async function encodeToCache(source, key, targetPath, initialStat, signal) {
+  signal.throwIfAborted();
   const cacheDir = getAudioCacheDir();
   await fs.promises.mkdir(cacheDir, { recursive: true, mode: CACHE_DIR_MODE });
   if (fs.existsSync(targetPath)) {
@@ -229,12 +243,10 @@ async function encodeToCache(source, key, targetPath, initialStat) {
   try {
     const encodeArgs = buildEncodeArgs(source, tempPath);
     const cmd = wrapLowPriorityCommand(FFMPEG_BIN, encodeArgs);
-    await execFileAsync(cmd.bin, cmd.args, {
-      timeout: ENCODE_TIMEOUT_MS,
-      maxBuffer: EXEC_MAX_BUFFER_BYTES,
-    });
+    await runMediaCommand(cmd.bin, cmd.args, { timeout: ENCODE_TIMEOUT_MS, signal });
 
-    await verifySanitizedAudio(tempPath);
+    await verifySanitizedAudio(tempPath, signal);
+    signal.throwIfAborted();
 
     const currentStat = await fs.promises.stat(source);
     if (
@@ -284,7 +296,8 @@ export function getCachedAudioInfo(source) {
  * Original files are read-only. Public streams use an atomically published AAC-LC .m4a
  * with +faststart, loudnorm, and zero source metadata/chapters.
  */
-export async function sanitizedAudioPath(source) {
+export async function sanitizedAudioPath(source, signal = mediaShutdown.signal) {
+  signal.throwIfAborted();
   const stat = await fs.promises.stat(source);
   if (!stat.isFile()) {
     throw new Error('Audio source unavailable');
@@ -306,7 +319,7 @@ export async function sanitizedAudioPath(source) {
 
   const job = encodeQueue
     .catch(() => {})
-    .then(() => encodeToCache(source, key, targetPath, stat));
+    .then(() => encodeToCache(source, key, targetPath, stat, signal));
 
   encodeQueue = job;
   pendingJobs.set(key, job);
@@ -318,10 +331,10 @@ export async function sanitizedAudioPath(source) {
 }
 
 async function verifyFastRemuxedAudio(filePath) {
-  const { stdout } = await execFileAsync(
+  const { stdout } = await runMediaCommand(
     FFPROBE_BIN,
     ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', filePath],
-    { timeout: PROBE_TIMEOUT_MS, maxBuffer: EXEC_MAX_BUFFER_BYTES }
+    { timeout: PROBE_TIMEOUT_MS }
   );
 
   const info = JSON.parse(stdout);
@@ -374,7 +387,9 @@ export async function fastFallbackAudioPath(source) {
     return pendingFastJobs.get(key);
   }
 
-  const job = (async () => {
+  const job = fastQueue.catch(() => {}).then(async () => {
+    mediaShutdown.signal.throwIfAborted();
+    if (fs.existsSync(v2Path)) return { path: v2Path, ext: '.m4a', isV2: true };
     await fs.promises.mkdir(cacheDir, { recursive: true, mode: CACHE_DIR_MODE });
     if (fs.existsSync(fastPath)) {
       return { path: fastPath, ext, isV2: false };
@@ -385,6 +400,8 @@ export async function fastFallbackAudioPath(source) {
         '-nostdin',
         '-v',
         'error',
+        '-threads',
+        '1',
         '-i',
         source,
         '-vn',
@@ -412,19 +429,20 @@ export async function fastFallbackAudioPath(source) {
       }
       args.push('-y', tempPath);
 
-      await execFileAsync(FFMPEG_BIN, args, {
-        timeout: 120_000,
-        maxBuffer: EXEC_MAX_BUFFER_BYTES,
-      });
+      const command = wrapLowPriorityCommand(FFMPEG_BIN, args);
+      await runMediaCommand(command.bin, command.args, { timeout: 120_000 });
       await verifyFastRemuxedAudio(tempPath);
+      mediaShutdown.signal.throwIfAborted();
+      if (fs.existsSync(v2Path)) return { path: v2Path, ext: '.m4a', isV2: true };
       await fs.promises.chmod(tempPath, CACHE_FILE_MODE).catch(() => {});
       await fs.promises.rename(tempPath, fastPath);
       return { path: fastPath, ext, isV2: false };
     } finally {
       await fs.promises.rm(tempPath, { force: true }).catch(() => {});
     }
-  })();
+  });
 
+  fastQueue = job;
   pendingFastJobs.set(key, job);
   try {
     return await job;
@@ -438,68 +456,66 @@ export async function fastFallbackAudioPath(source) {
  * Re-evaluates schedule priority before every single file so on-air & upcoming slots always go first.
  */
 export function startBackgroundPrebake(getPrioritizedSources, onBaked = null) {
-  if (prebakeRunning || process.env.RADIOTV_DISABLE_PREBAKE === '1') {
-    return;
-  }
-  prebakeStopped = false;
-  prebakeRunning = true;
+  if (prebakeTask || mediaShutdown.signal.aborted || process.env.RADIOTV_DISABLE_PREBAKE === '1') return;
+  const controller = new AbortController();
+  prebakeController = controller;
+  const { signal } = controller;
 
   const run = async () => {
     const failedRecently = new Map();
-    const RETRY_COOLDOWN_MS = 10 * 60_000;
-    try {
-      const delayMs = getPrebakeDelayMs();
-      while (!prebakeStopped) {
-        const now = Date.now();
-        const sources = getPrioritizedSources();
-        const nextItem = sources.find((item) => {
-          const failedAt = failedRecently.get(item.id);
-          if (failedAt && now - failedAt < RETRY_COOLDOWN_MS) return false;
-          const info = getCachedAudioInfo(item.filepath);
-          return Boolean(info && !info.ready);
-        });
-
-        if (!nextItem) {
-          break;
-        }
-
-        try {
-          const outPath = await sanitizedAudioPath(nextItem.filepath);
-          failedRecently.delete(nextItem.id);
-          // Clean up any temporary .fast- fallback for this key once v2 is ready.
-          const baseKey = path.basename(outPath, '.m4a');
-          const origExt = path.extname(nextItem.filepath).toLowerCase();
-          await fs.promises
-            .rm(path.join(getAudioCacheDir(), `.fast-${baseKey}${origExt}`), { force: true })
-            .catch(() => {});
-          if (typeof onBaked === 'function') {
-            onBaked(nextItem, outPath);
-          }
-        } catch (err) {
-          failedRecently.set(nextItem.id, Date.now());
-          console.error(
-            `[RADIOTV] Pre-bake failed for ${nextItem.id || 'set'}:`,
-            err?.message || err
-          );
-        }
-
-        if (delayMs > 0 && !prebakeStopped) {
-          await new Promise((resolve) => {
-            const t = setTimeout(resolve, delayMs);
-            t.unref?.();
-          });
-        }
+    const retryCooldownMs = 10 * 60_000;
+    const delayMs = getPrebakeDelayMs();
+    while (!signal.aborted) {
+      let nextRetry = Infinity;
+      const now = Date.now();
+      const next = getPrioritizedSources().find((item) => {
+        const info = getCachedAudioInfo(item.filepath);
+        if (!info || info.ready) return false;
+        const retryAt = failedRecently.get(info.key) ?? 0;
+        if (retryAt <= now) return true;
+        nextRetry = Math.min(nextRetry, retryAt);
+        return false;
+      });
+      if (!next) {
+        if (!Number.isFinite(nextRetry)) return;
+        await sleep(nextRetry - now, undefined, { signal, ref: false });
+        continue;
       }
-    } finally {
-      prebakeRunning = false;
+
+      const info = getCachedAudioInfo(next.filepath);
+      if (!info) continue;
+      try {
+        const outPath = await sanitizedAudioPath(next.filepath, signal);
+        failedRecently.delete(info.key);
+        if (signal.aborted) return;
+        const origExt = path.extname(next.filepath).toLowerCase();
+        await fs.promises.rm(path.join(getAudioCacheDir(), `.fast-${info.key}${origExt}`), {
+          force: true,
+        }).catch(() => {});
+        if (!signal.aborted) onBaked?.(next, outPath);
+      } catch (error) {
+        if (signal.aborted) return;
+        failedRecently.set(info.key, Date.now() + retryCooldownMs);
+        console.error(`[RADIOTV] Pre-bake failed for ${next.id || 'set'}:`, error.code || error.name);
+      }
+      if (delayMs > 0) await sleep(delayMs, undefined, { signal, ref: false });
     }
   };
 
-  setImmediate(() => {
-    void run();
+  prebakeTask = Promise.resolve().then(run).catch((error) => {
+    if (!signal.aborted) console.error('[RADIOTV] Pre-bake worker failed:', error.code || error.name);
+  }).finally(() => {
+    prebakeController = undefined;
+    prebakeTask = undefined;
   });
 }
 
 export function stopBackgroundPrebake() {
-  prebakeStopped = true;
+  prebakeController?.abort();
+  return prebakeTask;
+}
+
+export function stopMediaWorkers() {
+  mediaShutdown.abort();
+  return Promise.allSettled([stopBackgroundPrebake(), ...pendingJobs.values(), ...pendingFastJobs.values()]);
 }

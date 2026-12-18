@@ -3,49 +3,75 @@ import { isIP } from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SECRET_FILE = path.join(__dirname, '.secret');
+const DATA_DIR = path.resolve(process.env.RADIOTV_DATA_DIR || __dirname);
+const SECRET_FILE = path.join(DATA_DIR, '.secret');
 const MIN_SECRET_LENGTH = 32;
 
 const DEFAULT_POW_DIFFICULTY = 3;
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const CHALLENGE_SIG_LENGTH = 24;
-const MAX_USED_CHALLENGES = 5000;
+const MAX_ACTIVE_CHALLENGES = 4096;
 const MAX_NONCE_LENGTH = 64;
 
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PIN_SALT_BYTES = 16;
 const PIN_SCRYPT_KEYLEN = 64;
+const scrypt = promisify(crypto.scrypt);
+const PIN_CONCURRENCY = 2;
+const PIN_QUEUE_LIMIT = 8;
+const waitingForScrypt = [];
+let runningScrypt = 0;
 
 const RATE_LIMIT_TTL_MS = 600_000;
-const RATE_LIMIT_PRUNE_THRESHOLD = 10_000;
+const RATE_LIMIT_MAX_KEYS = 4096;
 const CHAT_SPAM_WINDOW_MS = 60_000;
-const CHAT_SPAM_PRUNE_THRESHOLD = 1000;
-const CHAT_SPAM_PRUNE_INTERVAL_MS = 600_000;
+const CHAT_SPAM_MAX_KEYS = 4096;
 const MAX_XFF_HOPS = 10;
 
+function readSecret(filename) {
+  let value;
+  try {
+    value = fs.readFileSync(filename, 'utf8').trim();
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (value.length < MIN_SECRET_LENGTH) throw new Error('Stored RADIOTV secret is too short');
+  return value;
+}
+
 function loadOrCreateSecret() {
-  if (process.env.RADIOTV_SECRET) {
-    return process.env.RADIOTV_SECRET;
-  }
-  try {
-    if (fs.existsSync(SECRET_FILE)) {
-      const val = fs.readFileSync(SECRET_FILE, 'utf8').trim();
-      if (val.length >= MIN_SECRET_LENGTH) {
-        return val;
-      }
+  const configured = process.env.RADIOTV_SECRET;
+  if (configured) {
+    if (configured.trim().length < MIN_SECRET_LENGTH) {
+      throw new Error('RADIOTV_SECRET must contain at least 32 characters');
     }
-  } catch {
-    // ignore read error
+    return configured;
   }
-  const generated = crypto.randomBytes(32).toString('hex');
+  const legacyFile = path.join(__dirname, '.secret');
+  const existing = readSecret(SECRET_FILE) ??
+    (SECRET_FILE === legacyFile ? null : readSecret(legacyFile));
+  if (existing) return existing;
+
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(DATA_DIR, '.secret-'));
+  const temporary = path.join(dir, 'key');
   try {
-    fs.writeFileSync(SECRET_FILE, generated, { mode: 0o600 });
-  } catch {
-    // ignore write error
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(temporary, generated, { mode: 0o600 });
+    try {
+      fs.linkSync(temporary, SECRET_FILE);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      return readSecret(SECRET_FILE);
+    }
+    return generated;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
-  return generated;
 }
 
 const SERVER_SECRET = loadOrCreateSecret();
@@ -81,24 +107,13 @@ export const AVATAR_PALETTE = [
   '#E879F9',
 ];
 
-// Active PoW challenges and used challenge IDs mapped to expiration timestamp
 const activeChallenges = new Map();
-const usedChallenges = new Map();
 
-function cleanupChallenges(now = Date.now()) {
-  for (const [id, data] of activeChallenges.entries()) {
-    if (data.expiresAt < now) {
-      activeChallenges.delete(id);
-    }
-  }
-  for (const [id, expiresAt] of usedChallenges.entries()) {
-    if (expiresAt < now) {
-      usedChallenges.delete(id);
-    }
-  }
-  while (usedChallenges.size > MAX_USED_CHALLENGES) {
-    const oldestKey = usedChallenges.keys().next().value;
-    usedChallenges.delete(oldestKey);
+// Entries have the same TTL and are ordered by insertion or the latest update.
+function pruneExpiredPrefix(map, now, getExpiry) {
+  for (const [key, entry] of map) {
+    if (getExpiry(entry) > now) break;
+    map.delete(key);
   }
 }
 
@@ -125,9 +140,10 @@ function timingSafeEqualStrings(aStr, bStr, encoding = 'utf8') {
  */
 export function createChallenge(difficulty = DEFAULT_POW_DIFFICULTY) {
   const now = Date.now();
-  cleanupChallenges(now);
+  pruneExpiredPrefix(activeChallenges, now, (entry) => entry.expiresAt);
+  if (activeChallenges.size >= MAX_ACTIVE_CHALLENGES) return null;
 
-  const nonceId = crypto.randomBytes(6).toString('hex');
+  const nonceId = crypto.randomBytes(12).toString('hex');
   const prefix = crypto.randomBytes(12).toString('hex');
   const expiresAt = now + CHALLENGE_TTL_MS;
   const rawData = `${nonceId}.${prefix}.${difficulty}.${expiresAt}`;
@@ -138,7 +154,6 @@ export function createChallenge(difficulty = DEFAULT_POW_DIFFICULTY) {
     prefix,
     difficulty,
     expiresAt,
-    used: false,
   });
 
   return {
@@ -154,99 +169,78 @@ export function createChallenge(difficulty = DEFAULT_POW_DIFFICULTY) {
  * Verifies a PoW challenge solution: sha256(prefix + nonce).startsWith('0'.repeat(difficulty))
  */
 export function verifyChallenge(challengeId, nonce) {
-  if (!challengeId || typeof challengeId !== 'string') {
+  if (typeof challengeId !== 'string' || challengeId.length > 128) {
     return { ok: false, error: 'Отсутствует идентификатор PoW-челленджа' };
   }
   if (
-    nonce === undefined ||
-    nonce === null ||
+    (typeof nonce !== 'string' && !Number.isSafeInteger(nonce)) ||
     String(nonce).length > MAX_NONCE_LENGTH
   ) {
     return { ok: false, error: 'Некорректный nonce PoW-челленджа' };
   }
-  if (usedChallenges.has(challengeId)) {
-    return { ok: false, error: 'Челлендж уже использован, запросите новый' };
-  }
-
-  let prefix = '';
-  let difficulty = DEFAULT_POW_DIFFICULTY;
-  let expiresAt = 0;
 
   const stored = activeChallenges.get(challengeId);
-  if (stored) {
-    if (stored.used) {
-      return { ok: false, error: 'Челлендж уже использован' };
-    }
-    prefix = stored.prefix;
-    difficulty = stored.difficulty;
-    expiresAt = stored.expiresAt;
-  } else {
-    const parts = challengeId.split('.');
-    if (parts.length !== 5) {
-      return { ok: false, error: 'Недействительный формат челленджа' };
-    }
-    const [nonceId, pfx, diffStr, expStr, sig] = parts;
-    const rawData = `${nonceId}.${pfx}.${diffStr}.${expStr}`;
-    const expectedSig = hmacDigest(rawData, 'hex').slice(0, CHALLENGE_SIG_LENGTH);
-    if (!timingSafeEqualStrings(sig, expectedSig, 'utf8')) {
-      return { ok: false, error: 'Неверная подпись челленджа' };
-    }
-    prefix = pfx;
-    difficulty = Number(diffStr) || DEFAULT_POW_DIFFICULTY;
-    expiresAt = Number(expStr) || 0;
+  if (!stored) {
+    return { ok: false, error: 'Челлендж уже использован, запросите новый' };
   }
-
-  if (Date.now() > expiresAt) {
+  const { prefix, difficulty, expiresAt } = stored;
+  if (Date.now() >= expiresAt) {
     activeChallenges.delete(challengeId);
     return { ok: false, error: 'Время челленджа истекло, обновите подключение' };
   }
 
-  const target = '0'.repeat(difficulty);
-  const hash = crypto
-    .createHash('sha256')
-    .update(prefix + String(nonce))
-    .digest('hex');
-
-  if (!hash.startsWith(target)) {
+  const hash = crypto.createHash('sha256').update(prefix + String(nonce)).digest('hex');
+  if (!hash.startsWith('0'.repeat(difficulty))) {
     return { ok: false, error: 'PoW-проверка не пройдена' };
   }
 
-  if (stored) {
-    stored.used = true;
-    activeChallenges.delete(challengeId);
-  }
-  usedChallenges.set(challengeId, expiresAt);
-  if (usedChallenges.size > MAX_USED_CHALLENGES) {
-    cleanupChallenges(Date.now());
-  }
-
+  activeChallenges.delete(challengeId);
   return { ok: true, hash };
 }
 
-/**
- * PIN hashing & verification via node:crypto scryptSync
- */
-export function hashPin(pin, existingSalt = null) {
+export async function hashPin(pin, existingSalt = null) {
   const salt = existingSalt || crypto.randomBytes(PIN_SALT_BYTES).toString('hex');
-  const hash = crypto
-    .scryptSync(String(pin), salt, PIN_SCRYPT_KEYLEN)
-    .toString('hex');
-  return { hash, salt };
+  if (runningScrypt >= PIN_CONCURRENCY) {
+    if (waitingForScrypt.length >= PIN_QUEUE_LIMIT) {
+      throw Object.assign(new Error('PIN verification queue is full'), { statusCode: 503 });
+    }
+    await new Promise((resolve) => waitingForScrypt.push(resolve));
+  } else {
+    runningScrypt += 1;
+  }
+  try {
+    const hash = (await scrypt(String(pin), salt, PIN_SCRYPT_KEYLEN)).toString('hex');
+    return { hash, salt };
+  } finally {
+    const next = waitingForScrypt.shift();
+    if (next) next();
+    else runningScrypt -= 1;
+  }
 }
 
-export function verifyPin(pin, storedHash, storedSalt) {
-  try {
-    const { hash } = hashPin(pin, storedSalt);
-    return timingSafeEqualStrings(hash, storedHash, 'hex');
-  } catch {
-    return false;
-  }
+export function hasPinCredentials(user) {
+  return typeof user.pin_salt === 'string' && user.pin_salt.length > 0 &&
+    typeof user.pin_hash === 'string' && /^[a-f0-9]{128}$/i.test(user.pin_hash);
+}
+
+export async function verifyPin(pin, storedHash, storedSalt) {
+  if (!hasPinCredentials({ pin_hash: storedHash, pin_salt: storedSalt })) return false;
+  const { hash } = await hashPin(pin, storedSalt);
+  return timingSafeEqualStrings(hash, storedHash, 'hex');
+}
+
+function pinProof(user) {
+  return hmacDigest(JSON.stringify(['pin', user.id, user.pin_salt, user.pin_hash]), 'base64url');
+}
+
+export function hasVerifiedTokenPin(token, user) {
+  return timingSafeEqualStrings(token.pinProof, pinProof(user));
 }
 
 /**
  * HMAC-signed stateless session token
  */
-export function signToken(user) {
+export function signToken(user, verifiedCredentials = null) {
   const now = Date.now();
   const payload = {
     uid: user.id,
@@ -255,6 +249,7 @@ export function signToken(user) {
     isGuest: Boolean(user.isGuest || user.is_guest),
     iat: now,
     exp: now + TOKEN_TTL_MS,
+    ...(verifiedCredentials ? { pinProof: pinProof(verifiedCredentials) } : {}),
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = hmacDigest(encoded, 'base64url');
@@ -277,9 +272,9 @@ function verifyToken(token) {
       Buffer.from(encoded, 'base64url').toString('utf8')
     );
     if (
-      !payload.uid ||
-      !payload.callsign ||
-      (payload.exp && Date.now() > payload.exp)
+      typeof payload?.uid !== 'string' || !payload.uid ||
+      typeof payload.callsign !== 'string' || !payload.callsign ||
+      !Number.isSafeInteger(payload.exp) || Date.now() >= payload.exp
     ) {
       return null;
     }
@@ -354,97 +349,130 @@ export function sanitizeAvatarColor(raw) {
 /**
  * In-memory Token Bucket Rate Limiter + Anti-Spam
  */
-const buckets = new Map();
 const lastChatByUser = new Map();
-let lastChatPruneAt = 0;
 
 const BUCKET_CONFIGS = {
-  api: { capacity: 120, refillPerSec: 25, minIntervalMs: 0 },
-  login: { capacity: 15, refillPerSec: 1.0, minIntervalMs: 0 },
-  loginAccount: { capacity: 5, refillPerSec: 1 / 300, minIntervalMs: 0 },
+  api: { capacity: 120, refillPerSec: 25 },
+  apiShared: { capacity: 512, refillPerSec: 100 },
+  challenge: { capacity: 24, refillPerSec: 1 },
+  challengeShared: { capacity: 128, refillPerSec: 6 },
+  login: { capacity: 15, refillPerSec: 1 },
+  loginShared: { capacity: 120, refillPerSec: 10 },
+  loginGlobal: { capacity: 240, refillPerSec: 25 },
+  guest: { capacity: 5, refillPerSec: 1 / 60 },
+  guestShared: { capacity: 32, refillPerSec: 0.25 },
+  guestGlobal: { capacity: 64, refillPerSec: 0.5 },
   chat: { capacity: 5, refillPerSec: 0.67, minIntervalMs: 1500 },
-  moment: { capacity: 15, refillPerSec: 2.0, minIntervalMs: 0 },
-  reaction: { capacity: 30, refillPerSec: 5.0, minIntervalMs: 0 },
+  chatGuestIp: { capacity: 5, refillPerSec: 0.67, minIntervalMs: 1500 },
+  chatGuestShared: { capacity: 90, refillPerSec: 10 },
+  moment: { capacity: 15, refillPerSec: 2 },
+  momentGuestIp: { capacity: 15, refillPerSec: 0.25 },
+  momentGuestShared: { capacity: 90, refillPerSec: 5 },
+  reaction: { capacity: 30, refillPerSec: 5 },
+  reactionGuestIp: { capacity: 30, refillPerSec: 0.5 },
+  reactionGuestShared: { capacity: 90, refillPerSec: 15 },
 };
-
-function pruneExpiredEntries(map, now, ttlMs, getTimestamp) {
-  for (const [key, entry] of map.entries()) {
-    if (now - getTimestamp(entry) >= ttlMs) {
-      map.delete(key);
-    }
-  }
-}
+const buckets = new Map(Object.keys(BUCKET_CONFIGS).map((type) => [type, new Map()]));
 
 export function checkRateLimit(type, key) {
-  const cfg = BUCKET_CONFIGS[type] || BUCKET_CONFIGS.api;
-  const bucketKey = `${type}:${key}`;
+  const entries = buckets.get(type);
+  const cfg = BUCKET_CONFIGS[type];
   const now = Date.now();
-
-  let state = buckets.get(bucketKey);
-  if (!state) {
-    state = { tokens: cfg.capacity, lastRefill: now, lastAction: 0 };
-    buckets.set(bucketKey, state);
-  }
-
-  const elapsedSec = Math.max(0, (now - state.lastRefill) / 1000);
-  state.tokens = Math.min(cfg.capacity, state.tokens + elapsedSec * cfg.refillPerSec);
-  state.lastRefill = now;
-
-  if (cfg.minIntervalMs > 0 && now - state.lastAction < cfg.minIntervalMs) {
-    const retryAfterMs = cfg.minIntervalMs - (now - state.lastAction);
+  // Keep the entry at least until its tokens would have fully refilled.
+  const ttl = Math.max(RATE_LIMIT_TTL_MS, Math.ceil(cfg.capacity * 1000 / cfg.refillPerSec));
+  const expiry = (entry) => entry.lastAction + ttl;
+  pruneExpiredPrefix(entries, now, expiry);
+  const state = entries.get(key);
+  if (!state && entries.size >= RATE_LIMIT_MAX_KEYS) {
+    const earliest = entries.values().next().value;
     return {
       allowed: false,
-      retryAfterMs,
-      error: 'Слишком часто. Выдержите паузу полторы секунды.',
-    };
-  }
-
-  if (state.tokens < 1) {
-    const retryAfterMs = Math.ceil(((1 - state.tokens) / cfg.refillPerSec) * 1000);
-    return {
-      allowed: false,
-      retryAfterMs,
+      retryAfterMs: expiry(earliest) - now,
       error: 'Превышен лимит запросов. Подождите пару секунд.',
     };
   }
 
-  state.tokens -= 1;
-  state.lastAction = now;
-
-  if (buckets.size > RATE_LIMIT_PRUNE_THRESHOLD) {
-    pruneExpiredEntries(buckets, now, RATE_LIMIT_TTL_MS, (entry) => entry.lastRefill);
+  const elapsedMs = state ? Math.max(0, now - state.lastAction) : Infinity;
+  if (elapsedMs < (cfg.minIntervalMs ?? 0)) {
+    return {
+      allowed: false,
+      retryAfterMs: cfg.minIntervalMs - elapsedMs,
+      error: 'Слишком часто. Выдержите паузу полторы секунды.',
+    };
+  }
+  const tokens = state
+    ? Math.min(cfg.capacity, state.tokens + elapsedMs * cfg.refillPerSec / 1000)
+    : cfg.capacity;
+  if (tokens < 1) {
+    return {
+      allowed: false,
+      retryAfterMs: Math.ceil((1 - tokens) * 1000 / cfg.refillPerSec),
+      error: 'Превышен лимит запросов. Подождите пару секунд.',
+    };
   }
 
+  entries.delete(key);
+  entries.set(key, { tokens: tokens - 1, lastAction: now });
   return { allowed: true };
 }
 
-export function checkChatSpam(userKey, text) {
+export function checkChatSpam(userKey, text, guestIp = null) {
   const normalized = text.toLowerCase().trim();
   const now = Date.now();
-  const prev = lastChatByUser.get(userKey);
+  const keys = [`uid:${userKey}`];
+  if (guestIp) keys.push(`ip:${guestIp}`);
 
-  if (
-    lastChatByUser.size > CHAT_SPAM_PRUNE_THRESHOLD ||
-    now - lastChatPruneAt >= CHAT_SPAM_PRUNE_INTERVAL_MS
-  ) {
-    lastChatPruneAt = now;
-    pruneExpiredEntries(
-      lastChatByUser,
-      now,
-      CHAT_SPAM_WINDOW_MS,
-      (entry) => entry.time
-    );
-  }
-
-  if (prev && prev.text === normalized && now - prev.time < CHAT_SPAM_WINDOW_MS) {
+  pruneExpiredPrefix(lastChatByUser, now, (entry) => entry.time + CHAT_SPAM_WINDOW_MS);
+  if (keys.some((key) => lastChatByUser.get(key)?.text === normalized)) {
     return {
       allowed: false,
       error: 'Не дублируйте одно и то же сообщение подряд.',
     };
   }
+  const newKeys = keys.filter((key) => !lastChatByUser.has(key)).length;
+  if (lastChatByUser.size + newKeys > CHAT_SPAM_MAX_KEYS) {
+    return { allowed: false, error: 'Превышен лимит запросов. Подождите пару секунд.' };
+  }
+  return {
+    allowed: true,
+    record() {
+      for (const key of keys) {
+        lastChatByUser.delete(key);
+        lastChatByUser.set(key, { text: normalized, time: now });
+      }
+    },
+  };
+}
 
-  lastChatByUser.set(userKey, { text: normalized, time: now });
-  return { allowed: true };
+const pinFailures = new Map();
+const accountsVerifyingPin = new Set();
+const PIN_FAILURE_WINDOW_MS = 60_000;
+const PIN_FAILURE_LIMIT = 5;
+
+export async function checkAccountPin(user, pin) {
+  const now = Date.now();
+  const expires = (entry) => entry.lastFailure + PIN_FAILURE_WINDOW_MS;
+  pruneExpiredPrefix(pinFailures, now, expires);
+  const recent = pinFailures.get(user.id);
+  if (recent?.count >= PIN_FAILURE_LIMIT) {
+    return { retryAfterMs: expires(recent) - now };
+  }
+  if (accountsVerifyingPin.has(user.id)) return { retryAfterMs: 1000 };
+  if (!recent && pinFailures.size + accountsVerifyingPin.size >= RATE_LIMIT_MAX_KEYS) {
+    throw Object.assign(new Error('PIN failure tracker is full'), { statusCode: 503 });
+  }
+
+  accountsVerifyingPin.add(user.id);
+  try {
+    const verified = await verifyPin(pin, user.pin_hash, user.pin_salt);
+    pinFailures.delete(user.id);
+    if (!verified) {
+      pinFailures.set(user.id, { count: (recent?.count ?? 0) + 1, lastFailure: Date.now() });
+    }
+    return { verified };
+  } finally {
+    accountsVerifyingPin.delete(user.id);
+  }
 }
 
 function normalizeIp(ip) {
@@ -461,23 +489,21 @@ export function getClientIp(req) {
       .filter(Boolean)
   );
   if (!peer || !trusted.has(peer)) {
-    return peer || 'unknown';
+    return peer || null;
   }
 
   const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded !== 'string') return peer;
+  const hopCount = Number(process.env.RADIOTV_TRUSTED_PROXY_HOPS ?? 1);
+  if (typeof forwarded !== 'string' || !Number.isInteger(hopCount) ||
+      hopCount < 1 || hopCount > MAX_XFF_HOPS) return null;
 
-  const hops = forwarded.split(',').map((ip) => normalizeIp(ip));
-  if (hops.length > MAX_XFF_HOPS || hops.some((ip) => !isIP(ip))) {
-    return peer;
+  const hops = forwarded.split(',').slice(-hopCount).map(normalizeIp);
+  if (hops.length !== hopCount) return null;
+  const [client, ...proxyHops] = hops;
+  if (!isIP(client) || trusted.has(client) || !proxyHops.every((hop) => trusted.has(hop))) {
+    return null;
   }
-
-  for (let i = hops.length - 1; i >= 0; i--) {
-    if (!trusted.has(hops[i])) {
-      return hops[i];
-    }
-  }
-  return peer;
+  return client;
 }
 
 export function isStrongPin(pin) {

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { FFMPEG_BIN } from './media.mjs';
+import { FFMPEG_BIN, wrapLowPriorityCommand } from './media.mjs';
 
 const DEFAULT_WAVEFORM_POINTS = 240;
 const DEFAULT_HEATMAP_SEGMENTS = 60;
@@ -83,32 +83,20 @@ function decodePcmToRawPeaks(pcm, points) {
   return raw;
 }
 
-function extractFfmpegPeaks(filepath, points = DEFAULT_WAVEFORM_POINTS) {
+function extractFfmpegPeaks(filepath, points, signal) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let totalBytes = 0;
     let failed = false;
     let settled = false;
 
-    const proc = spawn(
-      FFMPEG_BIN,
-      [
-        '-nostdin',
-        '-v',
-        'error',
-        '-i',
-        filepath,
-        '-vn',
-        '-ac',
-        '1',
-        '-ar',
-        String(PCM_SAMPLE_RATE_HZ),
-        '-f',
-        's16le',
-        'pipe:1',
-      ],
-      { stdio: ['ignore', 'pipe', 'ignore'] }
-    );
+    const command = wrapLowPriorityCommand(FFMPEG_BIN, [
+      '-nostdin', '-v', 'error', '-threads', '1', '-i', filepath, '-vn',
+      '-ac', '1', '-ar', String(PCM_SAMPLE_RATE_HZ), '-f', 's16le', 'pipe:1',
+    ]);
+    const proc = spawn(command.bin, command.args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const cancel = () => proc.kill('SIGKILL');
+    signal.addEventListener('abort', cancel, { once: true });
 
     const fail = (err) => {
       if (settled) return;
@@ -119,8 +107,7 @@ function extractFfmpegPeaks(filepath, points = DEFAULT_WAVEFORM_POINTS) {
 
     const timer = setTimeout(() => {
       failed = true;
-      proc.kill('SIGKILL');
-      fail(new Error('ffmpeg waveform timeout'));
+      cancel();
     }, FFMPEG_TIMEOUT_MS);
 
     proc.stdout.on('data', (chunk) => {
@@ -137,8 +124,9 @@ function extractFfmpegPeaks(filepath, points = DEFAULT_WAVEFORM_POINTS) {
 
     proc.on('close', (code) => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
       if (settled) return;
-      if (failed || code !== 0 || totalBytes < points * MIN_BYTES_PER_POINT) {
+      if (signal.aborted || failed || code !== 0 || totalBytes < points * MIN_BYTES_PER_POINT) {
         return fail(new Error(`ffmpeg exited with ${code}`));
       }
 
@@ -155,7 +143,11 @@ function extractFfmpegPeaks(filepath, points = DEFAULT_WAVEFORM_POINTS) {
  */
 const ffmpegQueue = [];
 const inFlightSetIds = new Set();
-let isWorkerBusy = false;
+let activeJob;
+let nextJobTimer;
+const waveformStop = new AbortController();
+const failedUntil = new Map();
+const RETRY_COOLDOWN_MS = 10 * 60_000;
 
 export function scheduleFfmpegWaveform(
   setId,
@@ -163,33 +155,50 @@ export function scheduleFfmpegWaveform(
   onComplete,
   points = DEFAULT_WAVEFORM_POINTS
 ) {
-  if (inFlightSetIds.has(setId)) return;
+  if (waveformStop.signal.aborted || inFlightSetIds.has(setId)) return;
+  const now = Date.now();
+  for (const [id, until] of failedUntil) {
+    if (until > now) break;
+    failedUntil.delete(id);
+  }
+  if (failedUntil.has(setId)) return;
   inFlightSetIds.add(setId);
   ffmpegQueue.push({ setId, filepath, onComplete, points });
   processNextFfmpegJob();
 }
 
 function processNextFfmpegJob() {
-  if (isWorkerBusy || ffmpegQueue.length === 0) return;
-  isWorkerBusy = true;
+  if (waveformStop.signal.aborted || activeJob || nextJobTimer || ffmpegQueue.length === 0) return;
 
   const job = ffmpegQueue.shift();
-  extractFfmpegPeaks(job.filepath, job.points)
+  activeJob = extractFfmpegPeaks(job.filepath, job.points, waveformStop.signal)
     .then((peaks) => {
-      if (peaks && peaks.length === job.points) {
+      if (!waveformStop.signal.aborted && peaks?.length === job.points) {
         job.onComplete(peaks);
       }
     })
     .catch(() => {
-      // Failed decode leaves the cache unrefined and eligible for a later retry.
+      if (!waveformStop.signal.aborted) failedUntil.set(job.setId, Date.now() + RETRY_COOLDOWN_MS);
     })
     .finally(() => {
       inFlightSetIds.delete(job.setId);
-      isWorkerBusy = false;
-      if (ffmpegQueue.length > 0) {
-        setTimeout(processNextFfmpegJob, QUEUE_STEP_DELAY_MS);
+      activeJob = undefined;
+      if (!waveformStop.signal.aborted && ffmpegQueue.length > 0) {
+        nextJobTimer = setTimeout(() => {
+          nextJobTimer = undefined;
+          processNextFfmpegJob();
+        }, QUEUE_STEP_DELAY_MS);
+        nextJobTimer.unref();
       }
     });
+}
+
+export function stopWaveformWorker() {
+  waveformStop.abort();
+  clearTimeout(nextJobTimer);
+  ffmpegQueue.length = 0;
+  inFlightSetIds.clear();
+  return activeJob;
 }
 
 /**
@@ -204,22 +213,29 @@ export function computeHeatmap(
   if (!(durationSec > 0)) return new Array(segments).fill(0);
 
   const safeDuration = Number(durationSec);
-  const buckets = new Float64Array(segments);
+  const density = new Float64Array(segments);
 
   if (Array.isArray(moments)) {
     for (const m of moments) {
       const ts = Number(m.timestampSec ?? m.timestamp_sec ?? 0);
       const likes = Number(m.likesCount ?? m.likes_count ?? 0);
       const ratio = Math.max(0, Math.min(0.9999, ts / safeDuration));
-      const idx = Math.floor(ratio * segments);
-      const weight = 1.0 + Math.min(5, likes * 0.35);
-
-      buckets[idx] += weight;
-      if (idx > 0) buckets[idx - 1] += weight * 0.45;
-      if (idx < segments - 1) buckets[idx + 1] += weight * 0.45;
-      if (idx > 1) buckets[idx - 2] += weight * 0.15;
-      if (idx < segments - 2) buckets[idx + 2] += weight * 0.15;
+      density[Math.floor(ratio * segments)] += 1.0 + Math.min(5, likes * 0.35);
     }
+  }
+  return renderHeatmap(density);
+}
+
+export function renderHeatmap(density) {
+  const segments = density.length;
+  const buckets = new Float64Array(segments);
+  for (let idx = 0; idx < segments; idx++) {
+    const weight = density[idx];
+    buckets[idx] += weight;
+    if (idx > 0) buckets[idx - 1] += weight * 0.45;
+    if (idx < segments - 1) buckets[idx + 1] += weight * 0.45;
+    if (idx > 1) buckets[idx - 2] += weight * 0.15;
+    if (idx < segments - 2) buckets[idx + 2] += weight * 0.15;
   }
 
   let maxVal = 0;

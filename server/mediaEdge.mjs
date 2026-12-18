@@ -25,6 +25,16 @@ export function getMediaUrlTtlSec() {
   return DEFAULT_TTL_SEC;
 }
 
+function httpUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) &&
+      !url.username && !url.password ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getConfiguredEdges() {
   const raw = (process.env.RADIOTV_MEDIA_EDGES || '').trim();
   if (!raw) return [];
@@ -33,11 +43,17 @@ export function getConfiguredEdges() {
     if (!Array.isArray(parsed)) return [];
     const primaryOverride = (process.env.RADIOTV_MEDIA_PRIMARY_EDGE || '').trim().toLowerCase();
     return parsed
-      .filter((e) => e && typeof e.id === 'string' && typeof e.baseUrl === 'string' && e.baseUrl)
+      .filter((e) => {
+        if (!e || typeof e.id !== 'string' || !e.id || e.id === 'origin' ||
+            typeof e.baseUrl !== 'string') return false;
+        const url = httpUrl(e.baseUrl);
+        return url && !url.search && !url.hash &&
+          (!e.healthUrl || (typeof e.healthUrl === 'string' && httpUrl(e.healthUrl)));
+      })
       .map((e, idx) => ({
         id: String(e.id),
         region: String(e.region || e.id).toUpperCase(),
-        baseUrl: String(e.baseUrl).replace(/\/+$/, ''),
+        baseUrl: new URL(e.baseUrl).href.replace(/\/+$/, ''),
         healthUrl: typeof e.healthUrl === 'string' ? e.healthUrl.trim() : '',
         priority:
           primaryOverride && String(e.id).toLowerCase() === primaryOverride
@@ -114,8 +130,8 @@ function edgeHasFile(edge, filename) {
   }
 }
 
-function getEdgeHealth(edgeId) {
-  return edgeHealthState.get(edgeId) || { healthy: true, consecutiveFailures: 0, lastCheckedAt: 0 };
+function getEdgeHealth(edge) {
+  return edgeHealthState.get(edge.id) || { healthy: !edge.healthUrl, consecutiveFailures: 0, lastCheckedAt: 0 };
 }
 
 async function probeSingleEdge(edge) {
@@ -124,36 +140,26 @@ async function probeSingleEdge(edge) {
   const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
   timer.unref?.();
 
-  const prev = getEdgeHealth(edge.id);
+  const prev = getEdgeHealth(edge);
+  let healthy = false;
   try {
     const res = await fetch(edge.healthUrl, {
       method: 'GET',
+      redirect: 'manual',
       signal: controller.signal,
       headers: { 'User-Agent': 'RADIOTV-HealthCheck/1.0' },
     });
-    if (res.ok) {
-      edgeHealthState.set(edge.id, {
-        healthy: true,
-        consecutiveFailures: 0,
-        lastCheckedAt: Date.now(),
-      });
-    } else {
-      const fails = prev.consecutiveFailures + 1;
-      edgeHealthState.set(edge.id, {
-        healthy: fails < 2,
-        consecutiveFailures: fails,
-        lastCheckedAt: Date.now(),
-      });
-    }
+    await res.body?.cancel();
+    healthy = res.ok;
   } catch {
-    const fails = prev.consecutiveFailures + 1;
-    edgeHealthState.set(edge.id, {
-      healthy: fails < 2,
-      consecutiveFailures: fails,
-      lastCheckedAt: Date.now(),
-    });
+    // Network failures are reflected in the next candidate list.
   } finally {
     clearTimeout(timer);
+    edgeHealthState.set(edge.id, {
+      healthy,
+      consecutiveFailures: healthy ? 0 : prev.consecutiveFailures + 1,
+      lastCheckedAt: Date.now(),
+    });
   }
 }
 
@@ -181,7 +187,7 @@ export function stopEdgeHealthMonitor() {
 
 export function getEdgesStatusSummary() {
   return getConfiguredEdges().map((edge) => {
-    const health = getEdgeHealth(edge.id);
+    const health = getEdgeHealth(edge);
     return {
       id: edge.id,
       region: edge.region,
@@ -211,24 +217,14 @@ export function buildStreamUrlsForSet(setRow, fallbackPath, nowMs = Date.now()) 
 
   const expires = Math.floor(nowMs / 1000) + getMediaUrlTtlSec();
   const candidates = edges
-    .filter((edge) => edge.local || edgeHasFile(edge, cached.filename))
-    .map((edge) => {
-      const health = getEdgeHealth(edge.id);
-      return {
-        edge,
-        healthy: health.healthy,
-      };
-    })
-    .sort((a, b) => {
-      if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
-      return a.edge.priority - b.edge.priority;
-    });
+    .filter((edge) => getEdgeHealth(edge).healthy && (edge.local || edgeHasFile(edge, cached.filename)))
+    .sort((a, b) => a.priority - b.priority);
 
   if (candidates.length === 0) {
     return [{ id: 'origin', region: 'LOCAL', url: fallbackPath }];
   }
 
-  return candidates.map(({ edge }) => ({
+  return candidates.map((edge) => ({
     id: edge.id,
     region: edge.region,
     url: signNginxSecureLink(edge.baseUrl, cached.filename, secret, expires),
