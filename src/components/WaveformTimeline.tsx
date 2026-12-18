@@ -1,3 +1,4 @@
+import { sliderKeyValue } from '../utils/controlKeys';
 import { FloatPanel } from './SpatialMotion';
 import { usePlayerFold } from './PlayerFold';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -95,11 +96,14 @@ interface LiveState {
   metrics: { width: number; height: number; dpr: number };
 }
 
-const hasMotion = (): boolean =>
-  !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+interface StemCache {
+  height: number;
+  dpr: number;
+  gradients: Map<string, CanvasGradient>;
+}
 
 function draw(
-  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
   live: LiveState,
   colors: WaveColors,
   level: number,
@@ -107,10 +111,10 @@ function draw(
   now: number,
   dpr: number,
   w: number,
-  h: number
+  h: number,
+  motion: boolean,
+  stems: StemCache,
 ): void {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
@@ -205,10 +209,14 @@ function draw(
   }
 
   // Listener moments: soft glowing pulses with a faint stem.
-  const motion = hasMotion();
-  const recent = live.moments.slice(-24);
+  if (stems.height !== h || stems.dpr !== dpr) {
+    stems.height = h;
+    stems.dpr = dpr;
+    stems.gradients.clear();
+  }
   const headY = PAD_TOP + 10;
-  for (const m of recent) {
+  for (let i = Math.max(0, live.moments.length - 24); i < live.moments.length; ++i) {
+    const m = live.moments[i];
     const pct = Math.max(2, Math.min(98, (m.timestampSec / live.safeDuration) * 100));
     const x = (pct / 100) * w;
     const color = REACTION_GLOW[m.reactionType] || colors.accent;
@@ -217,9 +225,13 @@ function draw(
     const likeBoost = 1 + Math.min(10, m.likesCount || 0) * 0.04;
     const haloR = (active ? 24 : 15) * likeBoost * (0.85 + pulse * 0.3);
 
-    const stem = ctx.createLinearGradient(0, headY, 0, baseY);
-    stem.addColorStop(0, color);
-    stem.addColorStop(1, 'rgba(0,0,0,0)');
+    let stem = stems.gradients.get(color);
+    if (!stem) {
+      stem = ctx.createLinearGradient(0, headY, 0, baseY);
+      stem.addColorStop(0, color);
+      stem.addColorStop(1, 'rgba(0,0,0,0)');
+      stems.gradients.set(color, stem);
+    }
     ctx.globalAlpha = active ? 0.8 : 0.42;
     ctx.fillStyle = stem;
     ctx.fillRect(x - 0.75, headY, 1.5, baseY - headY);
@@ -426,25 +438,29 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
   // 60 FPS canvas renderer. The loop sleeps when nothing moves (paused, meters at rest, no
   // particles) and is woken by prop changes, so idle timelines cost zero frames.
   useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
     let rafId = 0;
-    let running = false;
     let lastFrame = 0;
     let visible = !document.hidden;
     let intersecting = true;
     let colors = readWaveColors();
     let colorsStale = true;
     const meter = new MeterBallistics();
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const stems: StemCache = { height: 0, dpr: 0, gradients: new Map() };
 
-    const stage = canvasRef.current?.closest('.spatial-root');
+    const stage = canvas.closest('.spatial-root');
+    const canDraw = () => visible && intersecting &&
+      !stage?.hasAttribute('data-vinyl') && !stage?.hasAttribute('data-river');
     const frame = (now: number) => {
       rafId = 0;
       const dt = lastFrame ? now - lastFrame : 16.7;
       lastFrame = now;
       const live = liveRef.current;
       const { width: w, height: h, dpr } = live.metrics;
-      const canvas = canvasRef.current;
-      if (!visible || !intersecting || !canvas || !w || !h || stage?.hasAttribute('data-vinyl')) {
-        running = false;
+      if (!canDraw() || !w || !h) {
         lastFrame = 0;
         return;
       }
@@ -473,48 +489,48 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
 
       if (colorsStale) {
         colors = readWaveColors();
+        stems.gradients.clear();
         colorsStale = false;
       }
-      draw(canvas, live, colors, meter.level, particles, now, dpr, w, h);
+      const motion = !motionPreference.matches;
+      draw(ctx, live, colors, meter.level, particles, now, dpr, w, h, motion, stems);
 
-      const animating = hasMotion() && (live.isPlaying || !meter.isAtRest() || particles.length > 0);
+      const animating = motion && (live.isPlaying || !meter.isAtRest() || particles.length > 0);
       if (animating) {
         rafId = window.requestAnimationFrame(frame);
       } else {
-        running = false;
         lastFrame = 0;
       }
     };
 
     const wake = () => {
-      if (running || !visible || !intersecting) return;
-      running = true;
-      rafId = window.requestAnimationFrame(frame);
+      if (!canDraw()) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+        lastFrame = 0;
+      } else if (!rafId) {
+        rafId = window.requestAnimationFrame(frame);
+      }
     };
     wakeRef.current = wake;
     const syncVisibility = () => {
       visible = !document.hidden;
-      if (visible) {
-        wake();
-      }
+      wake();
     };
     document.addEventListener('visibilitychange', syncVisibility);
+    motionPreference.addEventListener('change', wake);
     const visibilityObserver = new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;
-      if (intersecting) {
-        wake();
-      }
+      wake();
     });
-    if (canvasRef.current) {
-      visibilityObserver.observe(canvasRef.current);
-    }
+    visibilityObserver.observe(canvas);
 
     // Theme switches change the --wave-* variables on the root element.
     const themeObserver = new MutationObserver(() => {
       colorsStale = true;
       wake();
     });
-    if (stage) themeObserver.observe(stage, { attributes: true, attributeFilter: ['data-vinyl'] });
+    if (stage) themeObserver.observe(stage, { attributes: true, attributeFilter: ['data-vinyl', 'data-river'] });
     themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['class', 'data-theme', 'style'],
@@ -524,10 +540,10 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
 
     return () => {
       document.removeEventListener('visibilitychange', syncVisibility);
+      motionPreference.removeEventListener('change', wake);
       visibilityObserver.disconnect();
       themeObserver.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
-      running = false;
       wakeRef.current = () => { };
     };
   }, []);
@@ -637,26 +653,6 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
           onMouseMove={handlePointerMove}
           onMouseLeave={() => setHoverRatio(null)}
           onClick={handleTrackClick}
-          role="slider"
-          aria-label={t.waveform.sliderAria}
-          aria-valuemin={0}
-          aria-valuemax={safeDuration}
-          aria-valuenow={targetSec}
-          aria-valuetext={formatTimecode(targetSec)}
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              setPinnedSec((prev) =>
-                Math.min(safeDuration, (prev ?? Math.floor(positionSec)) + 15)
-              );
-            } else if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              setPinnedSec((prev) => Math.max(0, (prev ?? Math.floor(positionSec)) - 15));
-            } else if (e.key === 'Escape') {
-              setPinnedSec(null);
-            }
-          }}
         >
           {/* Floating Reaction Particles & Ephemeral Live SSE Presence Pins */}
           <div className="waveform-bursts" aria-hidden="true">
@@ -682,23 +678,47 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
           </div>
 
           {/* Canvas waveform: 96 bars + mirror reflection, moment halos, particles */}
-          <canvas ref={canvasRef} className="waveform-canvas" aria-hidden="true" />
+          <canvas
+            ref={canvasRef}
+            className="waveform-canvas"
+            role="slider"
+            aria-label={t.waveform.sliderAria}
+            aria-valuemin={0}
+            aria-valuemax={safeDuration}
+            aria-valuenow={targetSec}
+            aria-valuetext={formatTimecode(targetSec)}
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && pinnedSec !== null) {
+                e.preventDefault();
+                setPinnedSec(null);
+                return;
+              }
+              const next = sliderKeyValue(e.key, targetSec, 0, safeDuration, 15, 60);
+              if (next === undefined) return;
+              e.preventDefault();
+              setPinnedSec(next);
+            }}
+          />
           {bars.length === 0 && <p className="waveform-empty">{t.waveform.empty}</p>}
 
           {/* Sleek Optical Laser Moment Stems (No Discord circles!) */}
-          <div className="waveform-stems-layer">
+          <div className="waveform-stems-layer" role="group" aria-label={t.player.marks}>
             {moments.slice(-24).map((m) => {
               const pct = Math.max(2, Math.min(98, (m.timestampSec / safeDuration) * 100));
               const isSelected = activeMoment?.id === m.id;
+              const label = `${formatTimecode(m.timestampSec)} · @${m.callsign}: ${
+                m.comment || reactionLabels[m.reactionType]?.label || m.reactionType
+              }`;
               return (
                 <button
                   key={m.id}
                   type="button"
                   className={`waveform-stem-btn ${isSelected ? 'is-active' : ''}`}
                   style={{ left: `${pct}%` }}
-                  title={`${formatTimecode(m.timestampSec)} · @${m.callsign}: ${
-                    m.comment || reactionLabels[m.reactionType]?.label || m.reactionType
-                  }`}
+                  aria-label={label}
+                  aria-pressed={isSelected}
+                  title={label}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedMomentId(m.id);

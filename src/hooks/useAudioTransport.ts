@@ -1,5 +1,6 @@
 import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DspMacroState, radioDsp } from '../audio/dspEngine';
+import { isMediaStalled, playMedia, seekMedia, waitForMediaReady } from '../audio/mediaOperations';
 import { LiveClock, LivePhaseLock, SyncSnapshot } from '../audio/liveSync';
 import { IDLE_SYNC } from '../constants/radio';
 import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
@@ -30,57 +31,10 @@ interface UseAudioTransportParams {
 }
 
 type TransportMode = 'direct' | 'dsp';
+type DirectHandoffReason = 'bypass' | 'background' | 'recovery';
 
 function gainToLinear(masterGain: number): number {
   return Math.max(0, Math.min(1, Math.pow(Math.max(0, Math.min(100, masterGain)) / 100, 1.6)));
-}
-
-function waitForMetadata(audio: HTMLAudioElement, timeoutMs = 4500): Promise<boolean> {
-  if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
-    return Promise.resolve(true);
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      audio.removeEventListener('loadedmetadata', onReady);
-      audio.removeEventListener('canplay', onReady);
-      audio.removeEventListener('error', onFail);
-      resolve(ok);
-    };
-    const onReady = () => finish(true);
-    const onFail = () => finish(false);
-    const timer = window.setTimeout(() => finish(audio.readyState >= 1), timeoutMs);
-    audio.addEventListener('loadedmetadata', onReady, { once: true });
-    audio.addEventListener('canplay', onReady, { once: true });
-    audio.addEventListener('error', onFail, { once: true });
-  });
-}
-
-function waitForCanPlay(audio: HTMLAudioElement, timeoutMs = 4500): Promise<boolean> {
-  if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-    return Promise.resolve(true);
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      audio.removeEventListener('canplay', onReady);
-      audio.removeEventListener('canplaythrough', onReady);
-      audio.removeEventListener('error', onFail);
-      resolve(ok);
-    };
-    const onReady = () => finish(true);
-    const onFail = () => finish(false);
-    const timer = window.setTimeout(() => finish(audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA), timeoutMs);
-    audio.addEventListener('canplay', onReady, { once: true });
-    audio.addEventListener('canplaythrough', onReady, { once: true });
-    audio.addEventListener('error', onFail, { once: true });
-  });
 }
 
 export function useAudioTransport({
@@ -111,7 +65,7 @@ export function useAudioTransport({
   const dspAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const [streamRevision, setStreamRevision] = useState(0);
-  const [urlRefreshSeq, setUrlRefreshSeq] = useState(0);
+  const [dspElementRevision, setDspElementRevision] = useState(0);
   const [activeEdgeIdx, setActiveEdgeIdx] = useState(0);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [audioError, setAudioError] = useState('');
@@ -126,8 +80,13 @@ export function useAudioTransport({
   const failoverAttemptsRef = useRef<number>(0);
   const urlRefreshTriedRef = useRef<boolean>(false);
   const stallTimerRef = useRef<number | null>(null);
-  const lastStallTimeRef = useRef<number>(0);
   const handingOffRef = useRef<boolean>(false);
+  const handoffAbortRef = useRef<AbortController | null>(null);
+  const directHandoffReasonRef = useRef<DirectHandoffReason | null>(null);
+  const playbackAbortRef = useRef<AbortController | null>(null);
+  const refreshingUrlRef = useRef<object | null>(null);
+  const resumePositionRef = useRef<number | null>(null);
+  const playingPositionRef = useRef<{ time: number; since: number } | null>(null);
   const phaseLockRef = useRef<LivePhaseLock | null>(null);
   const playIntentRef = useRef<boolean>(false);
   const transportEpochRef = useRef<number>(0);
@@ -142,9 +101,10 @@ export function useAudioTransport({
   dspStateRef.current = { bands, macros, isDspBypassed };
 
   const startPlaybackRef = useRef<() => Promise<boolean>>(async () => false);
+  const recoverAudioRef = useRef<(mode: TransportMode, directFailed?: boolean) => void>(() => {});
   const reloadStreamRef = useRef<() => void>(() => {});
   const maybeResumeAfterLoadRef = useRef<() => void>(() => {});
-  const handoffToDirectRef = useRef<() => void>(() => {});
+  const handoffToDirectRef = useRef<(reason: DirectHandoffReason) => Promise<boolean>>(async () => false);
   const handoffToDspRef = useRef<() => Promise<void>>(async () => {});
 
   const lockedEdgesRef = useRef<{ key: string; edges: StreamEdgeCandidate[] } | null>(null);
@@ -153,7 +113,7 @@ export function useAudioTransport({
 
   const activeStreamKey =
     isStateLoaded && stateChannelId === channelId && broadcastSetId
-      ? `${channelId}:${broadcastSetId}:${streamRevision}:${urlRefreshSeq}`
+      ? `${channelId}:${broadcastSetId}:${streamRevision}`
       : '';
 
   const candidateEdges = useMemo<StreamEdgeCandidate[]>(() => {
@@ -171,11 +131,10 @@ export function useAudioTransport({
     if (Array.isArray(streamUrls) && streamUrls.length > 0) {
       edges = streamUrls.map((edge) => {
         if (edge.url.startsWith('/api/radio/stream/')) {
-          const sep = edge.url.includes('?') ? '&' : '?';
-          return {
-            ...edge,
-            url: `${edge.url}${sep}set=${encodeURIComponent(String(broadcastSetId))}&load=${streamRevision}`,
-          };
+          const url = new URL(edge.url, window.location.origin);
+          url.searchParams.set('set', String(broadcastSetId));
+          url.searchParams.set('load', String(streamRevision));
+          return { ...edge, url: url.pathname + url.search };
         }
         return edge;
       });
@@ -189,6 +148,12 @@ export function useAudioTransport({
           url: `/api/radio/stream/${channelId}?set=${encodeURIComponent(String(broadcastSetId))}&load=${streamRevision}`,
         },
       ];
+    }
+    if ((!Array.isArray(streamUrls) || edges.length > 1) && !edges.some((edge) => edge.id === 'origin')) {
+      edges.push({
+        id: 'origin', region: 'LOCAL',
+        url: `/api/radio/stream/${channelId}?set=${encodeURIComponent(String(broadcastSetId))}&origin=1`,
+      });
     }
     lockedEdgesRef.current = { key: activeStreamKey, edges };
     return edges;
@@ -213,6 +178,43 @@ export function useAudioTransport({
   const audioSource = activeEdge?.url;
 
   const dspAudioSource = !isDspBypassed || dspMediaArmed ? audioSource : undefined;
+  const audioSourceRef = useRef(audioSource);
+  audioSourceRef.current = audioSource;
+
+  const cancelHandoff = useCallback(() => {
+    const owner = handoffAbortRef.current;
+    if (!owner) return;
+    owner.abort();
+    handoffAbortRef.current = null;
+    directHandoffReasonRef.current = null;
+    handingOffRef.current = false;
+    const active = activeModeRef.current;
+    (active === 'direct' ? dspAudioRef.current : audioRef.current)?.pause();
+    radioDsp.setPlaybackIntent(active === 'dsp' && playIntentRef.current);
+  }, []);
+
+  const invalidateTransport = useCallback(() => {
+    ++transportEpochRef.current;
+    cancelHandoff();
+    playbackAbortRef.current?.abort();
+    playbackAbortRef.current = null;
+    playInFlightRef.current = null;
+    if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current);
+    stallTimerRef.current = null;
+    playingPositionRef.current = null;
+    phaseLockRef.current?.reset();
+  }, [cancelHandoff]);
+
+  useEffect(() => {
+    const direct = audioRef.current;
+    const dsp = dspAudioRef.current;
+    return () => {
+      invalidateTransport();
+      direct?.pause();
+      dsp?.pause();
+      radioDsp.dispose();
+    };
+  }, [invalidateTransport]);
 
   const getActiveAudio = useCallback((): HTMLAudioElement | null => {
     if (activeModeRef.current === 'dsp' && dspAudioRef.current) {
@@ -236,7 +238,7 @@ export function useAudioTransport({
 
   useEffect(() => {
     const lock = new LivePhaseLock({
-      getAudio: () => getActiveAudio(),
+      getAudio: () => handingOffRef.current || loadingRef.current || !liveClock.hasEstimate() ? null : getActiveAudio(),
       getTargetSec: () => liveClock.getTargetSec(),
       getDurationSec: () => durationRef.current,
       onChange: setSyncSnapshot,
@@ -286,343 +288,231 @@ export function useAudioTransport({
 
   const startPlayback = useCallback((): Promise<boolean> => {
     const direct = audioRef.current;
-    if (!direct || !enteredRef.current) {
-      return Promise.resolve(false);
-    }
-    if (playInFlightRef.current) {
-      return playInFlightRef.current;
-    }
+    const source = audioSourceRef.current;
+    if (!direct || !source || !enteredRef.current) return Promise.resolve(false);
+    if (playInFlightRef.current) return playInFlightRef.current;
 
-    const run = async (): Promise<boolean> => {
-      if (pauseTimerRef.current !== null) {
-        window.clearTimeout(pauseTimerRef.current);
-        pauseTimerRef.current = null;
-      }
-      const epoch = ++transportEpochRef.current;
-      playIntentRef.current = true;
-      radioDsp.requestPlaybackAudioSession();
+    invalidateTransport();
+    const controller = new AbortController();
+    playbackAbortRef.current = controller;
+    const { signal } = controller;
+    const expected = new URL(source, window.location.href).href;
+    playIntentRef.current = true;
+    if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
+    pauseTimerRef.current = null;
+    radioDsp.requestPlaybackAudioSession();
 
-      const dsp = dspStateRef.current;
-      const wantDsp =
-        !dsp.isDspBypassed &&
-        document.visibilityState !== 'hidden' &&
-        Boolean(dspAudioRef.current) &&
-        Boolean(audioSource);
-
-      const dspAudio = dspAudioRef.current;
-      const expectedHref = audioSource ? new URL(audioSource, window.location.href).href : '';
-      const dspAudioHasCurrentStream = Boolean(
-        dspAudio &&
-        expectedHref &&
-        (dspAudio.currentSrc === expectedHref || dspAudio.src === expectedHref) &&
-        dspAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
-      );
-      const canStartDspNow = wantDsp && dspAudioHasCurrentStream;
-      let mode: TransportMode = canStartDspNow ? 'dsp' : 'direct';
-      let targetAudio: HTMLAudioElement = direct;
-      let contextReady: Promise<boolean> = Promise.resolve(true);
-
-      if (mode === 'dsp' && dspAudio) {
-        setDspMediaArmed(true);
-        if (expectedHref && (dspAudio.currentSrc !== expectedHref || dspAudio.readyState === 0)) {
-          if (dspAudio.src !== expectedHref) {
-            dspAudio.src = audioSource;
-          }
-          dspAudio.load();
+    const dsp = dspAudioRef.current;
+    const useDsp = dsp && !dspStateRef.current.isDspBypassed && !document.hidden &&
+      dsp.src === expected && dsp.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+      radioDsp.initAndAttach(dsp);
+    const savedTime = resumePositionRef.current;
+    const run = async () => {
+      let target = useDsp ? dsp : direct;
+      activeModeRef.current = useDsp ? 'dsp' : 'direct';
+      const align = (audio: HTMLAudioElement) => {
+        if (savedTime === null) syncElementToLiveClock(audio);
+        else seekMedia(audio, savedTime);
+      };
+      const buffered = async (audio: HTMLAudioElement) => {
+        if (!(await waitForMediaReady(audio, () => !audio.seeking && audio.readyState >= 3, signal))) {
+          throw new Error('Audio seek timed out');
         }
-        radioDsp.setPlaybackIntent(true);
-        if (radioDsp.initAndAttach(dspAudio)) {
-          radioDsp.setBands(dsp.bands);
-          radioDsp.setMacros(dsp.macros);
-          radioDsp.setBypass(false);
-          contextReady = radioDsp.resume(true);
-          targetAudio = dspAudio;
-          dspAudio.muted = false;
-          dspAudio.volume = 1;
-        } else {
-          // Fallback to clean native <audio> if Web Audio graph is unavailable.
-          mode = 'direct';
-          targetAudio = direct;
-          radioDsp.setPlaybackIntent(false);
-        }
-      } else {
-        radioDsp.setPlaybackIntent(false);
-      }
-
-      if (mode === 'direct') {
-        if (expectedHref && (direct.currentSrc !== expectedHref || direct.readyState === 0)) {
-          if (direct.src !== expectedHref) {
-            direct.src = audioSource;
-          }
-          direct.load();
-        }
-        direct.muted = false;
-        direct.volume = gainToLinear(dsp.macros.masterGain);
-        if (dspAudio && !dspAudio.paused) {
-          handingOffRef.current = true;
-          dspAudio.pause();
-          handingOffRef.current = false;
-        }
-      } else {
-        // Keep clean direct <audio> paused while DSP plays in foreground.
-        if (!direct.paused) {
-          handingOffRef.current = true;
-          direct.pause();
-          handingOffRef.current = false;
-        }
-      }
-
-      activeModeRef.current = mode;
-      syncElementToLiveClock(targetAudio);
-
-      let playTimeout: number | undefined;
+      };
       try {
-        const played = targetAudio.play();
-        await Promise.race([
-          played,
-          new Promise<never>((_, reject) => {
-            playTimeout = window.setTimeout(() => reject(new Error('Playback timed out')), 20000);
-          }),
-        ]);
-      } catch (err) {
-        if (epoch !== transportEpochRef.current) {
-          return false;
-        }
-        const name = (err as { name?: string } | null)?.name;
-        if (name === 'AbortError') {
-          return false;
-        }
-        if (name === 'NotAllowedError') {
-          setIsPlaying(false);
-          setAudioBlocked(true);
-          return false;
-        }
-        // If DSP element failed to start, fall back cleanly to direct native element.
-        if (mode === 'dsp' && direct) {
-          activeModeRef.current = 'direct';
-          radioDsp.setPlaybackIntent(false);
-          direct.muted = false;
-          direct.volume = gainToLinear(dsp.macros.masterGain);
-          syncElementToLiveClock(direct);
+        if (useDsp) {
+          direct.pause();
+          radioDsp.setPlaybackIntent(true);
+          radioDsp.setBands(dspStateRef.current.bands);
+          radioDsp.setMacros(dspStateRef.current.macros);
+          radioDsp.setBypass(false);
+          const context = radioDsp.resume(true);
+          dsp.muted = true;
+          dsp.volume = 1;
           try {
-            await direct.play();
-            loadingRef.current = false;
-            setIsPlaying(true);
-            setAudioBlocked(false);
-            return true;
-          } catch {
-            // fall through to failure state
+            align(dsp);
+            const [running] = await Promise.all([context, playMedia(dsp, signal, 4500), buffered(dsp)]);
+            signal.throwIfAborted();
+            if (!running || document.hidden || dspStateRef.current.isDspBypassed) {
+              throw new Error('DSP unavailable');
+            }
+            dsp.muted = false;
+          } catch (error) {
+            signal.throwIfAborted();
+            dsp.pause();
+            activeModeRef.current = 'direct';
+            target = direct;
           }
         }
-        playIntentRef.current = false;
-        radioDsp.setPlaybackIntent(false);
-        setIsPlaying(false);
-        targetAudio.pause();
-        return false;
-      } finally {
-        window.clearTimeout(playTimeout);
-      }
-
-      if (mode === 'dsp') {
-        const running = await contextReady;
-        if (epoch !== transportEpochRef.current || !playIntentRef.current || targetAudio.paused) {
-          return false;
+        if (target === direct) {
+          dsp?.pause();
+          radioDsp.setPlaybackIntent(false);
+          if (direct.src !== expected) direct.src = source;
+          direct.volume = gainToLinear(dspStateRef.current.macros.masterGain);
+          const needsMetadata = direct.readyState < HTMLMediaElement.HAVE_METADATA;
+          direct.muted = true;
+          if (!needsMetadata) align(direct);
+          const playing = playMedia(direct, signal);
+          const tune = async () => {
+            if (needsMetadata) {
+              const ready = await waitForMediaReady(direct, () => direct.readyState >= 1, signal);
+              signal.throwIfAborted();
+              if (!ready) throw new Error('Audio metadata unavailable');
+              align(direct);
+            }
+            await buffered(direct);
+          };
+          await Promise.all([playing, tune()]);
+          signal.throwIfAborted();
+          direct.muted = false;
         }
-        if (!running) {
-          // If AudioContext couldn't unlock, seamlessly fall back to native <audio> so audio still works!
-          if (document.visibilityState === 'hidden') {
-            handoffToDirectRef.current();
-            return true;
-          }
+        signal.throwIfAborted();
+        if (target.paused) throw new Error('Playback paused');
+        resumePositionRef.current = null;
+        loadingRef.current = false;
+        setIsPlaying(true);
+        setAudioBlocked(false);
+        if (target === direct && !useDsp) void handoffToDspRef.current();
+        return true;
+      } catch (error) {
+        if (signal.aborted) return false;
+        loadingRef.current = false;
+        if ((error as Error)?.name === 'NotAllowedError') {
+          playIntentRef.current = false;
+          radioDsp.setPlaybackIntent(false);
+          target.pause();
           setIsPlaying(false);
           setAudioBlocked(true);
-          return false;
+        } else {
+          recoverAudioRef.current(activeModeRef.current);
         }
-      } else if (epoch !== transportEpochRef.current || !playIntentRef.current || targetAudio.paused) {
         return false;
       }
-
-      loadingRef.current = false;
-      setIsPlaying(true);
-      setAudioBlocked(false);
-      if (wantDsp && mode === 'direct') {
-        void handoffToDspRef.current();
-      }
-      return true;
     };
-
     const attempt = run().finally(() => {
       if (playInFlightRef.current === attempt) {
         playInFlightRef.current = null;
+        playbackAbortRef.current = null;
+        controller.abort();
       }
     });
     playInFlightRef.current = attempt;
     return attempt;
-  }, [audioSource, enteredRef, syncElementToLiveClock]);
+  }, [enteredRef, invalidateTransport, syncElementToLiveClock]);
 
-  /**
-   * Seamless handoff from Web Audio DSP element -> clean native <audio> element.
-   * Called when user turns DSP off OR when iPhone screen locks (visibilitychange -> hidden).
-   */
-  const handoffToDirect = useCallback(() => {
+  const handoffToDirect = useCallback(async (reason: DirectHandoffReason): Promise<boolean> => {
     const direct = audioRef.current;
     const dspAudio = dspAudioRef.current;
-    if (!direct || activeModeRef.current === 'direct') {
-      return;
+    if (!direct || !dspAudio || activeModeRef.current !== 'dsp' ||
+        !playIntentRef.current) return false;
+    if (handoffAbortRef.current) {
+      // A mandatory switch can take ownership of an already running manual switch.
+      if (directHandoffReasonRef.current === 'bypass' && reason !== 'bypass') {
+        directHandoffReasonRef.current = reason;
+      }
+      return false;
     }
 
-    const wasPlaying = playIntentRef.current;
-    const fromTime =
-      dspAudio && Number.isFinite(dspAudio.currentTime) && dspAudio.currentTime > 0
-        ? dspAudio.currentTime
-        : liveClock.hasEstimate()
-          ? liveClock.getTargetSec()
-          : 0;
-
+    const controller = new AbortController();
+    handoffAbortRef.current = controller;
+    directHandoffReasonRef.current = reason;
     handingOffRef.current = true;
-    activeModeRef.current = 'direct';
-    radioDsp.setPlaybackIntent(false);
-
-    direct.muted = false;
+    phaseLockRef.current?.reset();
+    const { signal } = controller;
+    const fromTime = Number.isFinite(dspAudio.currentTime) && dspAudio.currentTime > 0
+      ? dspAudio.currentTime : liveClock.getTargetSec();
     direct.volume = gainToLinear(dspStateRef.current.macros.masterGain);
-    if (fromTime > 0 && direct.readyState >= 1) {
-      const limit =
-        Number.isFinite(direct.duration) && direct.duration > 1 ? direct.duration - 0.5 : fromTime;
-      try {
-        direct.currentTime = Math.max(0, Math.min(fromTime, limit));
-      } catch {
-        // ignore seek before ready
+    direct.muted = true;
+    try {
+      const playing = playMedia(direct, signal);
+      // Attach a rejection handler while waiting independently for a cold element's metadata.
+      void playing.catch(() => controller.abort());
+      if (!(await waitForMediaReady(direct, () => direct.readyState >= 1, signal))) return false;
+      seekMedia(direct, fromTime);
+      const [ready] = await Promise.all([
+        waitForMediaReady(direct, () => !direct.seeking && direct.readyState >= 3, signal),
+        playing,
+      ]);
+      if (!ready || signal.aborted || direct.paused) return false;
+      activeModeRef.current = 'direct';
+      dspAudio.pause();
+      radioDsp.setPlaybackIntent(false);
+      direct.muted = false;
+      setAudioBlocked(false);
+      setIsPlaying(true);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (handoffAbortRef.current === controller) {
+        const completedReason = directHandoffReasonRef.current;
+        handoffAbortRef.current = null;
+        directHandoffReasonRef.current = null;
+        handingOffRef.current = false;
+        controller.abort();
+        if (activeModeRef.current === 'direct' && completedReason === 'background' && !document.hidden &&
+            !dspStateRef.current.isDspBypassed) {
+          void handoffToDspRef.current();
+        }
+        if (activeModeRef.current === 'dsp') {
+          direct.pause();
+          if (!radioDsp.isRunning() || dspAudio.error || dspAudio.paused) recoverAudioRef.current('dsp', true);
+        }
       }
-    }
-
-    if (wasPlaying) {
-      radioDsp.requestPlaybackAudioSession();
-      void direct
-        .play()
-        .then(() => {
-          if (dspAudio && !dspAudio.paused) {
-            dspAudio.pause();
-          }
-          handingOffRef.current = false;
-          setAudioBlocked(false);
-          setIsPlaying(true);
-        })
-        .catch(() => {
-          if (dspAudio && !dspAudio.paused) {
-            dspAudio.pause();
-          }
-          handingOffRef.current = false;
-          if (document.visibilityState !== 'hidden') {
-            setAudioBlocked(true);
-            setIsPlaying(false);
-          }
-        });
-    } else {
-      if (dspAudio && !dspAudio.paused) {
-        dspAudio.pause();
-      }
-      handingOffRef.current = false;
     }
   }, [liveClock]);
 
-  /**
-   * Seamless handoff from clean native <audio> -> Web Audio DSP element (foreground only).
-   */
   const handoffToDsp = useCallback(async () => {
     const direct = audioRef.current;
     const dspAudio = dspAudioRef.current;
-    if (
-      !direct ||
-      !dspAudio ||
-      !audioSource ||
-      document.visibilityState === 'hidden' ||
-      dspStateRef.current.isDspBypassed ||
-      activeModeRef.current === 'dsp' ||
-      !playIntentRef.current
-    ) {
-      return;
-    }
+    const source = audioSourceRef.current;
+    if (!direct || !dspAudio || !source || document.hidden || dspStateRef.current.isDspBypassed ||
+        activeModeRef.current !== 'direct' || !playIntentRef.current || direct.paused || handoffAbortRef.current) return;
 
-    setDspMediaArmed(true);
-    const expectedHref = new URL(audioSource, window.location.href).href;
-    if (dspAudio.currentSrc !== expectedHref || dspAudio.readyState === 0) {
-      if (dspAudio.src !== expectedHref) {
-        dspAudio.src = audioSource;
-      }
-      dspAudio.load();
-    }
-
-    const ready = await waitForMetadata(dspAudio, 4500);
-    if (
-      !ready ||
-      !playIntentRef.current ||
-      dspStateRef.current.isDspBypassed ||
-      document.hidden
-    ) {
-      return;
-    }
-
-    const dsp = dspStateRef.current;
-    radioDsp.setPlaybackIntent(true);
-    if (!radioDsp.initAndAttach(dspAudio)) {
-      radioDsp.setPlaybackIntent(false);
-      return;
-    }
-    radioDsp.setBands(dsp.bands);
-    radioDsp.setMacros(dsp.macros);
-    radioDsp.setBypass(false);
-
-    const contextReady = radioDsp.resume(false);
-    dspAudio.muted = false;
-    dspAudio.volume = 1;
-
-    const targetTime =
-      Number.isFinite(direct.currentTime) && direct.currentTime > 0
-        ? direct.currentTime
-        : liveClock.getTargetSec();
-    const limit =
-      Number.isFinite(dspAudio.duration) && dspAudio.duration > 1
-        ? dspAudio.duration - 0.5
-        : targetTime;
-    try {
-      dspAudio.currentTime = Math.max(0, Math.min(targetTime, limit));
-    } catch {
-      // phase lock will align
-    }
-
-    // Buffer the target seek position on dspAudio before handing off from direct, avoiding silence gaps.
-    await waitForCanPlay(dspAudio, 4500);
-    if (!playIntentRef.current || dspStateRef.current.isDspBypassed || document.hidden) {
-      return;
-    }
-
+    const controller = new AbortController();
+    handoffAbortRef.current = controller;
     handingOffRef.current = true;
+    phaseLockRef.current?.reset();
+    const { signal } = controller;
+    const isCurrent = () => !signal.aborted && !document.hidden && !dspStateRef.current.isDspBypassed &&
+      playIntentRef.current && audioSourceRef.current === source && !direct.paused;
     try {
-      await dspAudio.play();
-      const running = await contextReady;
-      if (
-        !running ||
-        !playIntentRef.current ||
-        dspStateRef.current.isDspBypassed ||
-        document.hidden
-      ) {
-        dspAudio.pause();
-        handingOffRef.current = false;
-        return;
-      }
+      setDspMediaArmed(true);
+      const expected = new URL(source, window.location.href).href;
+      if (dspAudio.src !== expected) dspAudio.src = source;
+      if (!(await waitForMediaReady(dspAudio, () => dspAudio.readyState >= 1, signal)) || !isCurrent()) return;
+
+      if (!radioDsp.initAndAttach(dspAudio)) return;
+      radioDsp.setPlaybackIntent(true);
+      radioDsp.setBands(dspStateRef.current.bands);
+      radioDsp.setMacros(dspStateRef.current.macros);
+      radioDsp.setBypass(false);
+      const context = radioDsp.resume(false);
+      dspAudio.muted = true;
+      dspAudio.volume = 1;
+      seekMedia(dspAudio, direct.currentTime || liveClock.getTargetSec());
+      if (!(await waitForMediaReady(dspAudio, () => !dspAudio.seeking && dspAudio.readyState >= 3, signal)) ||
+          !isCurrent()) return;
+      const [running] = await Promise.all([context, playMedia(dspAudio, signal, 4500)]);
+      if (!running || !isCurrent() || dspAudio.paused) return;
       activeModeRef.current = 'dsp';
       direct.pause();
+      dspAudio.muted = false;
       setAudioBlocked(false);
       setIsPlaying(true);
     } catch {
-      // Keep clean native audio playing without interruption if DSP handoff fails.
-      dspAudio.pause();
-      activeModeRef.current = 'direct';
-      radioDsp.setPlaybackIntent(false);
+      // The direct element remains active while DSP is being prepared.
     } finally {
-      handingOffRef.current = false;
+      if (handoffAbortRef.current === controller) {
+        handoffAbortRef.current = null;
+        handingOffRef.current = false;
+        if (activeModeRef.current === 'direct') {
+          dspAudio.pause();
+          radioDsp.setPlaybackIntent(false);
+        }
+      }
     }
-  }, [audioSource, liveClock]);
+  }, [liveClock]);
 
   handoffToDirectRef.current = handoffToDirect;
   handoffToDspRef.current = handoffToDsp;
@@ -636,18 +526,21 @@ export function useAudioTransport({
       return;
     }
     if (isDspBypassed) {
+      if (activeModeRef.current === 'direct') cancelHandoff();
       if (activeModeRef.current === 'dsp') {
-        handoffToDirect();
+        void handoffToDirect('bypass');
       }
-    } else if (document.visibilityState !== 'hidden' && activeModeRef.current === 'direct') {
-      void handoffToDsp();
+    } else if (!document.hidden) {
+      if (directHandoffReasonRef.current === 'bypass') cancelHandoff();
+      if (activeModeRef.current === 'direct') void handoffToDsp();
     }
-  }, [isDspBypassed, enteredRef, handoffToDirect, handoffToDsp]);
+  }, [isDspBypassed, enteredRef, handoffToDirect, handoffToDsp, cancelHandoff]);
 
   const pausePlayback = useCallback(() => {
     const direct = audioRef.current;
     const dspAudio = dspAudioRef.current;
-    const epoch = ++transportEpochRef.current;
+    invalidateTransport();
+    const epoch = transportEpochRef.current;
     playIntentRef.current = false;
     resumeAfterLoadRef.current = false;
     radioDsp.setPlaybackIntent(false);
@@ -676,7 +569,7 @@ export function useAudioTransport({
         dspAudio?.pause();
       }
     }, 20);
-  }, []);
+  }, [invalidateTransport]);
 
   const reloadStream = useCallback(() => {
     const audio = audioRef.current;
@@ -684,8 +577,13 @@ export function useAudioTransport({
       return;
     }
     loadingRef.current = true;
-    ++transportEpochRef.current;
-    playInFlightRef.current = null;
+    invalidateTransport();
+    refreshingUrlRef.current = null;
+    resumePositionRef.current = null;
+    activeModeRef.current = 'direct';
+    radioDsp.setPlaybackIntent(false);
+    audio.pause();
+    dspAudioRef.current?.pause();
     setIsPlaying(false);
     audioMetaLoadedRef.current = false;
     audioLoadedSetRef.current = null;
@@ -694,11 +592,11 @@ export function useAudioTransport({
     setIsAudioReady(false);
     setAudioError('');
     setStreamRevision((value) => value + 1);
-  }, []);
+  }, [invalidateTransport]);
 
   /** Re-starts playback after a channel switch / set rollover once the new stream and clock are ready. */
   const maybeResumeAfterLoad = useCallback(() => {
-    if (!resumeAfterLoadRef.current || !audioMetaLoadedRef.current) {
+    if (refreshingUrlRef.current || !resumeAfterLoadRef.current || !audioMetaLoadedRef.current) {
       return;
     }
     if (anchorChannelRef.current !== channelIdRef.current) {
@@ -706,7 +604,8 @@ export function useAudioTransport({
     }
     const direct = audioRef.current;
     const expectedHref = audioSource ? new URL(audioSource, window.location.href).href : '';
-    if (!direct || !expectedHref || (direct.currentSrc !== expectedHref && direct.src !== expectedHref)) {
+    if (refreshingUrlRef.current || !direct || !expectedHref || direct.src !== expectedHref ||
+        direct.readyState < HTMLMediaElement.HAVE_METADATA || direct.error) {
       return;
     }
     resumeAfterLoadRef.current = false;
@@ -716,8 +615,9 @@ export function useAudioTransport({
 
   const prepareForChannelSwitch = useCallback(() => {
     loadingRef.current = true;
-    ++transportEpochRef.current;
-    playInFlightRef.current = null;
+    invalidateTransport();
+    refreshingUrlRef.current = null;
+    resumePositionRef.current = null;
     handingOffRef.current = true;
     if (dspAudioRef.current) {
       if (!dspAudioRef.current.paused) {
@@ -739,7 +639,7 @@ export function useAudioTransport({
     phaseLockRef.current?.reset();
     setIsAudioReady(false);
     setAudioError('');
-  }, []);
+  }, [invalidateTransport]);
 
   const onBroadcastSynced = useCallback((setKey: string) => {
     if (audioMetaLoadedRef.current) {
@@ -758,15 +658,17 @@ export function useAudioTransport({
   maybeResumeAfterLoadRef.current = maybeResumeAfterLoad;
 
   const togglePlay = useCallback(async () => {
-    if (isPlaying) {
+    if (playIntentRef.current) {
       pausePlayback();
     } else {
       await startPlayback();
     }
-  }, [isPlaying, pausePlayback, startPlayback]);
+  }, [pausePlayback, startPlayback]);
 
   const handleResyncLive = useCallback(async () => {
+    const epoch = transportEpochRef.current;
     await fetchRadioState(channelIdRef.current);
+    if (epoch !== transportEpochRef.current) return;
     const active = getActiveAudio();
     if (active && playIntentRef.current && !active.paused) {
       await phaseLockRef.current?.forceResync();
@@ -786,14 +688,18 @@ export function useAudioTransport({
     }
     radioDsp.requestPlaybackAudioSession();
     audio.muted = true;
-    void audio.play().catch(() => setNeedsGesture(true));
+    const epoch = transportEpochRef.current;
+    void audio.play().catch(() => {
+      if (epoch === transportEpochRef.current && audioSourceRef.current === audioSource) setNeedsGesture(true);
+    });
   }, [audioSource]);
 
   const rollbackBootAudio = useCallback(() => {
     const direct = audioRef.current;
     const dspAudio = dspAudioRef.current;
-    ++transportEpochRef.current;
+    invalidateTransport();
     playIntentRef.current = false;
+    resumeAfterLoadRef.current = false;
     radioDsp.setPlaybackIntent(false);
     if (direct) {
       direct.muted = true;
@@ -803,12 +709,13 @@ export function useAudioTransport({
       dspAudio.muted = true;
       dspAudio.pause();
     }
-  }, []);
+  }, [invalidateTransport]);
 
   const handleAudioLoadedMetadata = useCallback(() => {
     const direct = audioRef.current;
     const expectedHref = audioSource ? new URL(audioSource, window.location.href).href : '';
-    if (!direct || !expectedHref || (direct.currentSrc !== expectedHref && direct.src !== expectedHref)) {
+    if (refreshingUrlRef.current || !direct || !expectedHref || direct.src !== expectedHref ||
+        direct.readyState < HTMLMediaElement.HAVE_METADATA || direct.error) {
       return;
     }
     audioMetaLoadedRef.current = true;
@@ -826,18 +733,17 @@ export function useAudioTransport({
 
   const handleAudioPlay = useCallback(
     (sourceMode: TransportMode = 'direct') => {
-      if (handingOffRef.current) {
+      if (handingOffRef.current || loadingRef.current || playInFlightRef.current) {
         return;
       }
       if (!enteredRef.current || (bootVisibleRef.current && !playIntentRef.current)) {
         return;
       }
-      if (sourceMode !== activeModeRef.current && playIntentRef.current) {
+      if (sourceMode !== activeModeRef.current) {
         return;
       }
-      if (playIntentRef.current) {
-        return;
-      }
+      const element = sourceMode === 'dsp' ? dspAudioRef.current : audioRef.current;
+      if (playIntentRef.current || !element || element.paused || element.muted) return;
       // Resumed by the system (iOS Lock Screen play button, AirPods tap, interruption ended).
       activeModeRef.current = sourceMode;
       playIntentRef.current = true;
@@ -870,125 +776,147 @@ export function useAudioTransport({
   );
 
   const handleAudioPause = useCallback((sourceMode: TransportMode = 'direct') => {
-    if (handingOffRef.current || loadingRef.current) {
+    if (handingOffRef.current || loadingRef.current || playInFlightRef.current) {
       return;
     }
     if (sourceMode !== activeModeRef.current) {
       return;
     }
     const active = sourceMode === 'dsp' ? dspAudioRef.current : audioRef.current;
-    if (active?.ended || !playIntentRef.current) {
+    if (!active?.paused || active.ended || active.error || !playIntentRef.current) {
       return;
     }
     // A pause nobody asked for (phone call, headset unplugged, lock-screen pause): reflect it honestly.
-    ++transportEpochRef.current;
-    playInFlightRef.current = null;
+    invalidateTransport();
     resumeAfterLoadRef.current = false;
     playIntentRef.current = false;
     radioDsp.setPlaybackIntent(false);
     setIsPlaying(false);
-  }, []);
+  }, [invalidateTransport]);
 
-  const triggerEdgeFailover = useCallback(
-    (sourceMode: TransportMode): boolean => {
-      const edges = candidateEdgesRef.current;
-      if (edges.length <= 1) {
-        return false;
-      }
-      if (failoverAttemptsRef.current >= edges.length - 1) {
-        return false;
-      }
+  const prepareRecovery = useCallback(() => {
+    const active = getActiveAudio();
+    if (resumePositionRef.current === null && active && active.currentTime > 0) {
+      resumePositionRef.current = active.currentTime;
+    }
+    invalidateTransport();
+    loadingRef.current = true;
+    audioMetaLoadedRef.current = false;
+    resumeAfterLoadRef.current = playIntentRef.current;
+    activeModeRef.current = 'direct';
+    radioDsp.setPlaybackIntent(false);
+    dspAudioRef.current?.pause();
+    audioRef.current?.pause();
+    phaseLockRef.current?.reset();
+    setIsPlaying(false);
+    setAudioError('');
+  }, [getActiveAudio, invalidateTransport]);
 
+  const loadedSourceRef = useRef({ source: audioSource, revision: streamRevision });
+  useEffect(() => {
+    const previous = loadedSourceRef.current;
+    loadedSourceRef.current = { source: audioSource, revision: streamRevision };
+    if (audioSource && previous.source === audioSource && previous.revision !== streamRevision) {
+      audioRef.current?.load();
+      dspAudioRef.current?.load();
+    }
+  }, [audioSource, streamRevision]);
+
+  const recoverAudio = useCallback((mode: TransportMode, directFailed = false) => {
+    if (activeModeRef.current !== mode || refreshingUrlRef.current) return;
+    if (mode === 'dsp' && !directFailed && playIntentRef.current) {
+      void handoffToDirectRef.current('recovery');
+      return;
+    }
+
+    const edges = candidateEdgesRef.current;
+    if (failoverAttemptsRef.current < edges.length - 1) {
       const nextIdx = (activeEdgeIdxRef.current + 1) % edges.length;
       const nextEdge = edges[nextIdx];
-      if (!nextEdge?.url) {
-        return false;
-      }
-
-      failoverAttemptsRef.current += 1;
-      activeEdgeIdxRef.current = nextIdx;
-      const wasPlaying = playIntentRef.current;
-      loadingRef.current = true;
-      ++transportEpochRef.current;
-      playInFlightRef.current = null;
-      audioMetaLoadedRef.current = false;
-      resumeAfterLoadRef.current = wasPlaying;
-      phaseLockRef.current?.reset();
-      setAudioError('');
-      setActiveEdgeIdx(nextIdx);
-
-      // On iOS Lock Screen (hidden tab), React effects may be throttled: swap direct AVPlayer src immediately.
-      if (document.visibilityState === 'hidden' && sourceMode === 'direct' && audioRef.current) {
+      if (nextEdge?.url) {
+        prepareRecovery();
+        failoverAttemptsRef.current += 1;
+        activeEdgeIdxRef.current = nextIdx;
+        setActiveEdgeIdx(nextIdx);
         const direct = audioRef.current;
-        direct.src = nextEdge.url;
-        direct.load();
-        if (wasPlaying) {
-          void waitForMetadata(direct, 5000).then((ok) => {
-            if (!ok || !playIntentRef.current) return;
-            syncElementToLiveClock(direct);
-            void direct.play().catch(() => {});
-          });
-        }
-      }
-
-      return true;
-    },
-    [syncElementToLiveClock]
-  );
-
-  const handleAudioError = useCallback(
-    (sourceMode: TransportMode = 'direct') => {
-      // Try failing over to the backup edge (FI <-> PL) before surfacing an error or dropping playback.
-      if (sourceMode === activeModeRef.current && triggerEdgeFailover(sourceMode)) {
-        return;
-      }
-
-      if (sourceMode === 'dsp') {
-        if (activeModeRef.current === 'dsp' && playIntentRef.current) {
-          handoffToDirectRef.current();
+        if (direct && document.hidden && playIntentRef.current) {
+          audioSourceRef.current = nextEdge.url;
+          direct.src = nextEdge.url;
+          void startPlaybackRef.current();
         }
         return;
       }
+    }
 
-      // If signed URL TTL expired, refresh state once to obtain fresh signed URLs.
-      if (!urlRefreshTriedRef.current && candidateEdgesRef.current.length > 0) {
-        urlRefreshTriedRef.current = true;
+    if (!urlRefreshTriedRef.current && edges.length > 0) {
+      prepareRecovery();
+      urlRefreshTriedRef.current = true;
+      const refresh = {};
+      refreshingUrlRef.current = refresh;
+      const set = currentSetIdRef.current;
+      const channel = channelIdRef.current;
+      void fetchRadioState(channel).finally(() => {
+        if (refreshingUrlRef.current !== refresh || channel !== channelIdRef.current) return;
+        refreshingUrlRef.current = null;
+        if (set !== currentSetIdRef.current) resumePositionRef.current = null;
         failoverAttemptsRef.current = 0;
-        resumeAfterLoadRef.current = playIntentRef.current;
-        void fetchRadioState(channelIdRef.current).then(() => {
-          setUrlRefreshSeq((v) => v + 1);
-        });
-        return;
-      }
+        activeEdgeIdxRef.current = 0;
+        setActiveEdgeIdx(0);
+        setStreamRevision((value) => value + 1);
+      }).catch(() => {});
+      return;
+    }
 
-      setIsAudioReady(false);
-      setAudioError(UI_STRINGS[getCurrentLocale()].errors.audioLoadFailed);
-      loadingRef.current = false;
-      resumeAfterLoadRef.current = false;
-      if (playIntentRef.current) {
-        playIntentRef.current = false;
-        radioDsp.setPlaybackIntent(false);
-        setIsPlaying(false);
-      }
-    },
-    [channelIdRef, fetchRadioState, triggerEdgeFailover]
-  );
+    prepareRecovery();
+    loadingRef.current = false;
+    resumeAfterLoadRef.current = false;
+    resumePositionRef.current = null;
+    playIntentRef.current = false;
+    setIsAudioReady(false);
+    setAudioError(UI_STRINGS[getCurrentLocale()].errors.audioLoadFailed);
+  }, [channelIdRef, currentSetIdRef, fetchRadioState, prepareRecovery]);
+  recoverAudioRef.current = recoverAudio;
+
+  const handleAudioError = useCallback((mode: TransportMode = 'direct') => {
+    const audio = mode === 'dsp' ? dspAudioRef.current : audioRef.current;
+    const source = audioSourceRef.current;
+    if (mode === 'dsp' && playInFlightRef.current) return;
+    if (audio?.error && source && audio.src === new URL(source, window.location.href).href) recoverAudio(mode);
+  }, [recoverAudio]);
+
+  useEffect(() => {
+    const direct = audioRef.current;
+    if (!direct || !audioSource || !resumeAfterLoadRef.current || refreshingUrlRef.current) return;
+    const controller = new AbortController();
+    const epoch = transportEpochRef.current;
+    void waitForMediaReady(direct, () => direct.readyState >= 1, controller.signal, STALL_FAILOVER_MS)
+      .then((ready) => {
+        if (controller.signal.aborted || epoch !== transportEpochRef.current ||
+            !resumeAfterLoadRef.current || !playIntentRef.current) return;
+        if (!ready) recoverAudio('direct');
+        else {
+          audioMetaLoadedRef.current = true;
+          maybeResumeAfterLoadRef.current();
+        }
+      });
+    return () => controller.abort();
+  }, [audioSource, recoverAudio]);
 
   const handleAudioEnded = useCallback(
     (sourceMode: TransportMode = 'direct') => {
-      if (sourceMode !== activeModeRef.current) {
-        return;
-      }
+      const audio = sourceMode === 'dsp' ? dspAudioRef.current : audioRef.current;
+      if (sourceMode !== activeModeRef.current || !audio?.ended || !playIntentRef.current) return;
       // The set finished (foreground OR iPhone Lock Screen background): reload stream for next set.
       resumeAfterLoadRef.current = playIntentRef.current;
       if (document.visibilityState === 'hidden') {
         activeModeRef.current = 'direct';
       }
+      const epoch = transportEpochRef.current;
       void fetchRadioState(channelIdRef.current).then(() => {
-        if (audioMetaLoadedRef.current) {
+        if (epoch === transportEpochRef.current && audioMetaLoadedRef.current) {
           reloadStreamRef.current();
         }
-      });
+      }).catch(() => {});
     },
     [channelIdRef, fetchRadioState]
   );
@@ -996,20 +924,27 @@ export function useAudioTransport({
   // iOS / Android Web Audio policy resilience (only relevant when DSP mode is active).
   useEffect(() => {
     return radioDsp.subscribe((event) => {
-      if (activeModeRef.current !== 'dsp') {
+      if (event === 'closed') {
+        if (activeModeRef.current === 'dsp' && playIntentRef.current) {
+          void handoffToDirectRef.current('recovery').finally(() => setDspElementRevision((revision) => revision + 1));
+        } else {
+          cancelHandoff();
+          setDspElementRevision((revision) => revision + 1);
+        }
         return;
       }
+      if (activeModeRef.current !== 'dsp') return;
       if (event === 'background-suspended') {
         // Screen locked while DSP was active: seamlessly hand off to native <audio> without faking pause!
         if (playIntentRef.current) {
-          handoffToDirectRef.current();
+          void handoffToDirectRef.current('background');
         }
         return;
       }
       setAudioBlocked(event === 'blocked');
       if (event === 'blocked') {
         if (document.visibilityState === 'hidden' && playIntentRef.current) {
-          handoffToDirectRef.current();
+          void handoffToDirectRef.current('background');
         } else {
           setIsPlaying(false);
         }
@@ -1022,7 +957,7 @@ export function useAudioTransport({
         setIsPlaying(true);
       }
     });
-  }, [enteredRef]);
+  }, [enteredRef, cancelHandoff]);
 
   // Lock-screen & foreground lifecycle:
   // - Going hidden: NEVER seek, NEVER zero fadeGainNode, NEVER call radioDsp.resume(fadeIn).
@@ -1032,8 +967,9 @@ export function useAudioTransport({
     const onEnterBackground = () => {
       // Stop timer-driven rate nudges cleanly without touching currentTime.
       phaseLockRef.current?.checkNow();
+      if (activeModeRef.current === 'direct') cancelHandoff();
       if (playIntentRef.current && activeModeRef.current === 'dsp') {
-        handoffToDirectRef.current();
+        void handoffToDirectRef.current('background');
       }
     };
 
@@ -1060,12 +996,13 @@ export function useAudioTransport({
           void handoffToDspRef.current();
         }
       } else {
+        const epoch = transportEpochRef.current;
         const running = await radioDsp.resume(false);
-        if (!playIntentRef.current) {
+        if (!playIntentRef.current || epoch !== transportEpochRef.current || activeModeRef.current !== 'dsp') {
           return;
         }
         if (!running) {
-          handoffToDirectRef.current();
+          void handoffToDirectRef.current('recovery');
           return;
         }
         setAudioBlocked(false);
@@ -1096,7 +1033,7 @@ export function useAudioTransport({
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [channelIdRef, fetchInFlightRef, fetchRadioState, getActiveAudio]);
+  }, [channelIdRef, fetchInFlightRef, fetchRadioState, getActiveAudio, cancelHandoff]);
 
   // A browser can suspend preload until a tap. Offer the gesture then, but
   // count audio as loaded only once the current stream can actually play.
@@ -1108,7 +1045,7 @@ export function useAudioTransport({
     const expected = new URL(audioSource, window.location.href).href;
     let ready = false;
     const check = () => {
-      if (ready || audio.error || audio.currentSrc !== expected || audio.seeking) return;
+      if (ready || audio.error || audio.src !== expected || audio.seeking) return;
       if (audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
       ready = true;
       setIsAudioReady(true);
@@ -1151,12 +1088,18 @@ export function useAudioTransport({
     const onProgress = (mode: TransportMode) => {
       if (mode !== activeModeRef.current) return;
       const el = mode === 'dsp' ? dsp : direct;
-      if (!el) return;
-      if (Math.abs(el.currentTime - lastStallTimeRef.current) > 0.05) {
-        lastStallTimeRef.current = el.currentTime;
+      if (!el || el.paused || el.seeking || el.readyState < 3 || !playIntentRef.current ||
+          handingOffRef.current || loadingRef.current || playInFlightRef.current) return;
+      const last = playingPositionRef.current;
+      if (!last || el.currentTime < last.time) {
+        playingPositionRef.current = { time: el.currentTime, since: performance.now() };
+        return;
+      }
+      if (el.currentTime - last.time > 0.05) clearStallTimer();
+      if (performance.now() - last.since >= 1000 && el.currentTime - last.time > 0.5) {
         failoverAttemptsRef.current = 0;
         urlRefreshTriedRef.current = false;
-        clearStallTimer();
+        playingPositionRef.current = { time: el.currentTime, since: performance.now() };
       }
     };
 
@@ -1168,24 +1111,20 @@ export function useAudioTransport({
       if (stallTimerRef.current !== null) return;
 
       const snapshotTime = el.currentTime;
-      lastStallTimeRef.current = snapshotTime;
+      const epoch = transportEpochRef.current;
+      playingPositionRef.current = null;
       const waitMs = el.seeking ? SEEK_STALL_FAILOVER_MS : STALL_FAILOVER_MS;
       stallTimerRef.current = window.setTimeout(() => {
         stallTimerRef.current = null;
-        if (mode !== activeModeRef.current || !playIntentRef.current || handingOffRef.current) {
+        if (epoch !== transportEpochRef.current || mode !== activeModeRef.current ||
+            !playIntentRef.current || handingOffRef.current) {
           return;
         }
         const currentEl = mode === 'dsp' ? dspAudioRef.current : audioRef.current;
         if (!currentEl || currentEl.paused || currentEl.ended) {
           return;
         }
-        const stuck =
-          Math.abs(currentEl.currentTime - snapshotTime) < 0.05 &&
-          currentEl.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
-          !currentEl.seeking;
-        if (stuck) {
-          triggerEdgeFailover(mode);
-        }
+        if (isMediaStalled(currentEl, snapshotTime)) recoverAudio(mode);
       }, waitMs);
     };
 
@@ -1195,15 +1134,15 @@ export function useAudioTransport({
       const handleFlow = () => onProgress(mode);
       el.addEventListener('stalled', handleStall);
       el.addEventListener('waiting', handleStall);
-      el.addEventListener('playing', handleFlow);
+      el.addEventListener('seeking', handleStall);
       el.addEventListener('timeupdate', handleFlow);
-      el.addEventListener('canplay', handleFlow);
+
       return () => {
         el.removeEventListener('stalled', handleStall);
         el.removeEventListener('waiting', handleStall);
-        el.removeEventListener('playing', handleFlow);
+        el.removeEventListener('seeking', handleStall);
         el.removeEventListener('timeupdate', handleFlow);
-        el.removeEventListener('canplay', handleFlow);
+
       };
     };
 
@@ -1215,12 +1154,13 @@ export function useAudioTransport({
       unbindDirect();
       unbindDsp();
     };
-  }, [audioSource, bootVisibleRef, triggerEdgeFailover]);
+  }, [audioSource, bootVisibleRef, recoverAudio, dspElementRevision]);
 
   return {
     getActiveAudio,
     audioRef,
     dspAudioRef,
+    dspElementRevision,
     audioSource,
     dspAudioSource,
     activeEdge,

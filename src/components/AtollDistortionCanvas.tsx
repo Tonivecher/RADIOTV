@@ -1,8 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
+import { leaseWebGLContext } from '../utils/webglLifetime';
 
 interface AtollDistortionCanvasProps {
+  active: boolean;
   channelKey: string;
   imageSrc?: string;
   className?: string;
@@ -147,6 +149,7 @@ function buildProceduralChannelCanvas(
 }
 
 export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
+  active,
   channelKey,
   imageSrc = '/media/evening-poster.jpg',
   className = '',
@@ -154,14 +157,19 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
   const reducedMotion = Boolean(useReducedMotion());
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const elapsedRef = useRef(0);
+  const [contextRevision, setContextRevision] = useState(0);
 
   useEffect(() => {
     const wrapper = wrapperRef.current;
     const canvas = canvasRef.current;
-    if (!wrapper || !canvas) return;
+    if (!active || !wrapper || !canvas) return;
 
     const gl = canvas.getContext('webgl', { alpha: true, antialias: false });
     if (!gl) return;
+    const releaseContext = leaseWebGLContext(canvas, () => {
+      if (!gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext();
+    });
 
     let disposed = false;
     let rafId = 0;
@@ -185,14 +193,14 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
     if (!vs || !fs) {
       if (vs) gl.deleteShader(vs);
       if (fs) gl.deleteShader(fs);
-      return;
+      return releaseContext;
     }
 
     const program = gl.createProgram();
     if (!program) {
       gl.deleteShader(vs);
       gl.deleteShader(fs);
-      return;
+      return releaseContext;
     }
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -202,7 +210,7 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
       gl.deleteProgram(program);
       gl.deleteShader(vs);
       gl.deleteShader(fs);
-      return;
+      return releaseContext;
     }
 
     gl.useProgram(program);
@@ -232,8 +240,17 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
     );
 
     const texture = gl.createTexture();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+    gl.enableVertexAttribArray(texLoc);
+    gl.vertexAttribPointer(texLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(uTexture, 0);
+    gl.clearColor(0, 0, 0, 0);
     const uploadSource = (src: TexImageSource) => {
-      if (disposed || !texture) return;
+      if (disposed || gl.isContextLost() || !texture) return;
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
@@ -250,23 +267,24 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
     img.onload = () => {
       if (!disposed) {
         uploadSource(buildProceduralChannelCanvas(channelKey, img));
-        drawOnce(performance.now());
+        wake();
       }
     };
     img.src = imageSrc;
 
+    let sizeDirty = true;
     const syncSize = () => {
       const rect = wrapper.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const w = Math.max(1, Math.round(rect.width * dpr));
       const h = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
+      const changed = canvas.width !== w || canvas.height !== h;
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
       gl.viewport(0, 0, canvas.width, canvas.height);
+      sizeDirty = false;
+      return changed;
     };
-    syncSize();
 
     let hoverStrength = 0;
     let targetHoverStrength = 0;
@@ -274,7 +292,9 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
     let mouseY = 0.5;
     let lastMoveTime = 0;
     let lastTime = performance.now();
-    let elapsed = 0;
+    const description = wrapper.closest<HTMLElement>('.description');
+    const canDraw = () => !disposed && onScreen && docVisible && !gl.isContextLost() &&
+      description?.style.visibility !== 'hidden';
 
     const hostCard = wrapper.closest<HTMLElement>('[data-distort-host]') || wrapper;
 
@@ -306,9 +326,10 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
     hostCard.addEventListener('pointerleave', onPointerLeave);
 
     const drawOnce = (now: number) => {
+      if (sizeDirty) syncSize();
       const dt = Math.min((now - lastTime) / 1000, 1 / 30);
       lastTime = now;
-      elapsed += dt;
+      const elapsed = (elapsedRef.current += dt);
 
       if (targetHoverStrength > 0 && now - lastMoveTime > 140) {
         targetHoverStrength = 0.28;
@@ -332,21 +353,7 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
       const activeMouseY =
         hoverStrength > 0.04 ? mouseY : 0.5 + Math.cos(elapsed * 0.7) * 0.1;
 
-      gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(program);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
-      gl.enableVertexAttribArray(posLoc);
-      gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
-      gl.enableVertexAttribArray(texLoc);
-      gl.vertexAttribPointer(texLoc, 2, gl.FLOAT, false, 0, 0);
-
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.uniform1i(uTexture, 0);
       gl.uniform1f(uTime, elapsed);
       gl.uniform1f(uStrength, effectiveStrength);
       gl.uniform2f(uMouse, activeMouseX, activeMouseY);
@@ -359,7 +366,7 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
 
     const loop = (now: number) => {
       rafId = 0;
-      if (disposed || !onScreen || !docVisible) return;
+      if (!canDraw()) return;
       const keepGoing = drawOnce(now);
       if (!reducedMotion && keepGoing) {
         rafId = window.requestAnimationFrame(loop);
@@ -367,35 +374,48 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
     };
 
     const wake = () => {
-      if (!rafId && !disposed && onScreen && docVisible) {
+      if (!rafId && canDraw()) {
         lastTime = performance.now();
         rafId = window.requestAnimationFrame(loop);
       }
     };
 
-    // Poll lightweight wake interval (250ms) so when radio playback starts, bass pulse wakes shader
-    const audioWakeTimer = window.setInterval(() => {
-      if (!reducedMotion && onScreen && docVisible && getReactiveAudioState().isPlaying) {
+    let audioWakeTimer = 0;
+    const updateActivity = () => {
+      if (canDraw()) {
         wake();
+        if (!reducedMotion && !audioWakeTimer) {
+          audioWakeTimer = window.setInterval(() => {
+            if (!rafId && getReactiveAudioState().isPlaying) wake();
+          }, 280);
+        }
+      } else {
+        window.clearInterval(audioWakeTimer);
+        audioWakeTimer = 0;
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
       }
-    }, 280);
+    };
 
     const ro = new ResizeObserver(() => {
-      syncSize();
-      drawOnce(performance.now());
+      sizeDirty = true;
+      if (canDraw() && syncSize()) drawOnce(performance.now());
     });
     ro.observe(wrapper);
+
+    let descriptionHidden = description?.style.visibility === 'hidden';
+    const visibilityObserver = new MutationObserver(() => {
+      const hidden = description?.style.visibility === 'hidden';
+      if (hidden === descriptionHidden) return;
+      descriptionHidden = hidden;
+      updateActivity();
+    });
+    if (description) visibilityObserver.observe(description, { attributes: true, attributeFilter: ['style'] });
 
     const io = new IntersectionObserver(
       ([entry]) => {
         onScreen = entry?.isIntersecting ?? true;
-        if (onScreen) {
-          drawOnce(performance.now());
-          wake();
-        } else if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
+        updateActivity();
       },
       { threshold: 0 }
     );
@@ -403,12 +423,19 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
 
     const onVisibility = () => {
       docVisible = !document.hidden;
-      if (docVisible) wake();
+      updateActivity();
     };
     document.addEventListener('visibilitychange', onVisibility);
 
-    drawOnce(performance.now());
-    wake();
+    const onLost = (event: Event) => {
+      event.preventDefault();
+      updateActivity();
+    };
+    const onRestored = () => setContextRevision((value) => value + 1);
+    canvas.addEventListener('webglcontextlost', onLost);
+    canvas.addEventListener('webglcontextrestored', onRestored);
+    if (canDraw()) drawOnce(performance.now());
+    updateActivity();
 
     return () => {
       disposed = true;
@@ -419,6 +446,9 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       ro.disconnect();
       io.disconnect();
+      visibilityObserver.disconnect();
+      canvas.removeEventListener('webglcontextlost', onLost);
+      canvas.removeEventListener('webglcontextrestored', onRestored);
       img.onload = null;
 
       if (texture) gl.deleteTexture(texture);
@@ -427,12 +457,13 @@ export const AtollDistortionCanvas: React.FC<AtollDistortionCanvasProps> = ({
       gl.deleteProgram(program);
       gl.deleteShader(vs);
       gl.deleteShader(fs);
+      releaseContext();
     };
-  }, [channelKey, imageSrc, reducedMotion]);
+  }, [active, channelKey, imageSrc, reducedMotion, contextRevision]);
 
   return (
     <div ref={wrapperRef} className={`wrap-distort-canvas ${className}`.trim()} aria-hidden="true">
-      <canvas ref={canvasRef} className="distortion-webgl-canvas" />
+      <canvas key={String(active)} ref={canvasRef} className="distortion-webgl-canvas" />
     </div>
   );
 };

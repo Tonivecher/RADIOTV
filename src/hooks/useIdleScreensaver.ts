@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { safeStorage } from '../utils/storage';
 
 interface UseIdleScreensaverOptions {
@@ -24,6 +24,8 @@ export function useIdleScreensaver({
   timeoutMs = DEFAULT_IDLE_MS,
 }: UseIdleScreensaverOptions) {
   const [automatic, setAutomatic] = useState(() => safeStorage.getItem(AUTO_KEY) === 'on');
+  const onIdleRef = useRef(onIdle);
+  onIdleRef.current = onIdle;
 
   useEffect(() => {
     if (!enabled || !automatic) return;
@@ -40,16 +42,16 @@ export function useIdleScreensaver({
 
     const scheduleIdle = () => {
       window.clearTimeout(timer);
+      if (document.hidden) return;
       timer = window.setTimeout(() => {
         if (
-          document.hidden ||
           isEditingField() ||
           document.documentElement.hasAttribute('data-globe-drag')
         ) {
           scheduleIdle();
           return;
         }
-        onIdle();
+        if (!document.hidden) onIdleRef.current();
       }, timeoutMs);
     };
 
@@ -70,35 +72,28 @@ export function useIdleScreensaver({
       scheduleIdle();
     };
 
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        scheduleIdle();
-      }
-    };
-
     scheduleIdle();
 
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('mousemove', onPointerMove, { passive: true });
+    const moveEvent = 'PointerEvent' in window ? 'pointermove' : 'mousemove';
+    window.addEventListener(moveEvent, onPointerMove, { passive: true });
     window.addEventListener('pointerdown', scheduleIdle, { passive: true });
     window.addEventListener('touchstart', scheduleIdle, { passive: true });
     window.addEventListener('wheel', scheduleIdle, { passive: true });
     window.addEventListener('keydown', scheduleIdle);
     window.addEventListener('scroll', scheduleIdle, { passive: true });
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('visibilitychange', scheduleIdle);
 
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('mousemove', onPointerMove);
+      window.removeEventListener(moveEvent, onPointerMove);
       window.removeEventListener('pointerdown', scheduleIdle);
       window.removeEventListener('touchstart', scheduleIdle);
       window.removeEventListener('wheel', scheduleIdle);
       window.removeEventListener('keydown', scheduleIdle);
       window.removeEventListener('scroll', scheduleIdle);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('visibilitychange', scheduleIdle);
     };
-  }, [enabled, automatic, timeoutMs, onIdle]);
+  }, [enabled, automatic, timeoutMs]);
 
   return {
     automatic,

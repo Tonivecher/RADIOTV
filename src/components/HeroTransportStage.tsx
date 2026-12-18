@@ -1,3 +1,4 @@
+import { sliderKeyValue } from '../utils/controlKeys';
 import { usePlayerFold } from './PlayerFold';
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -22,6 +23,7 @@ import { SlideLabel } from './living/SlideLabel';
 interface HeroTransportStageProps {
   channelId: string;
   bootReady?: boolean;
+  primaryHeading: boolean;
   isStateLoaded: boolean;
   stateError: string;
   audioError: string;
@@ -49,6 +51,7 @@ interface HeroTransportStageProps {
 export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
   channelId,
   bootReady = true,
+  primaryHeading,
   isStateLoaded,
   stateError,
   audioError,
@@ -160,7 +163,7 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
               <div {...introFold.panel}>
               <div className="hero-title-stage">
                 <AtollSplitHeading
-                  as="h1"
+                  as={primaryHeading ? "h1" : "h2"}
                   text="ToniVecherRadio"
                   className="hero-display-title"
                   immediate
@@ -282,6 +285,7 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={masterGain}
+                    aria-valuetext={`${masterGain}%`}
                     className="glass-volume-ribbon"
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
@@ -297,13 +301,10 @@ export const HeroTransportStage: React.FC<HeroTransportStageProps> = ({
                     onPointerCancel={releaseVolumeCapture}
                     onLostPointerCapture={releaseVolumeCapture}
                     onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight') {
-                        e.preventDefault();
-                        onMasterGainChange(Math.min(100, masterGain + 5));
-                      } else if (e.key === 'ArrowLeft') {
-                        e.preventDefault();
-                        onMasterGainChange(Math.max(0, masterGain - 5));
-                      }
+                      const next = sliderKeyValue(e.key, masterGain, 0, 100, 5, 10);
+                      if (next === undefined) return;
+                      e.preventDefault();
+                      onMasterGainChange(next);
                     }}
                   >
                     <span

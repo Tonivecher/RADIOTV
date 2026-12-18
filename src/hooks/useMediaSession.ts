@@ -87,6 +87,11 @@ export function useMediaSession({
     };
   }, []);
 
+  const selectedChannel = radioState.channels.find((channel) => channel.id === channelId);
+  const channelTitle = selectedChannel
+    ? channelsCopy[selectedChannel.id]?.name || selectedChannel.name
+    : t.errors.mediaArtistFallback;
+
   useEffect(() => {
     if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') {
       return;
@@ -95,25 +100,14 @@ export function useMediaSession({
     if (radioState.channelId !== channelId) {
       return;
     }
-    const channel = radioState.channels.find((c) => c.id === channelId);
     const sonicTag = 'Deep-tech · tech · deep · downtempo';
     navigator.mediaSession.metadata = new MediaMetadata({
       title: 'ToniVecherRadio',
-      artist: channel ? (channelsCopy[channel.id]?.name || channel.name) : t.errors.mediaArtistFallback,
+      artist: channelTitle,
       album: sonicTag,
       artwork: buildMediaArtwork(),
     });
-  }, [
-    channelId,
-    channelsCopy,
-    isPlaying,
-    radioState.channelId,
-    radioState.channels,
-    radioState.broadcast.code,
-    radioState.broadcast.frequency,
-    radioState.broadcast.sonicTag,
-    t.errors.mediaArtistFallback,
-  ]);
+  }, [channelId, radioState.channelId, channelTitle]);
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) {
@@ -126,9 +120,11 @@ export function useMediaSession({
         : 'none';
   }, [isPlaying, enteredRef]);
 
-  const positionStateBucket = Math.floor(livePositionSec / 5);
+  const positionStateBucket = isPlaying ? Math.floor(livePositionSec / 5) : -1;
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !liveClock.hasEstimate()) {
+    if (!('mediaSession' in navigator)) return;
+    if (!isPlaying || radioState.channelId !== channelId || !liveClock.hasEstimate()) {
+      try { navigator.mediaSession.setPositionState(); } catch { /* optional API */ }
       return;
     }
     const duration = radioState.broadcast.durationSec;
@@ -148,5 +144,5 @@ export function useMediaSession({
     } catch {
       // position outside duration or unsupported
     }
-  }, [positionStateBucket, radioState.broadcast.durationSec, liveClock]);
+  }, [positionStateBucket, radioState.broadcast.durationSec, radioState.channelId, channelId, isPlaying, liveClock]);
 }

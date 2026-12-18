@@ -289,7 +289,7 @@ export default function MetroHero({
         : { loaded, failed: failures.size, total: frameCount });
     };
     const queued = new Set<number>();
-    const pending = new Map<number, HTMLImageElement>();
+    const pending = new Map<number, () => void>();
     let fullSequence = false;
     let firstPainted = false;
 
@@ -333,18 +333,39 @@ export default function MetroHero({
         const img = new Image();
         img.decoding = 'async';
         img.fetchPriority = idx === 0 ? 'high' : fullSequence ? 'auto' : 'low';
-        pending.set(idx, img);
+        let settled = false;
+        let deadline = window.setTimeout(timedOut, 45000);
+        function settle() {
+          if (settled) return false;
+          settled = true;
+          window.clearTimeout(deadline);
+          pending.delete(idx);
+          img.onload = img.onerror = null;
+          resolve();
+          return true;
+        }
+        function failed() {
+          if (!settle() || disposed) return;
+          img.removeAttribute('src');
+          failures.add(idx);
+          progress();
+        }
+        function timedOut() {
+          if (document.hidden) deadline = window.setTimeout(timedOut, 45000);
+          else failed();
+        }
+        pending.set(idx, () => {
+          settle();
+          img.removeAttribute('src');
+        });
         img.onload = async () => {
           try {
             await img.decode();
           } catch {
-            if (!img.naturalWidth) { failed(); return; }
-          }
-          pending.delete(idx);
-          if (disposed) {
-            resolve();
+            failed();
             return;
           }
+          if (!settle() || disposed) return;
           frames[idx] = img;
           loaded++;
           progress();
@@ -361,14 +382,7 @@ export default function MetroHero({
               scheduleFrame();
             }
           }
-          resolve();
         };
-        function failed() {
-          pending.delete(idx);
-          failures.add(idx);
-          progress();
-          resolve();
-        }
         img.onerror = failed;
         img.src = frameUrl(seqConfig.base, idx);
       });
@@ -588,10 +602,7 @@ export default function MetroHero({
       controls.current = null;
       lights?.dispose();
       document.removeEventListener('visibilitychange', pump);
-      for (const img of pending.values()) {
-        img.onload = img.onerror = null;
-        img.removeAttribute('src');
-      }
+      for (const cancel of pending.values()) cancel();
       pending.clear();
       queued.clear();
       frames.fill(null);
@@ -647,12 +658,12 @@ export default function MetroHero({
           <span data-preloader-logo className="moscow-intro__station-mark">ToniVecherRadio</span>
         </div>
         <div className="metro-headline" ref={titleRef}>
-          <h1 id="moscow-intro-title" aria-label={title} className="moscow-intro__title-text num-tabular">
+          <h2 id="moscow-intro-title" aria-label={title} className="moscow-intro__title-text num-tabular">
             {titleParts ? <>
               <span className="metro-car-label">{titleParts[1]}</span>
               <span className="metro-time">{titleParts[2]}<span className="moscow-intro__title-colon">:</span>{titleParts[3]}</span>
             </> : title}
-          </h1>
+          </h2>
         </div>
         <div className="metro-arrival" ref={taglineRef}>
           <span className="moscow-intro__tagline-text">{tagline}</span>

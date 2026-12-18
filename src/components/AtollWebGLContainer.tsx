@@ -5,6 +5,7 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
 import type { VinylSource } from '../audio/grooveEnvelope';
+import { leaseWebGLContext } from '../utils/webglLifetime';
 import { useSpatialMotion } from './SpatialMotion';
 import { createRecordHalo } from './recordHalo';
 import { createVinylScene } from './vinylScene';
@@ -45,6 +46,25 @@ const CHANNEL_LIGHT_COLORS: Record<string, string> = {
 // 33 1/3 RPM = (33.3333 / 60) * 2 * PI = 3.49066 rad/s
 const VINYL_33_RPM_RAD_S = (100 / 3 / 60) * Math.PI * 2;
 const IDLE_SHOWCASE_RAD_S = 0.24;
+
+function collectMeshResources(
+  root: THREE.Object3D,
+  geometries: Set<THREE.BufferGeometry>,
+  materials: Set<THREE.Material>,
+  textures: Set<THREE.Texture>,
+) {
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh || node instanceof THREE.Points)) return;
+    geometries.add(node.geometry);
+    for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      if (!material || materials.has(material)) continue;
+      materials.add(material);
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) textures.add(value);
+      }
+    }
+  });
+}
 
 /**
  * Generates radial tangent anisotropy map + concentric spiral micro-groove bump/roughness map
@@ -151,8 +171,13 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   sourceRef.current = { channelId, setId, getActiveAudio };
   useEffect(() => {
     flightRef.current = immersive && available;
-    if (!document.hidden) onAvailableChange(rendererReady === null ? null : available);
+    const report = () => {
+      if (!document.hidden) onAvailableChange(rendererReady === null ? null : available);
+    };
+    report();
+    document.addEventListener('visibilitychange', report);
     wakeRenderer.current?.();
+    return () => document.removeEventListener('visibilitychange', report);
   }, [available, immersive, rendererReady, onAvailableChange]);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -189,12 +214,25 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       setRendererReady(false);
       return;
     }
-    const onLost = () => {
+    const releaseContext = leaseWebGLContext(canvas, () => {
+      if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
+    });
+    let contextLost = false;
+    let modelLoaded = false;
+    const onLost = (event: Event) => {
+      event.preventDefault();
+      contextLost = true;
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
       delete container.dataset.ready;
       setRendererReady(false);
     };
     const onRestored = () => {
-      container.dataset.ready = 'true';
+      contextLost = false;
+      if (modelLoaded) {
+        container.dataset.ready = 'true';
+        document.dispatchEvent(new CustomEvent('webglReady'));
+      }
       setRendererReady(true);
       wakeRenderer.current?.();
     };
@@ -527,7 +565,16 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
     loader.load(
       '/media/dubplate-deck.glb',
       (gltf) => {
-        if (disposed) return;
+        const geometries = new Set<THREE.BufferGeometry>();
+        const materials = new Set<THREE.Material>();
+        const textures = new Set<THREE.Texture>();
+        for (const root of gltf.scenes) collectMeshResources(root, geometries, materials, textures);
+        if (disposed) {
+          geometries.forEach((geometry) => geometry.dispose());
+          materials.forEach((material) => material.dispose());
+          textures.forEach((texture) => texture.dispose());
+          return;
+        }
         const loadedScene = gltf.scene;
 
         // Upgrade GLB material slots to our anisotropic vinyl + dynamic strobe PBR materials
@@ -598,12 +645,22 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
           }
         });
 
+        const usedGeometries = new Set<THREE.BufferGeometry>();
+        const usedMaterials = new Set<THREE.Material>();
+        const usedTextures = new Set<THREE.Texture>();
+        collectMeshResources(glbHolder, usedGeometries, usedMaterials, usedTextures);
+        for (const geometry of geometries) if (!usedGeometries.has(geometry)) geometry.dispose();
+        for (const material of materials) if (!usedMaterials.has(material)) material.dispose();
+        for (const texture of textures) if (!usedTextures.has(texture)) texture.dispose();
         applyAssemblyState(scrollState.t, performance.now() * 0.001, smoothedBass);
-        container.dataset.ready = 'true';
-        document.dispatchEvent(new CustomEvent('webglReady'));
+        modelLoaded = true;
+        if (!contextLost) {
+          container.dataset.ready = 'true';
+          document.dispatchEvent(new CustomEvent('webglReady'));
+        }
       },
       (xhr) => {
-        if (xhr.total > 0) {
+        if (!disposed && xhr.total > 0) {
           const progress = Math.round((xhr.loaded / xhr.total) * 100);
           document.dispatchEvent(new CustomEvent('webglProgress', { detail: { progress } }));
         }
@@ -736,7 +793,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
 
     const projectedVec = new THREE.Vector3();
     const onMouseMove = (event: MouseEvent) => {
-      if (flightRef.current || !allowWarmup.current || window.innerWidth <= 1024) return;
+      if (!docVisible || contextLost || flightRef.current || !allowWarmup.current || window.innerWidth <= 1024) return;
       projectedVec.copy(modelContainer.position).project(camera);
 
       const mouseX = (event.clientX / window.innerWidth) * 2 - 1;
@@ -772,7 +829,11 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
 
     const renderFrame = (nowMs: number) => {
       rafId = 0;
-      if (disposed || !renderer || !onScreen || !docVisible) return;
+      if (disposed || contextLost || !renderer || !onScreen || !docVisible) return;
+      if (slotDirty) {
+        slotDirty = false;
+        measureSlot();
+      }
 
       const nowSec = nowMs * 0.001;
       const dt = Math.min(0.05, Math.max(0.001, nowSec - lastFrameSec));
@@ -784,7 +845,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
         playbackSec += dt;
         if (playbackSec > 2) {
           vinyl = createVinylScene(renderer);
-          vinyl.prepare();
+          void vinyl.prepare().catch(() => { /* An on-demand render can compile the programs. */ });
         }
       }
       const moving = allowWarmup.current;
@@ -872,7 +933,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
     };
 
     const scheduleRender = () => {
-      if (!rafId && !disposed && onScreen && docVisible) {
+      if (!rafId && !disposed && !contextLost && onScreen && docVisible) {
         lastFrameSec = performance.now() * 0.001;
         rafId = window.requestAnimationFrame(renderFrame);
       }
@@ -890,8 +951,9 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       scheduleRender();
     };
 
+    let slotDirty = false;
     const refreshStill = () => {
-      measureSlot();
+      slotDirty = true;
       scheduleRender();
     };
     const modeChanges = new MutationObserver(refreshStill);
@@ -945,35 +1007,29 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       io.disconnect();
       mm.revert();
 
-      scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
-          obj.geometry?.dispose();
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((mat) => {
-            if (!mat) return;
-            for (const val of Object.values(mat)) {
-              if (val instanceof THREE.Texture) {
-                val.dispose();
-              }
-            }
-            mat.dispose();
-          });
-        }
-      });
-      disposableGeometries.forEach((g) => g.dispose());
-      disposableMaterials.forEach((m) => m.dispose());
-      disposableTextures.forEach((tex) => tex.dispose());
+      rotXQuick.tween.kill();
+      rotYQuick.tween.kill();
+      rotZQuick.tween.kill();
+      const geometries = new Set(disposableGeometries);
+      const materials = new Set<THREE.Material>();
+      const textures = new Set(disposableTextures);
+      collectMeshResources(scene, geometries, materials, textures);
+      disposableMaterials.forEach((material) => materials.add(material));
+      geometries.forEach((geometry) => geometry.dispose());
+      materials.forEach((material) => material.dispose());
+      textures.forEach((texture) => texture.dispose());
       canvas.removeEventListener('webglcontextlost', onLost);
       canvas.removeEventListener('webglcontextrestored', onRestored);
       vinyl?.dispose();
-      renderer?.dispose();
+      renderer.dispose();
+      releaseContext();
     };
   }, [active, reducedMotion, input]);
 
   return (
     <>
       <div ref={containerRef} className="webgl3d-container" aria-hidden="true">
-        <canvas ref={canvasRef} className="webgl3d" />
+        <canvas key={String(active)} ref={canvasRef} className="webgl3d" />
       </div>
       {immersive && available && (
         <VinylPlayground input={input} channelId={channelId} onChannel={onChannel} onExit={onExit}

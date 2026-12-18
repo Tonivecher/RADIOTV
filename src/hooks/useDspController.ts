@@ -25,6 +25,7 @@ function loadStoredCustomPresets(): AudioPreset[] {
       .filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string')
       .map((p) => ({
         ...p,
+        subtitle: typeof p.subtitle === 'string' ? p.subtitle : '',
         bands: clampEqBands(Array.isArray(p.bands) ? p.bands : []),
         macros: clampDspMacros(p.macros || {}),
       }));

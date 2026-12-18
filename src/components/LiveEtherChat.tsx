@@ -1,6 +1,6 @@
 import { FloatPanel } from './SpatialMotion';
 import { usePlayerFold } from './PlayerFold';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { localizeSetCode } from '../i18n/translations';
 import {
@@ -43,8 +43,27 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
   const [sending, setSending] = useState<boolean>(false);
   const [openPickerForId, setOpenPickerForId] = useState<number | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const focusPickerOnOpen = useRef<'first' | 'last' | null>(null);
 
   const visibleMessages = messages.slice(-5);
+
+  useEffect(() => {
+    if (openPickerForId === null) return;
+    const anchor = pickerRef.current;
+    if (!anchor) return;
+    const focus = focusPickerOnOpen.current;
+    focusPickerOnOpen.current = null;
+    if (focus) {
+      const items = anchor.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+      (focus === 'first' ? items[0] : items[items.length - 1])?.focus();
+    }
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !anchor.contains(event.target)) setOpenPickerForId(null);
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    return () => document.removeEventListener('pointerdown', dismissOutside);
+  }, [openPickerForId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,7 +142,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
         <div className="atoll-arch-line" data-line-width-anim="" aria-hidden="true" />
 
         {/* Open Airy Messages Stream (hairline separators, no nested boxes) */}
-        <div ref={feedRef} className="chat-stream" data-lenis-prevent="">
+        <div ref={feedRef} className="chat-stream" role="log" aria-label={t.chat.heading} data-lenis-prevent="">
           {visibleMessages.length === 0 && (
             <p className="chat-empty">{t.chat.empty}</p>
           )}
@@ -132,6 +151,8 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
               ([, count]) => (count || 0) > 0
             ) as Array<[ReactionKind, number]>;
 
+            const pickerOpen = openPickerForId === msg.id;
+            const pickerId = `chat-reactions-${msg.id}`;
             return (
               <article key={msg.id} className="chat-entry">
                 <div className="chat-entry__meta">
@@ -150,6 +171,7 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                       key={kind}
                       type="button"
                       className="chat-react-chip"
+                      aria-label={`${reactionLabels[kind]?.label || kind}: ${count}`}
                       onClick={() => void react(msg.id, kind)}
                     >
                       {renderReactionIcon(kind, 13)}
@@ -157,27 +179,76 @@ export const LiveEtherChat: React.FC<LiveEtherChatProps> = ({
                     </button>
                   ))}
 
-                  <div className="chat-picker-anchor">
+                  <div
+                    className="chat-picker-anchor"
+                    ref={pickerOpen ? pickerRef : undefined}
+                    onBlur={(event) => {
+                      if (pickerOpen && !event.currentTarget.contains(event.relatedTarget)) setOpenPickerForId(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (!pickerOpen || event.key !== 'Escape') return;
+                      event.preventDefault();
+                      event.currentTarget.querySelector<HTMLButtonElement>('.chat-react-trigger')?.focus();
+                      setOpenPickerForId(null);
+                    }}
+                  >
                     <button
                       type="button"
                       className="chat-react-trigger"
-                      onClick={() =>
-                        setOpenPickerForId((prev) => (prev === msg.id ? null : msg.id))
-                      }
+                      aria-haspopup="menu"
+                      aria-expanded={pickerOpen}
+                      aria-controls={pickerOpen ? pickerId : undefined}
+                      onClick={(event) => {
+                        focusPickerOnOpen.current = event.detail === 0 ? 'first' : null;
+                        setOpenPickerForId(pickerOpen ? null : msg.id);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                        event.preventDefault();
+                        const focus = event.key === 'ArrowDown' ? 'first' : 'last';
+                        if (pickerOpen) {
+                          const items = pickerRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+                          if (items) (focus === 'first' ? items[0] : items[items.length - 1])?.focus();
+                        } else {
+                          focusPickerOnOpen.current = focus;
+                          setOpenPickerForId(msg.id);
+                        }
+                      }}
                     >
                       {t.chat.addReaction}
                     </button>
 
-                    {openPickerForId === msg.id && (
-                      <div className="chat-react-popover" role="menu">
+                    {pickerOpen && (
+                      <div
+                        id={pickerId}
+                        className="chat-react-popover"
+                        role="menu"
+                        aria-label={t.chat.addReaction}
+                        onKeyDown={(event) => {
+                          if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+                          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+                          const index = items.findIndex((item) => item === event.target);
+                          const next = index + (event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1);
+                          event.preventDefault();
+                          const target = event.key === 'Home' ? items[0] : event.key === 'End' ? items.at(-1)
+                            : items[(next + items.length) % items.length];
+                          target?.focus();
+                        }}
+                      >
                         {REACTION_CATALOG.map((r) => (
                           <button
                             key={r.kind}
                             type="button"
+                            role="menuitem"
+                            tabIndex={-1}
                             className="chat-react-popover__item"
                             title={reactionLabels[r.kind]?.label || r.label}
-                            onClick={() => {
+                            aria-label={reactionLabels[r.kind]?.label || r.label}
+                            onClick={(event) => {
                               void react(msg.id, r.kind);
+                              if (event.detail === 0) {
+                                pickerRef.current?.querySelector<HTMLButtonElement>('.chat-react-trigger')?.focus();
+                              }
                               setOpenPickerForId(null);
                             }}
                           >

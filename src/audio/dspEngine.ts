@@ -1,3 +1,5 @@
+import { waitForMediaReady } from './mediaOperations';
+
 export interface DspMacroState {
   subBass: number;      // 0..100
   warmthDrive: number;  // 0..100
@@ -115,7 +117,7 @@ function buildWarmthCurve(amount: number): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-type EngineEvent = 'running' | 'blocked' | 'background-suspended';
+type EngineEvent = 'running' | 'blocked' | 'background-suspended' | 'closed';
 
 /** Fade applied to the output bus when audio starts or the context wakes up (hides the first-sample click). */
 const UNLOCK_FADE_SEC = 1.5;
@@ -128,23 +130,6 @@ const RESUME_TIMEOUT_MS = 1500;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function waitForMediaEvent(
-  el: HTMLMediaElement,
-  type: 'seeked' | 'canplay',
-  timeoutMs: number
-): Promise<void> {
-  return new Promise((resolve) => {
-    let timer = 0;
-    const done = () => {
-      el.removeEventListener(type, done);
-      window.clearTimeout(timer);
-      resolve();
-    };
-    el.addEventListener(type, done, { once: true });
-    timer = window.setTimeout(done, timeoutMs);
-  });
 }
 
 class RadioDspEngine {
@@ -161,6 +146,9 @@ class RadioDspEngine {
   private responseMagnitude = new Float32Array(new ArrayBuffer(512 * 4));
   private responsePhase = new Float32Array(new ArrayBuffer(512 * 4));
   private graphKey = '';
+  private rewireTimer: number | undefined;
+  private parameterKey = '';
+  private warmthDrive = -1;
   private masterGainNode: GainNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   /** Last gain stage before the speakers: owns click-free start / stop / resync fades. */
@@ -191,6 +179,11 @@ class RadioDspEngine {
   public initAndAttach(audioEl: HTMLAudioElement): boolean {
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (this.ctx?.state === 'closed' || (this.connectedAudioEl && this.connectedAudioEl !== audioEl)) {
+        const intent = this.playbackIntent;
+        this.dispose();
+        this.playbackIntent = intent;
+      }
       if (!this.ctx) {
         try {
           // 'playback' = larger buffers, fewer glitches and less battery drain on phones.
@@ -207,8 +200,8 @@ class RadioDspEngine {
         return true;
       }
 
-      this.connectedAudioEl = audioEl;
       this.sourceNode = this.ctx.createMediaElementSource(audioEl);
+      this.connectedAudioEl = audioEl;
 
       // Reserve headroom before any boosts or nonlinearity. The probe is never connected.
       this.headroomGainNode = this.ctx.createGain();
@@ -292,11 +285,38 @@ class RadioDspEngine {
       this.applyAllParameters();
       return true;
     } catch {
+      this.dispose();
       return false;
     }
   }
 
-  private rewireGraph(): void {
+  public dispose(): void {
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.playbackIntent = false;
+    ++this.fadeRevision;
+    window.clearTimeout(this.rewireTimer);
+    this.rewireTimer = undefined;
+    ctx?.removeEventListener('statechange', this.handleContextStateChange);
+    const nodes = [
+      this.sourceNode, ...this.eqNodes, this.subShelfNode, this.airShelfNode,
+      this.shaperNode, this.compressorNode, this.headroomGainNode, this.responseProbeNode,
+      this.masterGainNode, this.analyserNode, this.fadeGainNode, this.meterMixNode,
+      this.meterSplitter, this.meterAnalyserL, this.meterAnalyserR, this.meterSinkNode,
+    ];
+    nodes.forEach((node) => node?.disconnect());
+    this.sourceNode = this.subShelfNode = this.airShelfNode = this.responseProbeNode = null;
+    this.masterGainNode = this.headroomGainNode = this.fadeGainNode = this.meterMixNode = this.meterSinkNode = null;
+    this.analyserNode = this.meterAnalyserL = this.meterAnalyserR = null;
+    this.shaperNode = this.compressorNode = this.meterSplitter = null;
+    this.eqNodes = [];
+    this.connectedAudioEl = null;
+    this.graphKey = this.parameterKey = '';
+    this.warmthDrive = -1;
+    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
+  }
+
+  private rewireGraph(afterFade = false): void {
     if (
       !this.ctx ||
       !this.sourceNode ||
@@ -311,7 +331,21 @@ class RadioDspEngine {
     const graphKey = processing
       ? `processed:${this.currentMacros.warmthDrive > 0}:${this.currentMacros.compGlue > 0}`
       : 'direct';
+    if (!afterFade && this.rewireTimer !== undefined) return;
     if (this.graphKey === graphKey) return;
+    if (!afterFade && this.graphKey && this.playbackIntent && this.isRunning() &&
+        !document.hidden && !this.connectedAudioEl?.paused) {
+      this.fadeOut(8);
+      const revision = this.fadeRevision;
+      this.rewireTimer = window.setTimeout(() => {
+        this.rewireTimer = undefined;
+        this.rewireGraph(true);
+        if (revision !== this.fadeRevision || !this.playbackIntent || !this.ctx || !this.fadeGainNode) return;
+        const now = this.ctx.currentTime;
+        this.fadeGainNode.gain.linearRampToValueAtTime(1, now + 0.015);
+      }, 12);
+      return;
+    }
     this.graphKey = graphKey;
 
     try {
@@ -377,6 +411,11 @@ class RadioDspEngine {
     const ctx = this.ctx;
     if (!ctx) return;
     const state = ctx.state as string;
+    if (state === 'closed') {
+      this.dispose();
+      this.emit('closed');
+      return;
+    }
     if (state === 'running') {
       this.emit('running');
       return;
@@ -396,7 +435,7 @@ class RadioDspEngine {
     }
     if (this.playbackIntent && state === 'suspended') {
       void this.resume(false).then((ok) => {
-        if (!ok && document.visibilityState !== 'hidden') this.emit('blocked');
+        if (!ok && this.ctx === ctx && this.playbackIntent && !document.hidden) this.emit('blocked');
       });
     }
   };
@@ -421,10 +460,6 @@ class RadioDspEngine {
 
   public isRunning(): boolean {
     return !!this.ctx && (this.ctx.state as string) === 'running';
-  }
-
-  public hasContext(): boolean {
-    return this.ctx !== null;
   }
 
   public isAttachedTo(audioEl: HTMLAudioElement | null): boolean {
@@ -480,7 +515,7 @@ class RadioDspEngine {
    */
   public resume(withFadeIn = false): Promise<boolean> {
     const ctx = this.ctx;
-    if (!ctx) return Promise.resolve(false);
+    if (!ctx || ctx.state === 'closed') return Promise.resolve(false);
     if (this.isSessionInterrupted()) return Promise.resolve(false);
     if (this.playbackIntent) this.requestPlaybackAudioSession();
     const running = (ctx.state as string) === 'running';
@@ -523,11 +558,13 @@ class RadioDspEngine {
    */
   public async seekWithMicroFade(
     audio: HTMLAudioElement,
-    resolveTargetSec: () => number
+    resolveTargetSec: () => number,
+    signal: AbortSignal
   ): Promise<void> {
     const ctx = this.ctx;
     const fade = this.fadeGainNode;
     const doSeek = () => {
+      if (signal.aborted) return;
       try {
         audio.currentTime = resolveTargetSec();
       } catch {
@@ -548,20 +585,18 @@ class RadioDspEngine {
     g.exponentialRampToValueAtTime(DUCK_FLOOR_GAIN, t + DUCK_DOWN_SEC);
     // AudioParam automation runs in the audio pipeline even if iOS freezes JS after lock.
     // Never leave the output waiting at -60 dB for a throttled timer to restore it.
-    g.setValueAtTime(DUCK_FLOOR_GAIN, t + 0.1);
-    g.exponentialRampToValueAtTime(1, t + 0.1 + RESYNC_FADE_UP_SEC);
+    g.setValueAtTime(DUCK_FLOOR_GAIN, t + 4.6);
+    g.exponentialRampToValueAtTime(1, t + 4.6 + RESYNC_FADE_UP_SEC);
 
     try {
       await delay(Math.ceil(DUCK_DOWN_SEC * 1000) + 4);
-      if (revision !== this.fadeRevision) return;
+      if (signal.aborted || revision !== this.fadeRevision) return;
       if (document.hidden) {
         doSeek();
         return;
       }
-      const seeked = waitForMediaEvent(audio, 'seeked', 2500);
       doSeek();
-      await seeked;
-      if (audio.readyState < 3) await waitForMediaEvent(audio, 'canplay', 1500);
+      await waitForMediaReady(audio, () => !audio.seeking && audio.readyState >= 3, signal, 4500);
     } finally {
       // A newer pause/start owns the gain; an old seek must not override it.
       if (revision === this.fadeRevision) {
@@ -629,6 +664,11 @@ class RadioDspEngine {
   private applyAllParameters(): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    this.masterGainNode?.gain.setTargetAtTime(Math.pow(this.currentMacros.masterGain / 100, 1.6), now, 0.02);
+    const { subBass, airPresence, warmthDrive, compGlue } = this.currentMacros;
+    const key = [this.isBypassed, ...this.currentBands, subBass, airPresence, warmthDrive, compGlue].join(',');
+    if (key === this.parameterKey) return;
+    this.parameterKey = key;
 
     this.eqNodes.forEach((node, i) => {
       node.gain.setTargetAtTime(this.currentBands[i] ?? 0, now, 0.025);
@@ -644,9 +684,9 @@ class RadioDspEngine {
       this.airShelfNode.gain.setTargetAtTime(airDb, now, 0.03);
     }
 
-    if (this.shaperNode) {
-      this.shaperNode.curve = this.currentMacros.warmthDrive > 0
-        ? buildWarmthCurve(this.currentMacros.warmthDrive) : null;
+    if (this.shaperNode && warmthDrive !== this.warmthDrive) {
+      this.shaperNode.curve = warmthDrive > 0 ? buildWarmthCurve(warmthDrive) : null;
+      this.warmthDrive = warmthDrive;
     }
 
     if (this.compressorNode) {
@@ -660,10 +700,6 @@ class RadioDspEngine {
       this.headroomGainNode.gain.setTargetAtTime(gain, now, 0.01);
     }
 
-    if (this.masterGainNode) {
-      const gainLinear = Math.pow(this.currentMacros.masterGain / 100, 1.6);
-      this.masterGainNode.gain.setTargetAtTime(gainLinear, now, 0.02);
-    }
     this.rewireGraph();
   }
 

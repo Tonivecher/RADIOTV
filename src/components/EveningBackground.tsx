@@ -4,7 +4,6 @@ import { motion } from 'framer-motion';
 import { getReactiveAudioEnergy } from '../audio/reactiveTelemetry';
 import { resolveChannelAsciiProfile } from '../constants/ascii';
 import { useI18n } from '../i18n/I18nContext';
-import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
 import { AsciiDotsRenderer } from '../utils/asciiDotsRenderer';
 import { bindBallLightningInteraction } from '../utils/asciiGlobe';
 import { safeStorage } from '../utils/storage';
@@ -15,7 +14,6 @@ export interface BackgroundHandle {
 }
 
 export interface BackgroundMediaInfo {
-  blobUrl: string;
   sourceUrl: string;
   posterUrl: string;
 }
@@ -35,7 +33,7 @@ interface EveningBackgroundProps {
 
 const TARGET_FPS_MS = 1000 / 32;
 
-/** Fetch the small loop completely and render it through the live ASCII-dots pipeline. */
+/** Render the native video stream through the live ASCII-dots pipeline. */
 export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundProps>(
   function EveningBackground(
     {
@@ -70,9 +68,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
         ? '/media/evening-mobile.mp4'
         : '/media/evening-desktop.mp4'
     );
-    const [blobUrl, setBlobUrl] = useState('');
-    const cachedUrl = useRef('');
-    const previousRetry = useRef(retry);
+    const [requestedSource, setRequestedSource] = useState('');
     const [paused, setPaused] = useState(
       () => safeStorage.getItem('radiotv_video_paused') === '1'
     );
@@ -81,9 +77,12 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
     const [preparing, setPreparing] = useState(false);
     const [videoReady, setVideoReady] = useState(false);
     const [posterLoadedTick, setPosterLoadedTick] = useState(0);
+    const [posterFailed, setPosterFailed] = useState(false);
 
-    const posterUrl = `/media/evening-poster.jpg?retry=${retry}-${localRetry}`;
-    const localRetryRef = useRef(localRetry);
+    const retryQuery = retry || localRetry ? `?retry=${retry}-${localRetry}` : '';
+    const posterUrl = `/media/evening-poster.jpg${retryQuery}`;
+    const sourceUrl = source + retryQuery;
+    const videoSource = requestedSource === sourceUrl ? requestedSource : undefined;
 
     const ready = () => {
       setPreparing(false);
@@ -104,16 +103,19 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
 
     useEffect(() => {
       callbacks.current.onMediaChange?.({
-        blobUrl,
-        sourceUrl: source,
+        sourceUrl,
         posterUrl,
       });
-    }, [blobUrl, source, posterUrl]);
+    }, [sourceUrl, posterUrl]);
 
-    const prepare = () => {
+    const prepare = (resume = false) => {
       const video = videoRef.current;
-      if (!document.hidden && !paused && !reducedMotion && video?.src) {
-        void video.play().catch(() => callbacks.current.onNeedsGesture());
+      if (!document.hidden && (!paused || resume) && !reducedMotion && !suspended && video?.getAttribute('src')) {
+        void video.play().catch(error => {
+          if (error?.name === 'NotAllowedError' && video.isConnected && !document.hidden) {
+            callbacks.current.onNeedsGesture();
+          }
+        });
       }
     };
 
@@ -123,152 +125,43 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
     useEffect(() => {
       let active = true;
       const img = new Image();
+      setPosterFailed(false);
       img.decoding = 'async';
+      const failed = () => { if (active) setPosterFailed(true); };
+      const timeout = window.setTimeout(failed, 25000);
       img.onload = () => {
+        window.clearTimeout(timeout);
         if (!active) return;
         posterImgRef.current = img;
+        setPosterFailed(false);
         setPosterLoadedTick((t) => t + 1);
+      };
+      img.onerror = () => {
+        window.clearTimeout(timeout);
+        failed();
       };
       img.src = posterUrl;
       return () => {
         active = false;
-        img.onload = null;
+        window.clearTimeout(timeout);
+        img.onload = img.onerror = null;
+        if (posterImgRef.current === img) posterImgRef.current = null;
       };
     }, [posterUrl]);
 
     useEffect(() => {
-      const controller = new AbortController();
-      let active = true;
-      if (previousRetry.current !== retry || localRetryRef.current !== localRetry) {
-        if (cachedUrl.current) {
-          URL.revokeObjectURL(cachedUrl.current);
-        }
-        cachedUrl.current = '';
-        setBlobUrl('');
-        setVideoReady(false);
-        previousRetry.current = retry;
-        localRetryRef.current = localRetry;
-      }
+      setVideoReady(false);
+      setError('');
+    }, [sourceUrl, reducedMotion]);
 
-      let timer: number | undefined;
-      let bootGraceTimer: number | undefined;
-      const watchProgress = () => {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(() => {
-          controller.abort();
-          if (active) {
-            if (posterImgRef.current) {
-              ready();
-            } else {
-              fail(UI_STRINGS[getCurrentLocale()].background.videoSlow);
-            }
-          }
-        }, 25000);
-      };
-      watchProgress();
-      // Never block preloader beyond 2s waiting for ambient background MP4 (crucial for iOS Low Power / background tabs).
-      bootGraceTimer = window.setTimeout(() => {
-        if (active) {
-          ready();
-        }
-      }, 2000);
-
-      // Always keep poster image warmed for instant ASCII backdrop & safe fallback.
-      if (!posterImgRef.current) {
-        const posterImg = new Image();
-        posterImg.onload = () => {
-          if (active) {
-            posterImgRef.current = posterImg;
-            setPosterLoadedTick((t) => t + 1);
-            if (reducedMotion || paused) {
-              ready();
-            }
-          }
-        };
-        posterImg.src = posterUrl;
-      } else if (reducedMotion || paused) {
-        ready();
-      }
-
-      const load = async () => {
-        try {
-          if (reducedMotion || paused) {
-            return;
-          } else if (!cachedUrl.current) {
-            setPreparing(true);
-            const res = await fetch(source, {
-              signal: controller.signal,
-              cache: retry ? 'reload' : 'default',
-            });
-            if (!res.ok) {
-              throw new Error('Video unavailable');
-            }
-            watchProgress();
-
-            let blob: Blob;
-            if (res.body) {
-              const reader = res.body.getReader();
-              const chunks: BlobPart[] = [];
-              try {
-                while (true) {
-                  const { done, value } = await reader.read();
-                  if (done) {
-                    break;
-                  }
-                  if (value.byteLength) {
-                    chunks.push(value);
-                    watchProgress();
-                  }
-                }
-              } finally {
-                reader.releaseLock();
-              }
-              blob = new Blob(chunks, {
-                type: res.headers.get('content-type') || 'video/mp4',
-              });
-            } else {
-              blob = await res.blob();
-            }
-
-            if (!blob.size) {
-              throw new Error('Empty video');
-            }
-            if (!active || controller.signal.aborted) {
-              return;
-            }
-            cachedUrl.current = URL.createObjectURL(blob);
-            setBlobUrl(cachedUrl.current);
-          }
-        } catch {
-          if (active && !controller.signal.aborted) {
-            if (posterImgRef.current) {
-              ready();
-            } else {
-              fail(UI_STRINGS[getCurrentLocale()].background.bgFailed);
-            }
-          }
-        } finally {
-          window.clearTimeout(timer);
-          window.clearTimeout(bootGraceTimer);
-        }
-      };
-
-      void load();
-      return () => {
-        active = false;
-        window.clearTimeout(timer);
-        window.clearTimeout(bootGraceTimer);
-        controller.abort();
-      };
-    }, [source, retry, localRetry, reducedMotion, paused]);
+    useEffect(() => {
+      if (!reducedMotion && !paused && !suspended) setRequestedSource(sourceUrl);
+    }, [sourceUrl, reducedMotion, paused, suspended]);
 
     useEffect(() => {
       const unbindGlobe = bindBallLightningInteraction();
       return () => {
         unbindGlobe();
-        if (cachedUrl.current) {
-          URL.revokeObjectURL(cachedUrl.current);
-        }
         rendererRef.current?.dispose();
         rendererRef.current = null;
       };
@@ -276,89 +169,65 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
 
     useEffect(() => {
       const video = videoRef.current;
-      if (!video || !blobUrl || reducedMotion) {
+      if (!video || !videoSource || paused || suspended || reducedMotion) {
+        video?.pause();
         return;
       }
-      let active = true;
-      let frame = 0;
-      let confirmed = false;
 
-      const confirm = (allowPosterFallback = false) => {
-        if (!active || confirmed) {
-          return;
-        }
-        const hasVideo = video.readyState >= 2 && video.videoWidth > 0;
-        if (!hasVideo && !allowPosterFallback) {
-          return;
-        }
-        confirmed = true;
-        if (!paused && hasVideo) {
-          setVideoReady(true);
-        }
+      let hasFrame = false;
+      setPreparing(true);
+      const loaded = () => {
+        if (hasFrame || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
+        hasFrame = true;
+        window.clearTimeout(timeout);
+        window.clearTimeout(posterGrace);
+        setVideoReady(true);
         ready();
       };
-
-      const loaded = () => {
-        // Confirm immediately on HAVE_CURRENT_DATA instead of waiting for requestVideoFrameCallback
-        // (iOS Safari Low Power Mode & hidden-under-preloader video can never emit rVFC until gesture).
-        confirm(false);
+      const unavailable = () => {
+        hasFrame = true;
+        window.clearTimeout(timeout);
+        window.clearTimeout(posterGrace);
+        fail(t.background.videoFailed);
       };
-
       const syncVisibility = () => {
-        if (document.hidden || paused) {
-          video.pause();
-        } else {
-          prepare();
-        }
+        if (document.hidden) video.pause();
+        else prepare();
       };
-
+      const posterGrace = window.setTimeout(() => {
+        if (!hasFrame && posterImgRef.current) ready();
+      }, 2000);
+      const timeout = window.setTimeout(() => {
+        if (!hasFrame) {
+          if (posterImgRef.current) ready();
+          else fail(t.background.videoSlow);
+        }
+      }, 25000);
       video.addEventListener('loadeddata', loaded);
       video.addEventListener('canplay', loaded);
+      video.addEventListener('error', unavailable);
       document.addEventListener('visibilitychange', syncVisibility);
-      // Graceful mobile fallback: if iOS/Android defers video decode until user tap, unblock boot with poster.
-      const fallbackTimer = window.setTimeout(() => {
-        if (!confirmed && posterImgRef.current) {
-          confirm(true);
-        }
-      }, 1500);
-      const timer = window.setTimeout(() => {
-        if (!confirmed) {
-          confirm(true);
-        }
-      }, 3200);
 
-      if (video.readyState >= 2) {
-        loaded();
-      }
-      if (document.hidden || paused) {
-        video.pause();
-      } else {
-        prepare();
-      }
+      if (video.error) unavailable();
+      else loaded();
+      syncVisibility();
 
       return () => {
-        active = false;
-        window.clearTimeout(fallbackTimer);
-        window.clearTimeout(timer);
-        if (frame && video.cancelVideoFrameCallback) {
-          video.cancelVideoFrameCallback(frame);
-        }
+        window.clearTimeout(posterGrace);
+        window.clearTimeout(timeout);
         video.removeEventListener('loadeddata', loaded);
         video.removeEventListener('canplay', loaded);
+        video.removeEventListener('error', unavailable);
         document.removeEventListener('visibilitychange', syncVisibility);
+        video.pause();
       };
-    }, [blobUrl, reducedMotion, paused]);
+    }, [videoSource, reducedMotion, paused, suspended, t.background.videoFailed, t.background.videoSlow]);
 
-    // Freeze the last good backdrop during the dive. Keep the listener's pause setting intact.
     useEffect(() => {
-      if (!suspended) return;
-      const video = videoRef.current;
-      if (!video || video.paused) return;
-      video.pause();
-      return () => {
-        if (!document.hidden && !paused && !reducedMotion) prepare();
-      };
-    }, [suspended, paused, reducedMotion]);
+      if (!paused && !reducedMotion) return;
+      if (posterImgRef.current) ready();
+      else if (posterFailed) fail(t.background.bgFailed);
+    }, [paused, reducedMotion, posterLoadedTick, posterFailed, t.background.bgFailed]);
 
     // Track ambient container size and render live / static ASCII-dots frames.
     useEffect(() => {
@@ -411,12 +280,12 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
 
       const observer = new ResizeObserver(() => {
         measure();
-        drawOnce(performance.now(), !paused && !reducedMotion && visible);
+        if (!document.hidden) drawOnce(performance.now(), !paused && !reducedMotion && visible);
       });
       observer.observe(stage);
 
       const shouldStream = !paused && !reducedMotion && visible && !portalActive;
-      drawOnce(performance.now(), shouldStream);
+      if (!document.hidden) drawOnce(performance.now(), shouldStream);
 
       if (!shouldStream) {
         return () => {
@@ -427,7 +296,7 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
       let rafId = 0;
       let lastDrawAt = 0;
       const tick = (nowMs: number) => {
-        if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        if (document.hidden) {
           rafId = 0;
           return;
         }
@@ -437,21 +306,27 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
         }
         rafId = window.requestAnimationFrame(tick);
       };
-      rafId = window.requestAnimationFrame(tick);
+      const syncVisibility = () => {
+        window.cancelAnimationFrame(rafId);
+        rafId = document.hidden ? 0 : window.requestAnimationFrame(tick);
+      };
+      syncVisibility();
+      document.addEventListener('visibilitychange', syncVisibility);
 
       return () => {
         observer.disconnect();
         window.cancelAnimationFrame(rafId);
+        document.removeEventListener('visibilitychange', syncVisibility);
       };
-    }, [channelId, paused, reducedMotion, visible, portalActive, suspended, blobUrl, posterLoadedTick, pointerX, pointerY]);
+    }, [channelId, paused, reducedMotion, visible, portalActive, suspended, videoSource, videoReady, posterLoadedTick, pointerX, pointerY]);
 
     const toggleVideo = () => {
       const next = !paused;
       safeStorage.setItem('radiotv_video_paused', next ? '1' : '0');
       if (next) {
         videoRef.current?.pause();
-      } else if (blobUrl && !reducedMotion) {
-        void videoRef.current?.play().catch(() => callbacks.current.onNeedsGesture());
+      } else {
+        prepare(true);
       }
       setPaused(next);
     };
@@ -479,13 +354,11 @@ export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundP
                   <video
                     ref={videoRef}
                     className="evening-background__source"
-                    src={blobUrl || undefined}
-                    poster={posterUrl}
+                    src={videoSource}
                     muted
                     loop
                     playsInline
                     preload="auto"
-                    onError={() => fail(t.background.videoFailed)}
                   />
                 )}
                 <canvas ref={canvasRef} className="evening-background__canvas" />

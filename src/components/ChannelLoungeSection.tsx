@@ -1,3 +1,4 @@
+import { handleRadioGroupKeys } from '../utils/controlKeys';
 import { usePlayerFold } from './PlayerFold';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -16,6 +17,7 @@ import { SlideLabel } from './living/SlideLabel';
 gsap.registerPlugin(ScrollTrigger);
 
 interface ChannelLoungeSectionProps {
+  active: boolean;
   channels: RadioChannelInfo[];
   channelId: string;
   onSelectChannel: (channelId: string) => void;
@@ -29,6 +31,7 @@ const CHANNEL_MEDIA_POSTERS: Record<string, string> = {
 };
 
 export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
+  active,
   channels,
   channelId,
   onSelectChannel,
@@ -57,7 +60,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
   useEffect(() => {
     const processBlock = processBlockRef.current;
     const listEl = listRef.current;
-    if (!processBlock || !listEl || channels.length < 2 || reducedMotion || channelsFold.closed) {
+    if (!active || !processBlock || !listEl || channels.length < 2 || reducedMotion || channelsFold.closed) {
       return;
     }
 
@@ -70,10 +73,13 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
       const descriptions = items.map((it) => it.querySelector<HTMLElement>('.description'));
       const count = items.length;
 
-      const applyWidths = () => {
-        if (window.innerWidth < 1024) return;
+      let sizing: { spinePx: number; extraW: number } | null = null;
+      const measureWidths = () => {
         const totalListW = listEl.clientWidth;
-        if (totalListW <= 0) return;
+        if (totalListW <= 0) {
+          sizing = null;
+          return;
+        }
 
         const computedList = window.getComputedStyle(listEl);
         const gapPx = parseFloat(computedList.columnGap || computedList.gap || '14') || 14;
@@ -86,8 +92,12 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
         );
 
         const availableForSpines = totalListW - gapPx * (count - 1);
-        const extraW = Math.max(0, availableForSpines - spinePx * count);
+        sizing = { spinePx, extraW: Math.max(0, availableForSpines - spinePx * count) };
+      };
 
+      const applyWidths = () => {
+        if (!sizing) return;
+        const { spinePx, extraW } = sizing;
         // Map normalized p in [0, 1] onto continuous weights w_0..w_{count-1} summing to 1
         const scaled = Math.max(0, Math.min(count - 1, accordionStateRef.current.p * (count - 1)));
         const weights = items.map((_, idx) => Math.max(0, 1 - Math.abs(scaled - idx)));
@@ -95,16 +105,21 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
 
         items.forEach((item, idx) => {
           const w = weights[idx] / weightSum;
-          const colW = spinePx + extraW * w;
-          item.style.width = `${colW.toFixed(2)}px`;
-          item.style.flex = `0 0 ${colW.toFixed(2)}px`;
-          item.dataset.compressed = w < 0.28 ? 'true' : 'false';
+          const width = `${(spinePx + extraW * w).toFixed(2)}px`;
+          const compressed = w < 0.28 ? 'true' : 'false';
+          if (item.style.width !== width) {
+            item.style.width = width;
+            item.style.flex = `0 0 ${width}`;
+          }
+          if (item.dataset.compressed !== compressed) item.dataset.compressed = compressed;
 
           const desc = descriptions[idx];
           if (desc) {
             const alpha = Math.max(0, Math.min(1, (w - 0.18) / 0.52));
-            desc.style.opacity = alpha.toFixed(3);
-            desc.style.visibility = alpha <= 0.02 ? 'hidden' : 'visible';
+            const opacity = String(Number(alpha.toFixed(3)));
+            const visibility = alpha <= 0.02 ? 'hidden' : 'visible';
+            if (desc.style.opacity !== opacity) desc.style.opacity = opacity;
+            if (desc.style.visibility !== visibility) desc.style.visibility = visibility;
           }
         });
       };
@@ -117,6 +132,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
         channels.findIndex((c) => c.id === channelId)
       );
       accordionStateRef.current.p = count > 1 ? activeIdx / (count - 1) : 0;
+      measureWidths();
       applyWidths();
 
       const syncRunwayHeight = () => {
@@ -141,15 +157,18 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
           applyWidths();
         },
         onRefresh: () => {
+          measureWidths();
           syncRunwayHeight();
           applyWidths();
         },
       });
 
       const ro = new ResizeObserver(() => {
+        measureWidths();
         applyWidths();
       });
       ro.observe(listEl);
+      if (spaceProbeRef.current) ro.observe(spaceProbeRef.current);
 
       return () => {
         ro.disconnect();
@@ -173,12 +192,12 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
     return () => {
       mm.revert();
     };
-  }, [channels.length, reducedMotion, channelsFold.closed]);
+  }, [active, channels.length, reducedMotion, channelsFold.closed]);
 
   // Animate accordion smoothly when active channel changes (via header pills or clicking a spine)
   const focusAccordionColumn = useCallback(
     (targetIdx: number) => {
-      if (reducedMotion || window.innerWidth < 1024 || channels.length < 2) return;
+      if (!active || reducedMotion || window.innerWidth < 1024 || channels.length < 2 || channelsFold.closed) return;
       const targetP = targetIdx / (channels.length - 1);
       clickTweenRef.current?.kill();
       clickTweenRef.current = gsap.to(accordionStateRef.current, {
@@ -188,7 +207,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
         onUpdate: () => applyAccordionLayoutRef.current(),
       });
     },
-    [channels.length, reducedMotion]
+    [active, channels.length, reducedMotion, channelsFold.closed]
   );
 
   useEffect(() => {
@@ -231,6 +250,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
               ref={listRef}
               className="channel-architecture-list atoll-horizontal-accordion"
               role="radiogroup"
+              onKeyDown={handleRadioGroupKeys}
               aria-label={t.lounge.groupAria}
             >
               {channels.map((ch, idx) => {
@@ -243,8 +263,13 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
                   <div
                     key={ch.id}
                     role="radio"
-                    tabIndex={0}
+                    tabIndex={isCurrent || (idx === 0 && !channels.some((item) => item.id === channelId)) ? 0 : -1}
                     aria-checked={isCurrent}
+                    aria-label={channelName}
+                    aria-description={channelDesc}
+                    onFocus={(event) => {
+                      if (event.currentTarget.matches(':focus-visible')) focusAccordionColumn(idx);
+                    }}
                     data-distort-host=""
                     className={`channel-lens-row wrap_item_process living-hover-btn ${
                       isCurrent ? 'is-active' : ''
@@ -287,6 +312,7 @@ export const ChannelLoungeSection: React.FC<ChannelLoungeSectionProps> = ({
                     <div className="description channel-lens-row__expanded">
                       <div className="channel-distort-media">
                         <AtollDistortionCanvas
+                          active={active && !channelsFold.closed}
                           channelKey={ch.id}
                           imageSrc={CHANNEL_MEDIA_POSTERS[ch.id] || '/media/evening-poster.jpg'}
                         />

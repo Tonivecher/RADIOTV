@@ -130,7 +130,7 @@ export const AtollSplitHeading: React.FC<AtollSplitHeadingProps> = ({
       cleanupInstance();
       el.textContent = text;
     };
-  }, [text, immediate, ready, delay, reducedMotion]);
+  }, [Tag, text, immediate, ready, delay, reducedMotion]);
 
   const setRef = (node: HTMLElement | null) => {
     hostRef.current = node;

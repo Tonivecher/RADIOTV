@@ -3,6 +3,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { translateApiError } from '../i18n/translations';
 import { FloatPanel } from './SpatialMotion';
 import { UserSession } from '../types/radio';
+import { authRequest, isUserSession } from '../utils/authRequest';
 import { solvePowChallenge } from '../utils/pow';
 
 interface AuthShieldModalProps {
@@ -39,6 +40,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
   const [errorText, setErrorText] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
 
+  const loginRef = useRef<AbortController | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const focusTimerRef = useRef<number | null>(null);
 
@@ -51,6 +53,16 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
   }, []);
 
   useEffect(() => {
+    if (isOpen) return;
+    setCallsign(currentSession?.callsign || '');
+    setAvatarColor(currentSession?.avatarColor || AVATAR_SWATCHES[0]);
+    setPin('');
+    setHoneypot('');
+    setStatusText('');
+    setErrorText('');
+  }, [isOpen, currentSession]);
+
+  useEffect(() => {
     if (!isOpen) {
       return;
     }
@@ -60,7 +72,10 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
     }
     const previous = document.activeElement as HTMLElement | null;
     dialogRef.current?.querySelector<HTMLElement>('button')?.focus();
+    setLoading(false);
     return () => {
+      loginRef.current?.abort();
+      loginRef.current = null;
       focusTimerRef.current = window.setTimeout(() => {
         focusTimerRef.current = null;
         previous?.focus({ preventScroll: true });
@@ -70,20 +85,32 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
 
   if (!isOpen) return null;
 
+  const closeModal = () => {
+    loginRef.current?.abort();
+    loginRef.current = null;
+    onClose();
+  };
+
   const performLogin = async (targetCallsign: string, targetPin: string, guest = false) => {
+    if (loginRef.current) return;
+    const controller = new AbortController();
+    loginRef.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setErrorText('');
     setStatusText(t.auth.statusConnecting);
     try {
-      const chRes = await fetch('/api/auth/challenge');
-      const chData = await chRes.json();
-      if (!chRes.ok) throw new Error('Challenge unavailable');
+      const { response: chRes, data: chData } = await authRequest('/api/auth/challenge', { signal });
+      if (!chRes.ok || typeof chData.prefix !== 'string' || typeof chData.challengeId !== 'string') {
+        throw new Error('Challenge unavailable');
+      }
 
       setStatusText(t.auth.statusVerifying);
-      const pow = await solvePowChallenge(chData.prefix, chData.difficulty || 3);
+      const pow = await solvePowChallenge(chData.prefix, typeof chData.difficulty === 'number' ? chData.difficulty : 3, signal);
 
       setStatusText(t.auth.statusFinishing);
-      const loginRes = await fetch(guest ? '/api/auth/guest' : '/api/auth/login', {
+      const { response: loginRes, data: loginData } = await authRequest(guest ? '/api/auth/guest' : '/api/auth/login', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -96,8 +123,8 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
         }),
       });
 
-      const loginData = await loginRes.json();
-      if (!loginRes.ok || loginData.error) {
+      signal.throwIfAborted();
+      if (!loginRes.ok || !isUserSession(loginData.session)) {
         setErrorText(translateApiError(loginData.error, locale) || t.auth.authFailed);
         setStatusText('');
         return;
@@ -106,10 +133,14 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
       onAuthenticated(loginData.session, Boolean(loginData.isGuest ?? guest));
       onClose();
     } catch {
+      if (signal.aborted) return;
       setStatusText('');
       setErrorText(t.auth.networkFailed);
     } finally {
-      setLoading(false);
+      if (loginRef.current === controller) {
+        loginRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -134,7 +165,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          onClose();
+          closeModal();
           return;
         }
         if (e.key !== 'Tab') {
@@ -165,7 +196,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
             <span className="auth-modal__code">{t.carTag}</span>
             <h2 className="auth-modal__title">{t.auth.title}</h2>
           </div>
-          <button type="button" className="auth-modal__close" aria-label={t.auth.closeAria} onClick={onClose}>
+          <button type="button" className="auth-modal__close" aria-label={t.auth.closeAria} onClick={closeModal}>
             ×
           </button>
         </div>
@@ -202,6 +233,7 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
             <span className="auth-field__label">{t.auth.pinLabel}</span>
             <input
               type="password"
+              inputMode="numeric"
               className="auth-field__input"
               placeholder={t.auth.pinPlaceholder}
               required
@@ -225,13 +257,14 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
                   style={{ backgroundColor: hex }}
                   onClick={() => setAvatarColor(hex)}
                   aria-label={t.auth.colorAria(hex)}
+                  aria-pressed={avatarColor === hex}
                 />
               ))}
             </div>
           </div>
 
-          {statusText && <div className="auth-status-box">{statusText}</div>}
-          {errorText && <div className="auth-error-box">{errorText}</div>}
+          {statusText && <div className="auth-status-box" role="status">{statusText}</div>}
+          {errorText && <div className="auth-error-box" role="alert">{errorText}</div>}
 
           <div className="auth-modal__actions">
             <button type="submit" className="auth-submit-btn" disabled={loading}>

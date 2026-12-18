@@ -93,6 +93,7 @@ export const FloatingMiniDock: React.FC<FloatingMiniDockProps> = ({
             type="button"
             className="glass-pill-btn living-hover-btn"
             onClick={handleMarkClick}
+            aria-label={t.dock.mark}
           >
             {renderReactionIcon('fire', 14)}
             <LinkLadder text={t.dock.mark} />

@@ -23,11 +23,13 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
   holdDurationMs = 560,
   className = '',
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const resolvedLabel = label ?? t.dsp.resetIdle;
   const resolvedHolding = holdingLabel ?? t.dsp.resetHolding;
   const resolvedComplete = completeLabel ?? t.dsp.resetDone;
   const reducedMotion = Boolean(useReducedMotion());
+  const [confirmationArmed, setConfirmationArmed] = useState(false);
+  const confirmationRef = useRef<number | undefined>(undefined);
   const [phase, setPhase] = useState<'idle' | 'holding' | 'complete'>('idle');
   const phaseRef = useRef<'idle' | 'holding' | 'complete'>('idle');
   const progress = useMotionValue(0);
@@ -39,10 +41,19 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
     return () => {
       animRef.current?.stop();
       window.clearTimeout(resetTimerRef.current);
+      window.clearTimeout(confirmationRef.current);
     };
   }, []);
 
+  const disarmConfirmation = () => {
+    window.clearTimeout(confirmationRef.current);
+    confirmationRef.current = undefined;
+    setConfirmationArmed(false);
+  };
+
   const triggerComplete = () => {
+    if (phaseRef.current === 'complete') return;
+    disarmConfirmation();
     animRef.current?.stop();
     phaseRef.current = 'complete';
     setPhase('complete');
@@ -84,11 +95,26 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
     });
   };
 
+  const confirmWithActivation = () => {
+    if (phaseRef.current === 'complete') return;
+    if (confirmationRef.current !== undefined) {
+      triggerComplete();
+    } else {
+      setConfirmationArmed(true);
+      confirmationRef.current = window.setTimeout(disarmConfirmation, 5000);
+    }
+  };
+
   return (
+    <>
     <button
       type="button"
       className={`glass-pill-btn hold-reset-btn ${phase === 'complete' ? 'is-complete' : ''} ${className}`.trim()}
       title={t.dsp.resetTitle}
+      aria-label={resolvedLabel}
+      onClick={(event) => {
+        if (event.detail === 0) confirmWithActivation();
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         startHold();
@@ -101,17 +127,29 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
         triggerComplete();
       }}
       onKeyDown={(e) => {
-        if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+        if (e.key === 'Escape' && confirmationRef.current !== undefined) {
           e.preventDefault();
-          startHold();
+          cancelHold();
+          disarmConfirmation();
+        }
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (!e.repeat) startHold();
         }
       }}
       onKeyUp={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
-          cancelHold();
+          e.preventDefault();
+          if (phaseRef.current === 'holding') {
+            cancelHold();
+            confirmWithActivation();
+          }
         }
       }}
-      onBlur={cancelHold}
+      onBlur={() => {
+        cancelHold();
+        disarmConfirmation();
+      }}
     >
       <motion.span
         aria-hidden="true"
@@ -126,5 +164,13 @@ export const HoldResetButton: React.FC<HoldResetButtonProps> = ({
             : resolvedLabel}
       </span>
     </button>
+    <span className="visually-hidden" role="status">
+      {phase === 'complete'
+        ? locale === 'ru' ? 'Эквалайзер сброшен.' : 'Equalizer reset.'
+        : confirmationArmed
+          ? locale === 'ru' ? 'Нажмите ещё раз для сброса эквалайзера.' : 'Activate again to reset the equalizer.'
+          : ''}
+    </span>
+    </>
   );
 };

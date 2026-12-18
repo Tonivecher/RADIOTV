@@ -30,6 +30,7 @@ export function useAtollScrollContext(): AtollScrollContextValue {
 }
 
 interface UseAtollScrollOptions {
+  active: boolean;
   locked: boolean;
   bootComplete: boolean;
   reducedMotion: boolean;
@@ -40,15 +41,22 @@ interface UseAtollScrollOptions {
  * Mirrors `initSmoothScroll`, `initBottomBarLenis`, `init3DStackCards`, and `initSlidingServices` from `main.js`.
  */
 export function useAtollScroll({
+  active,
   locked,
   bootComplete,
   reducedMotion,
 }: UseAtollScrollOptions): AtollScrollContextValue {
   const lenisRef = useRef<Lenis | null>(null);
   const [miniDockVisible, setMiniDockVisible] = useState(false);
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
 
   // 1. Lenis + GSAP Ticker + Smart Bottom Dock (`initBottomBarLenis` lines 2067-2088)
   useEffect(() => {
+    if (!active) {
+      setMiniDockVisible(false);
+      return;
+    }
     if (reducedMotion) {
       lenisRef.current = null;
       let lastY = window.scrollY;
@@ -56,6 +64,7 @@ export function useAtollScroll({
         const y = window.scrollY;
         const dir = y > lastY ? 1 : y < lastY ? -1 : 0;
         lastY = y;
+        if (lockedRef.current || document.hidden) return;
         const thr = Math.max(420, window.innerHeight * 0.78);
         if (y <= thr) {
           setMiniDockVisible(false);
@@ -84,7 +93,7 @@ export function useAtollScroll({
 
     lenis.on('scroll', ScrollTrigger.update);
 
-    let tick = false;
+    let dockFrame = 0;
     let vis = false;
     const minVel = 0.05;
     const getThreshold = () => Math.max(420, window.innerHeight * 0.78);
@@ -98,9 +107,10 @@ export function useAtollScroll({
       direction: number;
       velocity: number;
     }) => {
-      if (tick) return;
-      tick = true;
-      window.requestAnimationFrame(() => {
+      if (dockFrame || lockedRef.current || document.hidden) return;
+      dockFrame = window.requestAnimationFrame(() => {
+        dockFrame = 0;
+        if (lockedRef.current || document.hidden) return;
         const past = y > getThreshold();
         if (!past) {
           if (vis) {
@@ -118,50 +128,51 @@ export function useAtollScroll({
             setMiniDockVisible(false);
           }
         }
-        tick = false;
       });
     };
 
     lenis.on('scroll', onLenisScroll);
 
-    const tickerCallback = (time: number) => {
-      lenis.raf(time * 1000);
-    };
-    gsap.ticker.add(tickerCallback);
-    gsap.ticker.lagSmoothing(0);
-
-    if (locked) {
-      lenis.stop();
-    } else {
-      lenis.start();
-    }
-
     return () => {
+      window.cancelAnimationFrame(dockFrame);
       try {
         lenis.off('scroll', ScrollTrigger.update);
         lenis.off('scroll', onLenisScroll);
       } catch {
         // ignore cleanup race
       }
-      gsap.ticker.remove(tickerCallback);
       lenis.destroy();
       lenisRef.current = null;
     };
-  }, [reducedMotion]);
+  }, [active, reducedMotion]);
 
   // 2. Sync Lenis stop/start with BootPreloader & Auth Modal
   useEffect(() => {
     const lenis = lenisRef.current;
     if (!lenis) return;
-    if (locked) {
-      lenis.stop();
-    } else {
+    let refreshFrame = 0;
+    const tick = () => lenis.raf(performance.now());
+    const stop = () => {
+      gsap.ticker.remove(tick);
+      window.cancelAnimationFrame(refreshFrame);
+      if (lenisRef.current === lenis) lenis.stop();
+    };
+    const sync = () => {
+      if (locked || document.hidden) {
+        stop();
+        return;
+      }
       lenis.start();
-      window.requestAnimationFrame(() => {
-        ScrollTrigger.refresh();
-      });
-    }
-  }, [locked]);
+      gsap.ticker.add(tick);
+      refreshFrame = window.requestAnimationFrame(() => ScrollTrigger.refresh());
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      stop();
+    };
+  }, [active, locked, reducedMotion]);
 
   // 3. Global Atoll Scroll Choreography: Architectural Lines, 3D Stack Folding & Slide-In Cards
   useEffect(() => {
@@ -372,12 +383,13 @@ export function useAtollScroll({
   }, [bootComplete, reducedMotion]);
 
   const scrollToTop = useCallback(() => {
+    if (!active || locked) return;
     if (lenisRef.current) {
       lenisRef.current.scrollTo(0, { duration: 1.05 });
     } else {
       window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
     }
-  }, [reducedMotion]);
+  }, [active, locked, reducedMotion]);
 
   return useMemo(
     () => ({

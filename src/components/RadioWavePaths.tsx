@@ -192,6 +192,7 @@ export const RadioWavePaths: React.FC<RadioWavePathsProps> = ({ channelId, class
     let active = onScreen && document.visibilityState === 'visible';
 
     const paint = () => {
+      if (!active || !frame.width || !frame.height) return;
       drawPaths(ctx, frame, slope, colorRef.current, !reducedMotion, xs, ys);
     };
     paintRef.current = paint;
@@ -199,10 +200,13 @@ export const RadioWavePaths: React.FC<RadioWavePathsProps> = ({ channelId, class
     const resize = () => {
       const rect = root.getBoundingClientRect();
       const dpr = Math.max(1, Math.min(MAX_DPR, window.devicePixelRatio || 1));
+      if (!rect.width || !rect.height) return;
       frame.width = Math.max(1, rect.width);
       frame.height = Math.max(1, rect.height);
-      canvas.width = Math.max(1, Math.round(frame.width * dpr));
-      canvas.height = Math.max(1, Math.round(frame.height * dpr));
+      const width = Math.max(1, Math.round(frame.width * dpr));
+      const height = Math.max(1, Math.round(frame.height * dpr));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       paint();
     };

@@ -189,13 +189,24 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
   );
 
   const switchChannelState = useCallback((next: string) => {
+    if (channelIdRef.current === next) return;
     channelIdRef.current = next;
+    ++stateRequestRef.current;
+    stateAbortRef.current?.abort();
+    stateAbortRef.current = null;
+    stateLoadRef.current = null;
+    fetchInFlightRef.current = false;
+    anchorChannelRef.current = '';
+    currentSetIdRef.current = '';
+    durationRef.current = 0;
+    lastRolloverFetchRef.current = 0;
+    liveClock.reset();
     loadedStateChannelRef.current = '';
     setIsStateLoaded(false);
     setStateError('');
     setLivePositionSec(0);
     setChannelId(next);
-  }, []);
+  }, [liveClock]);
 
   useEffect(() => {
     void fetchRadioState(channelId);
@@ -225,14 +236,47 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
   // Connect to Real-Time SSE stream (/api/radio/events)
   useEffect(() => {
     let es: EventSource | null = null;
-    try {
-      es = new EventSource(`/api/radio/events?channel=${encodeURIComponent(channelId)}`);
+    let stopped = false;
+    let attempts = 0;
+    let timer: number | undefined;
+    let reconnecting = false;
+    const scheduleReconnect = () => {
+      if (stopped || timer !== undefined) return;
+      reconnecting = true;
+      const delay = Math.min(30000, 1000 * 2 ** attempts) + Math.random() * 400;
+      attempts = Math.min(attempts + 1, 5);
+      timer = window.setTimeout(connect, delay);
+    };
+    function connect() {
+      timer = undefined;
+      if (stopped || channelIdRef.current !== channelId) return;
+      let source: EventSource;
+      try {
+        source = new EventSource(`/api/radio/events?channel=${encodeURIComponent(channelId)}`);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      es = source;
+      let receivedConnected = false;
+      const current = () => !stopped && es === source && channelIdRef.current === channelId;
+      source.onerror = () => {
+        if (!current()) return;
+        source.close();
+        es = null;
+        scheduleReconnect();
+      };
 
-      es.addEventListener('connected', () => {
-        void fetchRadioState(channelId);
+      source.addEventListener('connected', () => {
+        if (!current()) return;
+        attempts = 0;
+        if (reconnecting || receivedConnected) void fetchRadioState(channelId);
+        receivedConnected = true;
+        reconnecting = false;
       });
       for (const event of ['moment:created', 'moment:liked']) {
-        es.addEventListener(event, (ev: MessageEvent) => {
+        source.addEventListener(event, (ev: MessageEvent) => {
+          if (!current()) return;
           try {
             applyMoment(JSON.parse(ev.data));
           } catch {
@@ -241,7 +285,8 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
         });
       }
       for (const event of ['chat:message', 'chat:reaction']) {
-        es.addEventListener(event, (ev: MessageEvent) => {
+        source.addEventListener(event, (ev: MessageEvent) => {
+          if (!current()) return;
           try {
             applyMessage(JSON.parse(ev.data).message);
           } catch {
@@ -249,7 +294,8 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           }
         });
       }
-      es.addEventListener('listeners:update', (ev: MessageEvent) => {
+      source.addEventListener('listeners:update', (ev: MessageEvent) => {
+        if (!current()) return;
         try {
           const data = JSON.parse(ev.data);
           if (data.channelId === channelId && typeof data.listenersCount === 'number') {
@@ -261,7 +307,8 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
       });
 
       // Server heartbeat (every 8 s): authoritative on-air position for every channel.
-      es.addEventListener('broadcast:tick', (ev: MessageEvent) => {
+      source.addEventListener('broadcast:tick', (ev: MessageEvent) => {
+        if (!current()) return;
         try {
           const data = JSON.parse(ev.data);
           const mine = Array.isArray(data.channels)
@@ -277,13 +324,8 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
             liveClock.observeOffset(serverMs - Date.now());
           }
           const setKey = String(mine.setId);
-          if (
-            currentSetIdRef.current &&
-            setKey !== currentSetIdRef.current &&
-            !fetchInFlightRef.current
-          ) {
-            // A new set went on air: pull the full state (new code, waveform, moments).
-            void fetchRadioState(channelId);
+          if (anchorChannelRef.current !== channelId || setKey !== currentSetIdRef.current) {
+            if (!fetchInFlightRef.current) void fetchRadioState(channelId);
             return;
           }
           if (Number.isFinite(serverMs)) {
@@ -300,14 +342,19 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           // ignore malformed tick
         }
       });
-    } catch {
-      // ignore
     }
-
+    const onOnline = () => {
+      if (es || stopped) return;
+      window.clearTimeout(timer);
+      connect();
+    };
+    connect();
+    window.addEventListener('online', onOnline);
     return () => {
-      if (es) {
-        es.close();
-      }
+      stopped = true;
+      window.clearTimeout(timer);
+      es?.close();
+      window.removeEventListener('online', onOnline);
     };
   }, [channelId, fetchRadioState, liveClock, applyMoment, applyMessage]);
 

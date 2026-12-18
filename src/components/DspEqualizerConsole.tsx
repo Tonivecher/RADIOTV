@@ -1,3 +1,4 @@
+import { handleRadioGroupKeys, sliderKeyValue } from '../utils/controlKeys';
 import { usePlayerFold } from './PlayerFold';
 import React, { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -434,8 +435,8 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
         {/* Fluid Segmented Glass Preset Bar with spring-gliding active pill */}
         {profilesFold.button(t.player.profiles, true)}
         <div {...profilesFold.panel} className="dsp-presets-bar-wrap item_service" data-atoll-slide-card="">
-          <div className="dsp-segmented-presets" role="radiogroup" aria-label={t.dsp.presetsGroupAria}>
-            {allPresets.map((preset) => {
+          <div className="dsp-segmented-presets" role="radiogroup" onKeyDown={handleRadioGroupKeys} aria-label={t.dsp.presetsGroupAria}>
+            {allPresets.map((preset, index) => {
               const isSelected = activePresetId === preset.id;
               return (
                 <button
@@ -443,6 +444,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
+                  tabIndex={isSelected || (!currentPreset && index === 0) ? 0 : -1}
                   className={`dsp-segment-btn ${isSelected ? 'is-active' : ''}`}
                   onClick={() => onSelectPreset(preset)}
                   title={preset.subtitle}
@@ -478,6 +480,8 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
               <input
                 type="text"
                 className="dsp-save-inline__input"
+                aria-label={t.dsp.profilePlaceholder}
+                autoFocus
                 placeholder={t.dsp.profilePlaceholder}
                 maxLength={22}
                 value={newPresetName}
@@ -536,6 +540,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                       aria-valuenow={val}
                       aria-valuetext={`${val > 0 ? '+' : ''}${val.toFixed(1)} dB`}
                       aria-orientation="vertical"
+                      aria-keyshortcuts="Delete"
                       className={`dsp-glass-fader-track ${
                         isBoost ? 'is-boost' : isCut ? 'is-cut' : ''
                       }`}
@@ -553,19 +558,12 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                       onPointerCancel={releaseCapture}
                       onLostPointerCapture={releaseCapture}
                       onKeyDown={(e) => {
-                        if (e.key === 'ArrowUp') {
-                          e.preventDefault();
-                          onChangeBand(idx, clampEqGain(Math.round((val + 0.1) * 10) / 10));
-                        } else if (e.key === 'ArrowDown') {
-                          e.preventDefault();
-                          onChangeBand(idx, clampEqGain(Math.round((val - 0.1) * 10) / 10));
-                        } else if (e.key === 'Home' || e.key === 'End') {
-                          e.preventDefault();
-                          onChangeBand(
-                            idx,
-                            e.key === 'Home' ? -EQ_GAIN_LIMIT_DB : EQ_GAIN_LIMIT_DB
-                          );
-                        }
+                        const next = e.key === 'Delete' ? 0 : sliderKeyValue(
+                          e.key, val, -EQ_GAIN_LIMIT_DB, EQ_GAIN_LIMIT_DB, 0.1, 1
+                        );
+                        if (next === undefined) return;
+                        e.preventDefault();
+                        onChangeBand(idx, clampEqGain(Math.round(next * 10) / 10));
                       }}
                     >
                       {/* Transparent optical glass cylinder wall + specular highlight */}
@@ -625,7 +623,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                 {spectrumFold.button(t.dsp.spectrumHead)}
               </div>
               <div {...spectrumFold.panel}>
-              <canvas ref={canvasRef} className="dsp-spectrum-canvas" />
+              <canvas ref={canvasRef} className="dsp-spectrum-canvas" aria-hidden="true" />
               <div className="dsp-stereo-bars" aria-hidden="true">
                 <div className="dsp-stereo-bar">
                   <span ref={fillLRef} className="dsp-stereo-bar__fill" />
@@ -660,6 +658,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={m.value}
+                    aria-valuetext={`${m.value}%`}
                     className="dsp-macro-ribbon"
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
@@ -673,13 +672,10 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
                     onPointerCancel={releaseCapture}
                     onLostPointerCapture={releaseCapture}
                     onKeyDown={(e) => {
-                      if (e.key === 'ArrowRight') {
-                        e.preventDefault();
-                        onChangeMacro({ [m.key]: Math.min(100, m.value + 5) });
-                      } else if (e.key === 'ArrowLeft') {
-                        e.preventDefault();
-                        onChangeMacro({ [m.key]: Math.max(0, m.value - 5) });
-                      }
+                      const next = sliderKeyValue(e.key, m.value, 0, 100, 5, 10);
+                      if (next === undefined) return;
+                      e.preventDefault();
+                      onChangeMacro({ [m.key]: next });
                     }}
                   >
                     <span className="dsp-macro-detents" aria-hidden="true">

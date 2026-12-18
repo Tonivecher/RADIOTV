@@ -242,12 +242,17 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
     input.tap = input.release = input.motion = 0;
   }
   return {
-    prepare() {
+    async prepare() {
       const current = renderer.getRenderTarget();
-      renderer.setRenderTarget(buffer);
-      void renderer.compileAsync(scene, camera);
-      renderer.setRenderTarget(current);
-      void renderer.compileAsync(lens, camera);
+      let surface: Promise<THREE.Object3D>;
+      try {
+        renderer.setRenderTarget(buffer);
+        // Three starts compiling synchronously with the bound target, then polls the programs.
+        surface = renderer.compileAsync(scene, camera);
+      } finally {
+        renderer.setRenderTarget(current);
+      }
+      await Promise.all([surface, renderer.compileAsync(lens, camera)]);
     },
     render(source: VinylSource, input: WaveInput, dt: number, mix: number) {
       elapsed += dt;
@@ -269,7 +274,7 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       renderer.getDrawingBufferSize(size);
       const scale = Math.min(1, Math.sqrt(1960000 / Math.max(1,size.x*size.y)));
       const w = Math.max(1,Math.floor(size.x*scale)), h = Math.max(1,Math.floor(size.y*scale));
-      buffer.setSize(w,h);
+      if (buffer.width !== w || buffer.height !== h) buffer.setSize(w, h);
       uniforms.pixel.value.set(1/w,1/h);
       camera.aspect=w/h;
       const surround = Math.min(camera.aspect, 1.9);

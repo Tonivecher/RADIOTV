@@ -128,6 +128,13 @@ export class LiveClock {
     this.hasFix = true;
   }
 
+  public reset(): void {
+    this.key = '';
+    this.hasFix = false;
+    this.lo = -Infinity;
+    this.hi = Infinity;
+  }
+
   public hasEstimate(): boolean {
     return this.hasFix;
   }
@@ -152,7 +159,7 @@ export class LivePhaseLock {
   private timer: number | null = null;
   private smoothDrift: number | null = null;
   private compensating = false;
-  private resyncing = false;
+  private resyncOperation: AbortController | null = null;
   private holdUntilMs = 0;
   private lastResyncAtMs = 0;
   private lastPublished: SyncSnapshot | null = null;
@@ -176,6 +183,8 @@ export class LivePhaseLock {
 
   /** Forget measured drift (channel switch, pause, fresh load). */
   public reset(): void {
+    this.resyncOperation?.abort();
+    this.resyncOperation = null;
     this.smoothDrift = null;
     this.compensating = false;
     this.holdUntilMs = 0;
@@ -212,7 +221,7 @@ export class LivePhaseLock {
       return;
     }
 
-    if (this.resyncing || Date.now() < this.holdUntilMs) {
+    if (this.resyncOperation || Date.now() < this.holdUntilMs) {
       this.publish('resync', this.smoothDrift ?? 0, audio.playbackRate);
       return;
     }
@@ -233,7 +242,7 @@ export class LivePhaseLock {
     const plan = planPhaseCorrection(this.smoothDrift, this.compensating);
     this.compensating = plan.compensating;
 
-    if (plan.action === 'seek') {
+    if (plan.action === 'seek' && Date.now() - this.lastResyncAtMs >= PHASE_LOCK.RESYNC_COOLDOWN_MS) {
       void this.resync(false);
       return;
     }
@@ -248,24 +257,26 @@ export class LivePhaseLock {
 
   private async resync(force: boolean): Promise<void> {
     const audio = this.host.getAudio();
-    if (!audio || this.resyncing) return;
+    if (!audio || this.resyncOperation) return;
     const now = Date.now();
     if (!force && now - this.lastResyncAtMs < PHASE_LOCK.RESYNC_COOLDOWN_MS) return;
 
-    this.resyncing = true;
+    const operation = new AbortController();
+    this.resyncOperation = operation;
     this.lastResyncAtMs = now;
     this.publish('resync', this.smoothDrift ?? 0, audio.playbackRate);
     this.setRate(audio, 1, true);
 
     try {
-      await radioDsp.seekWithMicroFade(audio, () =>
-        this.clampTarget(audio, this.host.getTargetSec())
-      );
+      await radioDsp.seekWithMicroFade(audio,
+        () => this.clampTarget(audio, this.host.getTargetSec()), operation.signal);
     } finally {
-      this.resyncing = false;
-      this.smoothDrift = null;
-      this.compensating = false;
-      this.holdUntilMs = Date.now() + PHASE_LOCK.RESYNC_HOLD_MS;
+      if (this.resyncOperation === operation) {
+        this.resyncOperation = null;
+        this.smoothDrift = null;
+        this.compensating = false;
+        this.holdUntilMs = Date.now() + PHASE_LOCK.RESYNC_HOLD_MS;
+      }
     }
   }
 
