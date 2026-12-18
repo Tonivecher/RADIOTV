@@ -67,8 +67,9 @@
     <meta name="apple-mobile-web-app-title" content="ToniVecherRadio" />
     <meta name="application-name" content="ToniVecherRadio" />
     <!--RADIOTV_VERIFICATION_TAGS-->
-    <!--RADIOTV_ANALYTICS_HEAD-->
-    <script type="application/ld+json">
+    <meta name="radiotv-analytics" content="consent-required" />
+    <!--RADIOTV_ANALYTICS_CONFIG-->
+    <script type="application/ld+json" id="radio-structured-data">
       {
         "@context": "https://schema.org",
         "@graph": [
@@ -84,7 +85,6 @@
               "height": 512
             },
             "sameAs": [
-              "https://tonivecher.online",
               "https://github.com/Tonivecher"
             ]
           },
@@ -115,22 +115,25 @@
             },
             "publisher": {
               "@id": "https://radio.tonivecher.online/#organization"
-            },
-            "featureList": [
-              "Three synchronized 24/7 live electronic music channels (Main, Deep, DeepTech)",
-              "Blind listening experience without tracklists",
-              "10-band Web Audio DSP equalizer with presets and bypass",
-              "Live waveform timeline markers and real-time Server-Sent Events chat"
-            ]
+            }
           },
           {
-            "@type": ["RadioStation", "BroadcastService"],
+            "@type": "WebPage",
+            "@id": "https://radio.tonivecher.online/#webpage",
+            "url": "https://radio.tonivecher.online/",
+            "name": "ToniVecherRadio · Car 4:20 — Live Deep-Tech & Deep House Radio",
+            "description": "Listen to ToniVecherRadio 24/7 across Main, Deep, and DeepTech channels. Blind deep-tech and deep house sets with a 10-band DSP EQ, waveform markers, and chat.",
+            "inLanguage": "en",
+            "isPartOf": { "@id": "https://radio.tonivecher.online/#website" },
+            "mainEntity": { "@id": "https://radio.tonivecher.online/#station" }
+          },
+          {
+            "@type": "BroadcastService",
             "@id": "https://radio.tonivecher.online/#station",
             "name": "ToniVecherRadio",
-            "broadcastDisplayName": "ToniVecherRadio · Car 4:20",
             "url": "https://radio.tonivecher.online/",
             "inLanguage": ["en", "ru"],
-            "genre": ["Deep Tech", "Tech House", "Deep House", "Minimal Tech"],
+
             "broadcaster": {
               "@id": "https://radio.tonivecher.online/#organization"
             },
@@ -138,23 +141,17 @@
               {
                 "@type": "BroadcastChannel",
                 "name": "Main",
-                "broadcastChannelId": "ch-main",
-                "genre": ["Deep Tech", "Tech House", "Minimal Tech"],
-                "description": "Deep-tech and tech with a steady groove, streaming live 24/7."
+                "broadcastChannelId": "ch-main"
               },
               {
                 "@type": "BroadcastChannel",
                 "name": "Deep",
-                "broadcastChannelId": "ch-deep",
-                "genre": ["Deep House", "Dub"],
-                "description": "Deep house cuts and warm low end, unhurried, streaming live 24/7."
+                "broadcastChannelId": "ch-deep"
               },
               {
                 "@type": "BroadcastChannel",
                 "name": "DeepTech",
-                "broadcastChannelId": "ch-afterglow",
-                "genre": ["Deep Tech", "Minimal Tech"],
-                "description": "Late-night deep tech, darker and heavier, streaming live 24/7."
+                "broadcastChannelId": "ch-afterglow"
               }
             ]
           }
@@ -169,26 +166,25 @@
     <link id="radio-fonts" href="/fonts/fonts.css" rel="stylesheet" />
   </head>
   <body>
-    <!--RADIOTV_ANALYTICS_BODY-->
     <div id="root">
-      <div id="radio-startup" role="status" style="min-height:100svh;display:grid;place-content:center;gap:16px;text-align:center;background:#29251f;color:#dfd3c0;font:16px/1.5 system-ui;padding:24px;box-sizing:border-box">
+      <main id="radio-startup" style="min-height:100svh;display:grid;place-content:center;gap:16px;text-align:center;background:#29251f;color:#dfd3c0;font:16px/1.5 system-ui;padding:24px;box-sizing:border-box">
         <h1 style="margin:0;font-size:28px;font-weight:400">ToniVecherRadio</h1>
-        <p id="radio-startup-message" style="margin:0">The first visit takes a little longer while the 3D scene loads.</p>
+        <p id="radio-startup-message" role="status" style="margin:0">The first visit takes a little longer while the 3D scene loads.</p>
         <a id="radio-startup-lite" href="/lite.html" style="color:inherit;text-underline-offset:4px">Lite version ↗</a>
         <button id="radio-startup-retry" hidden type="button" style="margin:auto;padding:12px 20px;border:1px solid rgba(223,211,192,0.38);border-radius:24px;background:transparent;color:inherit;font:inherit">Retry loading</button>
         <noscript>
-          <p style="margin:8px auto 0;max-width:520px;font-size:14px;opacity:0.88">
+          <p id="radio-nojs-description" style="margin:8px auto 0;max-width:520px;font-size:14px;opacity:0.88">
             Car 4:20 — 24/7 live electronic music radio with three synchronized channels without tracklists:
             Main (deep-tech and tech), Deep (deep house and warm low end), and DeepTech (late-night deep tech),
             plus a 10-band Web Audio DSP equalizer, live waveform markers, and real-time chat.
           </p>
-          <p style="margin:8px 0 0;font-size:14px">Enable JavaScript in your browser to listen to the radio.</p>
+          <p id="radio-nojs-requirement" style="margin:8px 0 0;font-size:14px">Enable JavaScript in your browser to listen to the radio.</p>
         </noscript>
-      </div>
+      </main>
     </div>
     <script>
       (() => {
-        let lang = new URLSearchParams(location.search).get('lang');
+        let lang = new URLSearchParams(location.search).get('lang')?.toLowerCase();
         let returning = false;
         try {
           lang ||= localStorage.getItem('radiotv_lang');

@@ -3,7 +3,7 @@
 const GA_MEASUREMENT_ID_RE = /^G-[A-Z0-9]+$/i;
 const GTM_ID_RE = /^GTM-[A-Z0-9]+$/i;
 const YANDEX_METRIKA_ID_RE = /^\d{5,12}$/;
-const GTAG_SCRIPT_ATTR = 'data-radiotv-gtag';
+const CLARITY_ID_RE = /^[a-z0-9]{6,20}$/i;
 
 interface RadioRuntimeConfig {
   gaMeasurementId?: string;
@@ -16,10 +16,10 @@ type GtagFn = (...args: unknown[]) => void;
 type YmFn = (...args: unknown[]) => void;
 
 interface WindowWithAnalytics extends Window {
-  __RADIOTV_CONFIG__?: RadioRuntimeConfig;
   dataLayer?: unknown[];
   gtag?: GtagFn;
-  ym?: YmFn;
+  ym?: YmFn & { a: IArguments[]; l: number };
+  clarity?: ((...args: unknown[]) => void) & { q: IArguments[] };
 }
 
 export interface PageViewParams {
@@ -41,36 +41,19 @@ function getAnalyticsWindow(): WindowWithAnalytics | null {
   return typeof window === 'undefined' ? null : (window as WindowWithAnalytics);
 }
 
-function readGtmId(): string {
-  const win = getAnalyticsWindow();
-  const runtimeId = win?.__RADIOTV_CONFIG__?.gtmId;
-  const raw = String(runtimeId || '').trim();
-  if (!raw || !GTM_ID_RE.test(raw)) {
-    return '';
+function readRuntimeConfig(): RadioRuntimeConfig {
+  try {
+    return JSON.parse(document.getElementById('radiotv-analytics-config')?.textContent || '{}') ?? {};
+  } catch {
+    return {};
   }
-  return raw.toUpperCase();
 }
 
-function readMeasurementId(): string {
-  const win = getAnalyticsWindow();
-  const runtimeId = win?.__RADIOTV_CONFIG__?.gaMeasurementId;
-  const envId = import.meta.env.VITE_GA_MEASUREMENT_ID;
-  const raw = String(runtimeId || envId || '').trim();
-  if (!raw || !GA_MEASUREMENT_ID_RE.test(raw)) {
-    return '';
-  }
-  return raw.toUpperCase();
-}
-
-function readYandexMetrikaId(): number | null {
-  const win = getAnalyticsWindow();
-  const runtimeId = win?.__RADIOTV_CONFIG__?.yandexMetrikaId;
-  const raw = String(runtimeId || '').trim();
-  if (!raw || !YANDEX_METRIKA_ID_RE.test(raw)) {
-    return null;
-  }
-  const numericId = Number(raw);
-  return Number.isSafeInteger(numericId) ? numericId : null;
+function loadScript(src: string): void {
+  const script = document.createElement('script');
+  script.async = true;
+  script.src = src;
+  document.head.appendChild(script);
 }
 
 function ensureGtagQueue(win: WindowWithAnalytics): GtagFn {
@@ -80,61 +63,62 @@ function ensureGtagQueue(win: WindowWithAnalytics): GtagFn {
   }
   // gtag.js and GTM require the Arguments object (not a rest Array) inside dataLayer.
   const gtag: GtagFn = function gtag() {
-    // eslint-disable-next-line prefer-rest-params
     win.dataLayer?.push(arguments);
   };
   win.gtag = gtag;
   return gtag;
 }
 
-export function initAnalytics(): void {
+// Call only from a consent flow after an explicit visitor choice.
+export function startAnalyticsAfterConsent(consent: {
+  analytics: boolean;
+  sessionRecording: boolean;
+}): void {
   const win = getAnalyticsWindow();
-  if (!win || initialized) {
-    return;
-  }
+  if (!win || initialized || consent.analytics !== true) return;
 
-  const gtmId = readGtmId();
-  const measurementId = readMeasurementId();
-  const yandexMetrikaId = readYandexMetrikaId();
-
-  if (!gtmId && !measurementId && yandexMetrikaId === null) {
-    return;
-  }
-
+  const config = readRuntimeConfig();
+  const gtmId = consent.sessionRecording === true && GTM_ID_RE.test(config.gtmId || '')
+    ? config.gtmId!.toUpperCase() : '';
+  const measurementId = (config.gaMeasurementId || import.meta.env?.VITE_GA_MEASUREMENT_ID || '').trim();
+  const yandexId = config.yandexMetrikaId || '';
+  const clarityId = config.clarityId || '';
   initialized = true;
   resolvedGtmId = gtmId;
-  resolvedMeasurementId = measurementId;
-  resolvedYandexMetrikaId = yandexMetrikaId;
+  resolvedMeasurementId = GA_MEASUREMENT_ID_RE.test(measurementId) ? measurementId.toUpperCase() : '';
+  resolvedYandexMetrikaId = YANDEX_METRIKA_ID_RE.test(yandexId) ? Number(yandexId) : null;
 
-  // When GTM is active, GTM manages the Google Tag; only ensure dataLayer + gtag bridge exist.
+  // A remote GTM container can include replay tags.
   if (gtmId) {
     ensureGtagQueue(win);
-    return;
+    win.dataLayer?.push({ 'gtm.start': Date.now(), event: 'gtm.js' });
+    loadScript(`https://www.googletagmanager.com/gtm.js?id=${gtmId}`);
+  } else if (resolvedMeasurementId) {
+    const gtag = ensureGtagQueue(win);
+    gtag('js', new Date());
+    gtag('config', resolvedMeasurementId, { send_page_view: true });
+    loadScript(`https://www.googletagmanager.com/gtag/js?id=${resolvedMeasurementId}`);
   }
 
-  if (!measurementId) {
-    return;
+  if (resolvedYandexMetrikaId !== null) {
+    win.ym ??= Object.assign(function ym() {
+      win.ym?.a.push(arguments);
+    }, { a: [] as IArguments[], l: Date.now() });
+    win.ym(resolvedYandexMetrikaId, 'init', {
+      clickmap: true,
+      trackLinks: true,
+      accurateTrackBounce: true,
+      webvisor: consent.sessionRecording === true,
+    });
+    loadScript('https://mc.yandex.ru/metrika/tag.js');
   }
 
-  if (typeof win.gtag === 'function') {
-    return;
+  if (consent.sessionRecording === true && CLARITY_ID_RE.test(clarityId)) {
+    win.clarity ??= Object.assign(function clarity() {
+      win.clarity?.q.push(arguments);
+    }, { q: [] as IArguments[] });
+    loadScript(`https://www.clarity.ms/tag/${clarityId}`);
   }
-
-  const gtag = ensureGtagQueue(win);
-
-  if (
-    typeof document !== 'undefined' &&
-    !document.querySelector(`script[${GTAG_SCRIPT_ATTR}="true"]`)
-  ) {
-    const script = document.createElement('script');
-    script.async = true;
-    script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(measurementId)}`;
-    script.setAttribute(GTAG_SCRIPT_ATTR, 'true');
-    document.head.appendChild(script);
-  }
-
-  gtag('js', new Date());
-  gtag('config', measurementId, { send_page_view: true });
 }
 
 function dispatchGtagEvent(
@@ -154,12 +138,7 @@ function dispatchGtagEvent(
 
 export function trackEvent(name: string, params?: AnalyticsEventParams): void {
   const win = getAnalyticsWindow();
-  if (!win) {
-    return;
-  }
-  if (!initialized) {
-    initAnalytics();
-  }
+  if (!win || !initialized) return;
 
   dispatchGtagEvent(win, name, params);
 
@@ -178,12 +157,7 @@ export function trackEvent(name: string, params?: AnalyticsEventParams): void {
 
 export function trackPageView(params: PageViewParams): void {
   const win = getAnalyticsWindow();
-  if (!win) {
-    return;
-  }
-  if (!initialized) {
-    initAnalytics();
-  }
+  if (!win || !initialized) return;
 
   const payload: AnalyticsEventParams = {};
   if (params.page_title) payload.page_title = params.page_title;

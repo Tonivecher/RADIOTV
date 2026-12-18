@@ -3,14 +3,12 @@
         xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://radio.tonivecher.online/</loc>
-    <lastmod>2026-12-17</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://radio.tonivecher.online/" />
     <xhtml:link rel="alternate" hreflang="ru" href="https://radio.tonivecher.online/?lang=ru" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://radio.tonivecher.online/" />
   </url>
   <url>
     <loc>https://radio.tonivecher.online/?lang=ru</loc>
-    <lastmod>2026-12-17</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://radio.tonivecher.online/" />
     <xhtml:link rel="alternate" hreflang="ru" href="https://radio.tonivecher.online/?lang=ru" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://radio.tonivecher.online/" />

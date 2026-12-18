@@ -1,6 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { trackEvent } from '../utils/analytics';
 import { safeStorage } from '../utils/storage';
+import { syncDocumentSeoMetadata } from './documentSeo';
 import {
   CHANNEL_TRANSLATIONS,
   LOCALE_STORAGE_KEY,
@@ -11,27 +12,6 @@ import {
   resolveInitialLocale,
   setCurrentLocaleModuleValue,
 } from './translations';
-
-const SITE_ORIGIN = 'https://radio.tonivecher.online';
-
-function syncDocumentSeoMetadata(locale: RadioLocale): void {
-  if (typeof document === 'undefined') {
-    return;
-  }
-  const strings = UI_STRINGS[locale];
-  document.documentElement.lang = locale;
-  document.title = strings.pageTitle;
-
-  const descriptionMeta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
-  if (descriptionMeta) {
-    descriptionMeta.content = strings.metaDescription;
-  }
-
-  const canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-  if (canonicalLink) {
-    canonicalLink.href = locale === 'ru' ? `${SITE_ORIGIN}/?lang=ru` : `${SITE_ORIGIN}/`;
-  }
-}
 
 export interface I18nContextValue {
   locale: RadioLocale;
@@ -58,36 +38,34 @@ export function useI18n(): I18nContextValue {
 }
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [locale, setLocaleState] = useState<RadioLocale>(() => {
-    const initial = resolveInitialLocale();
-    syncDocumentSeoMetadata(initial);
-    return initial;
-  });
+  const [locale, setLocaleState] = useState<RadioLocale>(resolveInitialLocale);
 
+  const localeRef = useRef(locale);
   const setLocale = useCallback((next: RadioLocale) => {
-    setLocaleState((prev) => {
-      if (prev !== next) {
-        trackEvent('language_switch', { from_locale: prev, to_locale: next });
-      }
-      setCurrentLocaleModuleValue(next);
-      safeStorage.setItem(LOCALE_STORAGE_KEY, next);
-      return next;
-    });
+    const previous = localeRef.current;
+    if (previous === next) return;
+    localeRef.current = next;
+    trackEvent('language_switch', { from_locale: previous, to_locale: next });
+    setCurrentLocaleModuleValue(next);
+    safeStorage.setItem(LOCALE_STORAGE_KEY, next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === 'ru') url.searchParams.set('lang', next);
+      else url.searchParams.delete('lang');
+      window.history.replaceState(window.history.state, '', url);
+    } catch {
+      // Sandboxed documents may disallow history changes.
+    }
+    setLocaleState(next);
   }, []);
 
   const toggleLocale = useCallback(() => {
-    setLocaleState((prev) => {
-      const next: RadioLocale = prev === 'en' ? 'ru' : 'en';
-      trackEvent('language_switch', { from_locale: prev, to_locale: next });
-      setCurrentLocaleModuleValue(next);
-      safeStorage.setItem(LOCALE_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+    setLocale(localeRef.current === 'en' ? 'ru' : 'en');
+  }, [setLocale]);
 
   useEffect(() => {
     setCurrentLocaleModuleValue(locale);
-    syncDocumentSeoMetadata(locale);
+    syncDocumentSeoMetadata(document, window.location.search, locale);
   }, [locale]);
 
   const value = useMemo<I18nContextValue>(

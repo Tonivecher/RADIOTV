@@ -19,6 +19,7 @@ async function pingEndpoint(endpoint) {
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
+      signal: AbortSignal.timeout(10_000),
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
       },

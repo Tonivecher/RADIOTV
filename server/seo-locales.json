@@ -1,0 +1,20 @@
+{
+  "en": {
+    "lang": "en",
+    "title": "ToniVecherRadio · Car 4:20 — Live Deep-Tech & Deep House Radio",
+    "description": "Listen to ToniVecherRadio 24/7 across Main, Deep, and DeepTech channels. Blind deep-tech and deep house sets with a 10-band DSP EQ, waveform markers, and chat.",
+    "ogLocale": "en_US",
+    "ogLocaleAlternate": "ru_RU",
+    "imageAlt": "ToniVecherRadio Car 4:20 — 24/7 deep-tech, tech, and deep house live internet radio",
+    "canonical": "https://radio.tonivecher.online/"
+  },
+  "ru": {
+    "lang": "ru",
+    "title": "ToniVecherRadio · Вагон 4:20 — Deep-Tech и Deep House радио 24/7",
+    "description": "Слушай ToniVecherRadio 24/7: три канала Main, Deep и DeepTech без треклистов, 10-полосный DSP-эквалайзер, отметки на волне и живой чат.",
+    "ogLocale": "ru_RU",
+    "ogLocaleAlternate": "en_US",
+    "imageAlt": "ToniVecherRadio Вагон 4:20 — круглосуточное онлайн-радио deep-tech, tech и deep house",
+    "canonical": "https://radio.tonivecher.online/?lang=ru"
+  }
+}

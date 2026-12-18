@@ -2,5 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Host: https://radio.tonivecher.online
 Sitemap: https://radio.tonivecher.online/sitemap.xml
