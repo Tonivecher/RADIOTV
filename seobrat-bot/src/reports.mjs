@@ -1,7 +1,9 @@
 import { escapeHtml, makeCopyableSnapshot } from './telegram.mjs';
+import { finiteNumber } from './reliability.mjs';
+import { getIndexNowPayload } from './collectors/indexnow.mjs';
 
 const PERIOD_LABELS = {
-  '1d': 'за 24 часа',
+  '1d': 'за вчера',
   '7d': 'за 7 дней',
   '28d': 'за 28 дней',
   '30d': 'за 30 дней',
@@ -33,38 +35,42 @@ const EVENT_LABELS = {
 };
 
 export function formatNumber(val) {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return '0';
+  const num = finiteNumber(val, null);
+  if (num === null) return '—';
   return Math.round(num).toLocaleString('ru-RU').replace(/\u00A0/g, ' ');
 }
 
 export function formatPercent(val, alreadyHundred = false) {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return '0%';
+  const num = finiteNumber(val, null);
+  if (num === null) return '—';
   const pct = alreadyHundred ? num : num * 100;
+  if (!Number.isFinite(pct)) return '—';
   return `${pct.toFixed(pct >= 10 ? 0 : 1)}%`;
 }
 
 export function formatDuration(seconds) {
-  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const total = Math.max(0, Math.round(finiteNumber(seconds)));
   const m = Math.floor(total / 60);
   const s = total % 60;
   if (m === 0) return `${s} сек`;
   return `${m} мин ${String(s).padStart(2, '0')} сек`;
 }
 
+const moscowTime = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Moscow',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 export function formatMskTime(ms = Date.now()) {
-  try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      timeZone: 'Europe/Moscow',
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toISOString().slice(0, 16);
-  }
+  const date = new Date(ms);
+  return ms === null || !Number.isFinite(date.getTime()) ? '—' : moscowTime.format(date);
+}
+
+function formatDecimal(value, digits) {
+  return finiteNumber(value, null)?.toFixed(digits) ?? '—';
 }
 
 function progressBar(score, width = 10) {
@@ -272,7 +278,7 @@ export function renderSummaryReport({
   lines.push('<b>🔍 Поиск:</b>');
   if (gsc?.status === 'ok') {
     lines.push(
-      `   • <b>Google (28д):</b> <b>${formatNumber(gsc.totals.clicks)}</b> кликов · <b>${formatNumber(gsc.totals.impressions)}</b> показов · CTR <b>${formatPercent(gsc.totals.ctr)}</b> · ср. поз. <b>${gsc.totals.position.toFixed(1)}</b>`
+      `   • <b>Google (28д):</b> <b>${formatNumber(gsc.totals.clicks)}</b> кликов · <b>${formatNumber(gsc.totals.impressions)}</b> показов · CTR <b>${formatPercent(gsc.totals.ctr)}</b> · ср. поз. <b>${formatDecimal(gsc.totals.position, 1)}</b>`
     );
   } else {
     lines.push(`   • ${formatSourceUnavailable('Google Search Console', gsc)}`);
@@ -331,9 +337,9 @@ export function renderRadioLiveReport({ radio, tone = 'live' }) {
   );
   lines.push('');
 
-  lines.push('<b>Каналы прямо сейчас:</b>');
+  lines.push(radio.channelsAvailable === false ? 'Список каналов недоступен.' : '<b>Каналы прямо сейчас:</b>');
   for (const ch of radio.channels || []) {
-    const pct = Math.round((Number(ch.progress || 0)) * 100);
+    const pct = Math.round(Math.max(0, Math.min(1, finiteNumber(ch.progress))) * 100);
     lines.push(
       `• <b>${escapeHtml(ch.name)}</b> — слушателей: <b>${formatNumber(ch.listenersCount)}</b>`
     );
@@ -512,7 +518,7 @@ export function renderTrafficOverview({ period = '7d', tone = 'live', ga4, ga4Re
     const m = metrika.summary;
     lines.push('<b>Яндекс Метрика:</b>');
     lines.push(
-      `• Визиты: <b>${formatNumber(m.visits)}</b> · Посетители: <b>${formatNumber(m.users)}</b> · Глубина: <b>${m.pageDepth.toFixed(2)}</b>`
+      `• Визиты: <b>${formatNumber(m.visits)}</b> · Посетители: <b>${formatNumber(m.users)}</b> · Глубина: <b>${formatDecimal(m.pageDepth, 2)}</b>`
     );
     lines.push(
       `• Отказы: <b>${formatPercent(m.bounceRate, true)}</b> · Средний визит: <b>${formatDuration(m.avgDurationSec)}</b>`
@@ -555,12 +561,12 @@ export function renderGa4FunnelReport({ period = '7d', tone = 'live', ga4 }) {
 
   const funnel = ga4.funnel || {};
   for (const [eventKey, label] of Object.entries(EVENT_LABELS)) {
-    lines.push(`• ${escapeHtml(label)}: <b>${formatNumber(funnel[eventKey] || 0)}</b>`);
+    lines.push(`• ${escapeHtml(label)}: <b>${formatNumber(funnel[eventKey])}</b>`);
   }
 
-  const enter = Number(funnel.enter_ether || 0);
-  const play = Number(funnel.radio_play || 0);
-  if (enter > 0) {
+  const enter = finiteNumber(funnel.enter_ether, null);
+  const play = finiteNumber(funnel.radio_play, null);
+  if (enter > 0 && play !== null) {
     lines.push('');
     lines.push(`Конверсия "Вход в эфир → Play": <b>${formatPercent(play / enter)}</b>`);
   }
@@ -634,7 +640,7 @@ export function renderMetrikaReport({ period = '7d', metrika }) {
     `• Визиты: <b>${formatNumber(s.visits)}</b> · Посетители: <b>${formatNumber(s.users)}</b>`
   );
   lines.push(
-    `• Отказы: <b>${formatPercent(s.bounceRate, true)}</b> · Глубина: <b>${s.pageDepth.toFixed(2)}</b> · Среднее время: <b>${formatDuration(s.avgDurationSec)}</b>`
+    `• Отказы: <b>${formatPercent(s.bounceRate, true)}</b> · Глубина: <b>${formatDecimal(s.pageDepth, 2)}</b> · Среднее время: <b>${formatDuration(s.avgDurationSec)}</b>`
   );
 
   if (metrika.sources?.length > 0) {
@@ -687,7 +693,7 @@ export function renderSeoOverviewReport({ seo, gsc, yandexWm, bing, tone = 'live
   lines.push('');
   if (gsc?.status === 'ok') {
     lines.push(
-      `<b>Google Search (28д):</b> <b>${formatNumber(gsc.totals.clicks)}</b> кликов · <b>${formatNumber(gsc.totals.impressions)}</b> показов · CTR <b>${formatPercent(gsc.totals.ctr)}</b> · Позиция <b>${gsc.totals.position.toFixed(1)}</b>`
+      `<b>Google Search (28д):</b> <b>${formatNumber(gsc.totals.clicks)}</b> кликов · <b>${formatNumber(gsc.totals.impressions)}</b> показов · CTR <b>${formatPercent(gsc.totals.ctr)}</b> · Позиция <b>${formatDecimal(gsc.totals.position, 1)}</b>`
     );
   } else {
     lines.push(formatSourceUnavailable('Google Search Console', gsc));
@@ -709,7 +715,7 @@ export function renderSeoOverviewReport({ seo, gsc, yandexWm, bing, tone = 'live
 
   if (bing?.status === 'ok') {
     lines.push(
-      `<b>Bing Webmaster (28д):</b> <b>${formatNumber(bing.clicks28d)}</b> кликов · <b>${formatNumber(bing.impressions28d)}</b> показов · В индексе <b>${formatNumber(bing.crawl?.inIndex || 0)}</b>`
+      `<b>Bing Webmaster (28д):</b> <b>${formatNumber(bing.clicks28d)}</b> кликов · <b>${formatNumber(bing.impressions28d)}</b> показов · В индексе <b>${formatNumber(bing.crawl?.inIndex)}</b>`
     );
   } else {
     lines.push(formatSourceUnavailable('Bing Webmaster', bing));
@@ -787,17 +793,19 @@ export function renderGscReport({ gsc }) {
     `• Клики: <b>${formatNumber(t.clicks)}</b> · Показы: <b>${formatNumber(t.impressions)}</b>`
   );
   lines.push(
-    `• CTR: <b>${formatPercent(t.ctr)}</b> · Средняя позиция: <b>${t.position.toFixed(1)}</b>`
+    `• CTR: <b>${formatPercent(t.ctr)}</b> · Средняя позиция: <b>${formatDecimal(t.position, 1)}</b>`
   );
 
   lines.push('');
   lines.push('<b>Топ запросов:</b>');
-  if (!gsc.topQueries?.length) {
+  if (gsc.queriesAvailable === false) {
+    lines.push('• Список запросов недоступен.');
+  } else if (!gsc.topQueries?.length) {
     lines.push('• Запросов за период пока нет (сайт набирает показы)');
   } else {
     for (const q of gsc.topQueries.slice(0, 10)) {
       lines.push(
-        `• "${escapeHtml(q.query)}" — <b>${formatNumber(q.clicks)}</b> кл. / ${formatNumber(q.impressions)} пок. · поз. ${q.position.toFixed(1)}`
+        `• "${escapeHtml(q.query)}" — <b>${formatNumber(q.clicks)}</b> кл. / ${formatNumber(q.impressions)} пок. · поз. ${formatDecimal(q.position, 1)}`
       );
     }
   }
@@ -841,7 +849,8 @@ export function renderSearchEnginesReport({ yandexWm, bing }) {
           lines.push(`  🔴 <code>${escapeHtml(p.code)}</code> (${escapeHtml(p.severity)})`);
         }
       } else {
-        lines.push('• Диагностика: 🟢 активных проблем нет');
+        lines.push(yandexWm.diagnosticsAvailable === false
+          ? '• Диагностика недоступна.' : '• Диагностика: 🟢 активных проблем нет');
       }
     }
   } else {
@@ -856,7 +865,7 @@ export function renderSearchEnginesReport({ yandexWm, bing }) {
       `• Клики: <b>${formatNumber(bing.clicks28d)}</b> · Показы: <b>${formatNumber(bing.impressions28d)}</b>`
     );
     lines.push(
-      `• В индексе: <b>${formatNumber(bing.crawl?.inIndex || 0)}</b> · Просканировано: <b>${formatNumber(bing.crawl?.crawledPages || 0)}</b> · Ошибки обхода: <b>${formatNumber(bing.crawl?.crawlErrors || 0)}</b>`
+      `• В индексе: <b>${formatNumber(bing.crawl?.inIndex)}</b> · Просканировано: <b>${formatNumber(bing.crawl?.crawledPages)}</b> · Ошибки обхода: <b>${formatNumber(bing.crawl?.crawlErrors)}</b>`
     );
     if (bing.topQueries?.length > 0) {
       lines.push('• Топ запросов Bing:');
@@ -873,10 +882,10 @@ export function renderSearchEnginesReport({ yandexWm, bing }) {
 
 export function renderIndexNowReport({ result, tone = 'live' }) {
   const lines = [
-    '<b>🚀 Пинг IndexNow выполнен</b>',
+    '<b>🚀 Результат отправки в IndexNow</b>',
     `<i>${formatMskTime()} МСК</i>`,
     '',
-    '<b>Отправленные URL:</b>',
+    ...(result.urls?.length ? ['<b>Отправленные URL:</b>'] : [escapeHtml(result.reason || 'Не удалось отправить URL')]),
     ...(result.urls || []).map((u) => `• <code>${escapeHtml(u)}</code>`),
     '',
     '<b>Ответ поисковиков:</b>',
@@ -887,7 +896,7 @@ export function renderIndexNowReport({ result, tone = 'live' }) {
     `<blockquote>${
       result.status === 'ok'
         ? isLive(tone)
-          ? 'Оба узла приняли сигнал — Яндекс и Bing заберут свежую версию быстрее.'
+          ? 'Оба узла приняли запрос. Время обхода определяют поисковики.'
           : 'Уведомления успешно приняты поисковыми системами.'
         : 'Часть узлов вернула ошибку. Проверь доступность файла ключа IndexNow в техаудите.'
     }</blockquote>`,
@@ -908,7 +917,7 @@ export function renderClarityReport({ clarity, tone = 'live' }) {
 
   const f = clarity.frustration || {};
   lines.push(
-    `• Сессии: <b>${formatNumber(clarity.totalSessions)}</b> · Уникальных: <b>${formatNumber(clarity.distinctUsers)}</b> · Скролл: <b>${Math.round(clarity.avgScrollDepth || 0)}%</b>`
+    `• Сессии: <b>${formatNumber(clarity.totalSessions)}</b> · Уникальных: <b>${formatNumber(clarity.distinctUsers)}</b> · Скролл: <b>${Math.round(finiteNumber(clarity.avgScrollDepth))}%</b>`
   );
   lines.push('');
   lines.push('<b>Сигналы неудобства (UX-трение):</b>');
@@ -1011,20 +1020,20 @@ export function renderSettingsReport({ settings, tone = 'live' }) {
 }
 
 export function renderSourcesReport(config) {
-  const flag = (ok) => (ok ? '🟢 настроен' : '⚪ не задан ключ');
+  const flag = (ok) => (ok ? '🟢 настроен' : '⚪ не настроен');
   return [
     '<b>🔌 Подключённые источники данных</b>',
     '',
     `• <b>Сайт и SEO-сканер:</b> 🟢 активен (<code>${escapeHtml(config.siteUrl)}</code>)`,
-    `• <b>Радио API и SQLite:</b> 🟢 активен (<code>${escapeHtml(config.radioApiBase)}</code>)`,
-    `• <b>Google Analytics 4:</b> ${flag(Boolean(config.googleSaJsonPath))} (Property <code>${escapeHtml(config.ga4PropertyId)}</code>)`,
-    `• <b>Google Search Console:</b> ${flag(Boolean(config.googleSaJsonPath))} (<code>${escapeHtml(config.gscSiteUrl)}</code>)`,
-    `• <b>Яндекс Метрика:</b> ${flag(Boolean(config.yandexOauthToken))} (ID <code>${escapeHtml(config.yandexMetrikaId)}</code>)`,
-    `• <b>Яндекс Вебмастер:</b> ${flag(Boolean(config.yandexOauthToken))} (<code>${escapeHtml(config.yandexWebmasterHost)}</code>)`,
-    `• <b>Microsoft Clarity:</b> ${flag(Boolean(config.clarityApiToken))} (ID <code>${escapeHtml(config.clarityProjectId)}</code>)`,
+    `• <b>Радио API:</b> 🟢 настроен · SQLite: ${flag(Boolean(config.radioDbPath))}`,
+    `• <b>Google Analytics 4:</b> ${flag(Boolean(config.googleSaJsonPath && config.ga4PropertyId))}`,
+    `• <b>Google Search Console:</b> ${flag(Boolean(config.googleSaJsonPath))}`,
+    `• <b>Яндекс Метрика:</b> ${flag(Boolean(config.yandexOauthToken && config.yandexMetrikaId))}`,
+    `• <b>Яндекс Вебмастер:</b> ${flag(Boolean(config.yandexOauthToken && config.yandexWebmasterHost))}`,
+    `• <b>Microsoft Clarity:</b> ${flag(Boolean(config.clarityApiToken))}`,
     `• <b>Bing Webmaster:</b> ${flag(Boolean(config.bingApiKey))}`,
     `• <b>PageSpeed Insights:</b> 🟢 работает ${config.psiApiKey ? '(с ключом)' : '(без ключа, базовый лимит)'}`,
-    `• <b>IndexNow:</b> 🟢 готов (ключ подключён)`,
+    `• <b>IndexNow:</b> ${flag(Boolean(getIndexNowPayload(config)))}`,
   ].join('\n');
 }
 

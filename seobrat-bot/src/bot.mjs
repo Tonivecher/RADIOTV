@@ -1,4 +1,6 @@
-import { escapeHtml } from './telegram.mjs';
+import { randomBytes } from 'node:crypto';
+import { BOT_COMMANDS, escapeHtml, inlineButton, splitTelegramHtml, TelegramError } from './telegram.mjs';
+import { collectSafely, privateChatId } from './reliability.mjs';
 import {
   MENU_LABELS,
   buildMainReplyKeyboard,
@@ -33,7 +35,7 @@ import {
 } from './reports.mjs';
 import { collectRadioStats } from './collectors/radio.mjs';
 import { collectSeoHealth } from './collectors/seoHealth.mjs';
-import { pingIndexNow } from './collectors/indexnow.mjs';
+import { getIndexNowPayload, pingIndexNow } from './collectors/indexnow.mjs';
 import {
   collectGa4Realtime,
   collectGa4Report,
@@ -47,27 +49,77 @@ import { collectClarity } from './collectors/clarity.mjs';
 import { collectBingWebmaster } from './collectors/bing.mjs';
 import { collectPageSpeed } from './collectors/pagespeed.mjs';
 
+const MESSAGE_COMMANDS = new Set(BOT_COMMANDS.map(({ command }) => '/' + command));
+const MENU_TEXTS = new Set(Object.values(MENU_LABELS));
 const VALID_PERIODS = new Set(['1d', '7d', '30d']);
+const INDEX_NOW_COOLDOWN_MS = 60 * 60_000;
 const ALLOWED_DIGEST_HOURS = new Set([8, 9, 11, 20]);
 
 export class SeoBratBot {
-  constructor({ config, db, api, collectors = {}, logger = console }) {
+  constructor({ config, db, api, username = '', collectors = {}, logger = console }) {
     this.config = config;
     this.db = db;
     this.api = api;
     this.logger = logger;
-    this.collectors = {
-      collectRadioStats: collectors.collectRadioStats || collectRadioStats,
-      collectSeoHealth: collectors.collectSeoHealth || collectSeoHealth,
-      pingIndexNow: collectors.pingIndexNow || pingIndexNow,
-      collectGa4Realtime: collectors.collectGa4Realtime || collectGa4Realtime,
-      collectGa4Report: collectors.collectGa4Report || collectGa4Report,
-      collectGscReport: collectors.collectGscReport || collectGscReport,
-      collectYandexMetrika: collectors.collectYandexMetrika || collectYandexMetrika,
-      collectYandexWebmaster: collectors.collectYandexWebmaster || collectYandexWebmaster,
-      collectClarity: collectors.collectClarity || collectClarity,
-      collectBingWebmaster: collectors.collectBingWebmaster || collectBingWebmaster,
-      collectPageSpeed: collectors.collectPageSpeed || collectPageSpeed,
+    this.username = username.toLowerCase();
+    this.indexNowConfirmations = new Map();
+    const sources = {
+      collectRadioStats,
+      collectSeoHealth,
+      pingIndexNow,
+      collectGa4Realtime,
+      collectGa4Report,
+      collectGscReport,
+      collectYandexMetrika,
+      collectYandexWebmaster,
+      collectClarity,
+      collectBingWebmaster,
+      collectPageSpeed,
+    };
+    this.collectors = Object.fromEntries(Object.entries(sources).map(([name, collector]) => [
+      name, (...args) => collectSafely(collectors[name] || collector, ...args),
+    ]));
+  }
+
+  hasAccess(id) {
+    return this.isOwner(id) || this.db.getUser(id)?.role === 'approved';
+  }
+
+  getUpdateChatId(update) {
+    const callback = update?.callback_query;
+    return callback ? privateChatId(callback.message, callback.from) : privateChatId(update?.message);
+  }
+
+  prepareUpdate(update) {
+    const callback = update.callback_query;
+    if (callback) {
+      return {
+        update_id: update.update_id,
+        callback_query: {
+          id: callback.id,
+          data: typeof callback.data === 'string' && Buffer.byteLength(callback.data) <= 64 ? callback.data : '',
+          from: { id: callback.from.id },
+          message: { chat: { id: callback.message.chat.id, type: 'private' }, message_id: callback.message.message_id },
+        },
+      };
+    }
+    const message = update.message;
+    const text = typeof message.text === 'string' ? message.text.trim() : '';
+    const word = text.split(/\s+/)[0].toLowerCase();
+    const [command, recipient] = word.split('@');
+    let routedText = text ? '?' : '';
+    if (command.startsWith('/') && recipient !== undefined && recipient !== this.username) routedText = '';
+    else if (MENU_TEXTS.has(text)) routedText = text;
+    else if (MESSAGE_COMMANDS.has(command)) routedText = command;
+    // Keep only the input used for routing. Free-form DMs do not belong in the durable inbox.
+    return {
+      update_id: update.update_id,
+      message: {
+        chat: { id: message.chat.id, type: 'private' },
+        from: { id: message.from.id, username: message.from.username, first_name: message.from.first_name },
+        message_id: message.message_id,
+        text: routedText,
+      },
     };
   }
 
@@ -80,8 +132,8 @@ export class SeoBratBot {
    * Returns true if user is allowed to proceed, false if blocked/pending.
    */
   async checkAccess(fromUser, chatId) {
-    if (!fromUser?.id) return false;
-    const uid = Number(fromUser.id);
+    const uid = fromUser?.id;
+    if (!Number.isSafeInteger(uid) || uid <= 0 || uid !== chatId) return false;
 
     // Owners always have full access and cannot lock themselves out.
     if (this.isOwner(uid)) {
@@ -110,18 +162,21 @@ export class SeoBratBot {
       username: fromUser.username || '',
       firstName: fromUser.first_name || '',
       role: 'pending',
-      notified: existing?.notified ? 1 : 0,
+      notified: existing?.role === 'pending' && existing.notified ? 1 : 0,
     });
 
-    if (!existing) {
-      await this.api.sendMessage(
-        chatId,
-        '<b>Доступ ограничен</b>\n\nЭтот бот обслуживает аналитику ToniVecherRadio. Запрос на доступ уже отправлен владельцу — как только подтвердит, сразу откроется меню.'
-      );
+    if (existing?.role !== 'pending') {
+      try {
+        await this.api.sendMessage(
+          chatId,
+          '<b>Доступ ограничен</b>\n\nЭтот бот обслуживает аналитику ToniVecherRadio. Запрос на доступ уже отправлен владельцу — как только подтвердит, сразу откроется меню.'
+        );
+      } catch {
+        this.logger.warn?.('[access] Could not acknowledge approval request');
+      }
     }
 
     if (!userRow.notified) {
-      this.db.markUserNotified(uid);
       const handle = fromUser.username ? `@${escapeHtml(fromUser.username)}` : 'без username';
       const name = escapeHtml(fromUser.first_name || 'Пользователь');
       const card = [
@@ -133,22 +188,26 @@ export class SeoBratBot {
         'Разрешить доступ к отчётам или заблокировать?',
       ].join('\n');
 
+      let delivered = false;
       for (const ownerId of this.config.ownerIds) {
         try {
           await this.api.sendMessage(ownerId, card, {
             reply_markup: buildApprovalKeyboard(uid),
           });
-        } catch (err) {
-          this.logger.warn?.(`[access] failed notifying owner ${ownerId}:`, err.message);
+          delivered = true;
+        } catch {
+          this.logger.warn?.('[access] Could not deliver approval request');
         }
       }
+      if (delivered) this.db.markUserNotified(uid);
     }
 
     return false;
   }
 
   async handleApprovalCallback(callbackQuery, action, targetUserId) {
-    const actorId = Number(callbackQuery.from?.id);
+    const actorId = privateChatId(callbackQuery.message, callbackQuery.from);
+    if (actorId === null) return;
     if (!this.isOwner(actorId)) {
       await this.api.answerCallbackQuery(callbackQuery.id, {
         text: 'Управлять доступом может только владелец.',
@@ -158,7 +217,11 @@ export class SeoBratBot {
     }
 
     const targetId = Number(targetUserId);
-    if (this.isOwner(targetId) && action === 'block') {
+    if (!/^[1-9]\d*$/.test(targetUserId ?? '') || !Number.isSafeInteger(targetId)) {
+      await this.api.answerCallbackQuery(callbackQuery.id);
+      return;
+    }
+    if (this.isOwner(targetId)) {
       await this.api.answerCallbackQuery(callbackQuery.id, {
         text: 'Владельца нельзя заблокировать.',
         showAlert: true,
@@ -168,19 +231,25 @@ export class SeoBratBot {
 
     const msg = callbackQuery.message;
     const targetUser = this.db.getUser(targetId);
-    const label = targetUser?.username
+    if (!targetUser || targetUser.role === (action === 'approve' ? 'approved' : 'blocked')) {
+      await this.api.answerCallbackQuery(callbackQuery.id);
+      return;
+    }
+    const label = targetUser.username
       ? `@${escapeHtml(targetUser.username)} (<code>${targetId}</code>)`
       : `<code>${targetId}</code>`;
 
     if (action === 'approve') {
       this.db.setUserRole(targetId, 'approved');
       await this.api.answerCallbackQuery(callbackQuery.id, { text: 'Доступ разрешён' });
-      if (msg) {
+      try {
         await this.api.editMessageText(
           msg.chat.id,
           msg.message_id,
           `✅ <b>Доступ разрешён</b> для ${label}.`
         );
+      } catch {
+        this.logger.warn?.('[access] Could not edit approval card');
       }
       try {
         await this.api.sendMessage(
@@ -207,7 +276,65 @@ export class SeoBratBot {
     }
   }
 
-  async buildScreen(route, chatId, { forceRefresh = false } = {}) {
+  collectSummary(period, forceRefresh) {
+    return Promise.all([
+      this.collectors.collectRadioStats(this.config),
+      this.collectors.collectSeoHealth(this.config),
+      this.collectors.collectGa4Report(this.config, period, { db: this.db, force: forceRefresh }),
+      this.collectors.collectGa4Realtime(this.config),
+      this.collectors.collectYandexMetrika(this.config, period, { db: this.db, force: forceRefresh }),
+      this.collectors.collectGscReport(this.config, '28d', { db: this.db, force: forceRefresh }),
+      this.collectors.collectYandexWebmaster(this.config, { db: this.db, force: forceRefresh }),
+    ]);
+  }
+
+  async handleIndexNow(callback, chatId, data) {
+    if (!this.isOwner(chatId)) {
+      await this.api.answerCallbackQuery(callback.id, {
+        text: 'Отправлять URL может только владелец.', showAlert: true,
+      });
+      return;
+    }
+    const payload = getIndexNowPayload(this.config);
+    if (!payload) {
+      await this.api.answerCallbackQuery(callback.id, {
+        text: 'IndexNow не настроен.', showAlert: true,
+      });
+      return;
+    }
+    if (data === 'seo:indexnow') {
+      const nonce = randomBytes(12).toString('hex');
+      this.indexNowConfirmations.set(chatId, { nonce, deadline: Date.now() + 60_000 });
+      await this.api.answerCallbackQuery(callback.id);
+      await this.api.sendMessage(chatId, 'Отправить главную страницу и её русскую версию в IndexNow?', {
+        reply_markup: { inline_keyboard: [[inlineButton('Подтвердить отправку', {
+          callbackData: `seo:indexnow:${nonce}`,
+        })]] },
+      });
+      return;
+    }
+    const confirm = this.indexNowConfirmations.get(chatId);
+    if (!confirm || Date.now() >= confirm.deadline || data !== `seo:indexnow:${confirm.nonce}`) {
+      await this.api.answerCallbackQuery(callback.id, {
+        text: 'Подтверждение устарело. Открой IndexNow снова.', showAlert: true,
+      });
+      return;
+    }
+    this.indexNowConfirmations.delete(chatId);
+    if (!this.db.claimCooldown('indexnow', Date.now(), INDEX_NOW_COOLDOWN_MS)) {
+      await this.api.answerCallbackQuery(callback.id, {
+        text: 'Повторная отправка доступна через час.', showAlert: true,
+      });
+      return;
+    }
+    await this.api.answerCallbackQuery(callback.id, { text: 'Отправляю URL в Яндекс и IndexNow…' });
+    const result = await this.collectors.pingIndexNow(this.config);
+    await this.api.sendMessage(chatId, renderIndexNowReport({ result, tone: this.db.getSettings(chatId).tone }), {
+      reply_markup: buildSeoKeyboard(this.config, { tab: 'overview' }),
+    });
+  }
+
+  async buildScreen(route, chatId, { forceRefresh = false, summaryCache } = {}) {
     const settings = this.db.getSettings(chatId);
     const tone = settings.tone || 'live';
 
@@ -215,15 +342,11 @@ export class SeoBratBot {
     if (route === 'home' || route.startsWith('summary:')) {
       const rawPeriod = route.split(':')[1] || '7d';
       const period = VALID_PERIODS.has(rawPeriod) ? rawPeriod : '7d';
-      const [radio, seo, ga4, ga4Realtime, metrika, gsc, yandexWm] = await Promise.all([
-        this.collectors.collectRadioStats(this.config),
-        this.collectors.collectSeoHealth(this.config),
-        this.collectors.collectGa4Report(this.config, period, { db: this.db, force: forceRefresh }),
-        this.collectors.collectGa4Realtime(this.config),
-        this.collectors.collectYandexMetrika(this.config, period, { db: this.db, force: forceRefresh }),
-        this.collectors.collectGscReport(this.config, '28d', { db: this.db, force: forceRefresh }),
-        this.collectors.collectYandexWebmaster(this.config, { db: this.db, force: forceRefresh }),
-      ]);
+      if (summaryCache && !summaryCache.has(period)) {
+        summaryCache.set(period, this.collectSummary(period, forceRefresh));
+      }
+      const [radio, seo, ga4, ga4Realtime, metrika, gsc, yandexWm] =
+        await (summaryCache?.get(period) ?? this.collectSummary(period, forceRefresh));
       const rendered = renderSummaryReport({
         period,
         tone,
@@ -367,13 +490,7 @@ export class SeoBratBot {
       };
     }
 
-    if (route === 'seo:indexnow') {
-      const result = await this.collectors.pingIndexNow(this.config);
-      return {
-        html: renderIndexNowReport({ result, tone }),
-        replyMarkup: buildSeoKeyboard(this.config, { tab: 'overview' }),
-      };
-    }
+    if (route === 'seo:indexnow') return this.buildScreen('seo:overview', chatId);
 
     // 5. UX: Clarity & PageSpeed
     if (route === 'ux:clarity') {
@@ -415,11 +532,27 @@ export class SeoBratBot {
     return this.buildScreen('summary:7d', chatId, { forceRefresh });
   }
 
-  async sendDigestForChat(chatId, period = '1d', heading = 'Дайджест') {
-    await this.api.sendChatAction(chatId, 'typing');
-    const screen = await this.buildScreen(`summary:${period}`, chatId, { forceRefresh: true });
-    const prefixed = `<b>🗞 ${escapeHtml(heading)} · ToniVecherRadio</b>\n\n${screen.html}`;
-    return this.api.sendMessage(chatId, prefixed, { reply_markup: screen.replyMarkup });
+  async sendDigestForChat(chatId, period = '1d', heading = 'Дайджест', { slot, summaryCache } = {}) {
+    if (!this.hasAccess(chatId)) return false;
+    let delivery = slot ? this.db.getDigestDelivery(chatId, slot) : null;
+    if (!delivery) {
+      await this.api.sendChatAction(chatId, 'typing');
+      const screen = await this.buildScreen(`summary:${period}`, chatId, { summaryCache });
+      if (!this.hasAccess(chatId)) return false;
+      const text = `<b>🗞 ${escapeHtml(heading)} · ToniVecherRadio</b>\n\n${screen.html}`;
+      if (!slot) return this.api.sendMessage(chatId, text, { reply_markup: screen.replyMarkup });
+      this.db.saveDigestDelivery(chatId, slot, {
+        parts: splitTelegramHtml(text), markup: screen.replyMarkup,
+      });
+      delivery = this.db.getDigestDelivery(chatId, slot);
+    }
+    for (let i = delivery.nextPart; i < delivery.parts.length; i++) {
+      if (!this.hasAccess(chatId)) return false;
+      const extra = i === delivery.parts.length - 1 ? { reply_markup: delivery.markup } : {};
+      await this.api.sendMessagePart(chatId, delivery.parts[i], extra);
+      this.db.advanceDigestDelivery(chatId, slot, i + 1);
+    }
+    return true;
   }
 
   async openRouteInNewMessage(chatId, route, { push = true, reset = false, forceRefresh = false } = {}) {
@@ -428,22 +561,21 @@ export class SeoBratBot {
     else if (push) this.db.pushNav(chatId, route);
 
     const screen = await this.buildScreen(route, chatId, { forceRefresh });
-    return this.api.sendMessage(chatId, screen.html, { reply_markup: screen.replyMarkup });
+    if (this.hasAccess(chatId)) return this.api.sendMessage(chatId, screen.html, { reply_markup: screen.replyMarkup });
   }
 
   async handleMessage(message) {
-    if (!message || !message.chat || !message.from) return;
-    const chatId = message.chat.id;
+    const chatId = privateChatId(message);
+    const rawText = typeof message?.text === 'string' ? message.text.trim() : '';
+    if (chatId === null || !rawText) return;
+    const [command, recipient] = rawText.split(/\s+/)[0].toLowerCase().split('@');
+    if (command.startsWith('/') && recipient !== undefined && (!this.username || recipient !== this.username)) return;
     const allowed = await this.checkAccess(message.from, chatId);
     if (!allowed) return;
 
-    const rawText = String(message.text || '').trim();
-    if (!rawText) return;
-
-    // Subtle ⚡ reaction on user prompts/commands
     await this.api.setMessageReaction(chatId, message.message_id, '⚡');
-
-    const cmd = rawText.split(/\s+/)[0].replace(/@[A-Za-z0-9_]+$/, '').toLowerCase();
+    if (!this.hasAccess(chatId)) return;
+    const cmd = command;
 
     if (cmd === '/start') {
       const settings = this.db.getSettings(chatId);
@@ -505,24 +637,30 @@ export class SeoBratBot {
     );
   }
 
-  async handleCallbackQuery(callbackQuery) {
-    if (!callbackQuery || !callbackQuery.from) return;
-    const data = String(callbackQuery.data || '');
-    const msg = callbackQuery.message;
-    const chatId = msg?.chat?.id || callbackQuery.from.id;
+  toggleChatSetting(chatId, key, updateRef) {
+    return this.db.applyQueuedMutation(updateRef, () => {
+      const { [key]: previous } = this.db.getSettings(chatId);
+      this.db.updateSettings(chatId, { [key]: previous ? 0 : 1 });
+      return previous;
+    });
+  }
 
-    // Owner approval callbacks handled before regular access check (still owner-verified)
-    if (data.startsWith('approve:') || data.startsWith('block:')) {
-      const [action, uid] = data.split(':');
-      await this.handleApprovalCallback(callbackQuery, action, uid);
+  async handleCallbackQuery(callbackQuery, updateRef) {
+    const msg = callbackQuery?.message;
+    const chatId = privateChatId(msg, callbackQuery?.from);
+    if (chatId === null) return;
+    const data = String(callbackQuery.data || '');
+    const approval = /^(approve|block):([1-9]\d*)$/.exec(data);
+    if (approval) {
+      await this.handleApprovalCallback(callbackQuery, approval[1], approval[2]);
       return;
     }
-
-    const allowed = await this.checkAccess(callbackQuery.from, chatId);
-    if (!allowed) {
-      await this.api.answerCallbackQuery(callbackQuery.id, {
-        text: 'Доступ пока не подтверждён.',
-      });
+    if (data.startsWith('approve:') || data.startsWith('block:')) {
+      await this.api.answerCallbackQuery(callbackQuery.id);
+      return;
+    }
+    if (!this.hasAccess(chatId)) {
+      await this.api.answerCallbackQuery(callbackQuery.id, { text: 'Доступ пока не подтверждён.' });
       return;
     }
 
@@ -534,10 +672,9 @@ export class SeoBratBot {
 
     // Settings mutations
     if (data === 'settings:toggle_digest') {
-      const cur = this.db.getSettings(chatId);
-      this.db.updateSettings(chatId, { digest_enabled: cur.digest_enabled ? 0 : 1 });
+      const wasEnabled = this.toggleChatSetting(chatId, 'digest_enabled', updateRef);
       await this.api.answerCallbackQuery(callbackQuery.id, {
-        text: cur.digest_enabled ? 'Утренний дайджест выключен' : 'Утренний дайджест включён',
+        text: wasEnabled ? 'Утренний дайджест выключен' : 'Утренний дайджест включён',
       });
       await this._renderCallbackRoute(chatId, msg, 'settings:main', { push: false });
       return;
@@ -558,29 +695,35 @@ export class SeoBratBot {
     }
 
     if (data === 'settings:toggle_weekly') {
-      const cur = this.db.getSettings(chatId);
-      this.db.updateSettings(chatId, { weekly_enabled: cur.weekly_enabled ? 0 : 1 });
+      const wasEnabled = this.toggleChatSetting(chatId, 'weekly_enabled', updateRef);
       await this.api.answerCallbackQuery(callbackQuery.id, {
-        text: cur.weekly_enabled ? 'Недельный дайджест выключен' : 'Недельный дайджест включён',
+        text: wasEnabled ? 'Недельный дайджест выключен' : 'Недельный дайджест включён',
       });
       await this._renderCallbackRoute(chatId, msg, 'settings:main', { push: false });
       return;
     }
 
     if (data === 'settings:toggle_alerts') {
-      const cur = this.db.getSettings(chatId);
-      this.db.updateSettings(chatId, { alerts_enabled: cur.alerts_enabled ? 0 : 1 });
+      if (!this.isOwner(chatId)) {
+        await this.api.answerCallbackQuery(callbackQuery.id, {
+          text: 'Управлять Watchdog может только владелец.', showAlert: true,
+        });
+        return;
+      }
+      const wasEnabled = this.toggleChatSetting(chatId, 'alerts_enabled', updateRef);
       await this.api.answerCallbackQuery(callbackQuery.id, {
-        text: cur.alerts_enabled ? 'Watchdog-алерты выключены' : 'Watchdog-алерты включены',
+        text: wasEnabled ? 'Watchdog-алерты выключены' : 'Watchdog-алерты включены',
       });
       await this._renderCallbackRoute(chatId, msg, 'settings:main', { push: false });
       return;
     }
 
     if (data === 'settings:toggle_tone') {
-      const cur = this.db.getSettings(chatId);
-      const nextTone = cur.tone === 'business' ? 'live' : 'business';
-      this.db.updateSettings(chatId, { tone: nextTone });
+      const nextTone = this.db.applyQueuedMutation(updateRef, () => {
+        const tone = this.db.getSettings(chatId).tone === 'business' ? 'live' : 'business';
+        this.db.updateSettings(chatId, { tone });
+        return tone;
+      });
       await this.api.answerCallbackQuery(callbackQuery.id, {
         text: nextTone === 'business' ? 'Включён деловой тон' : 'Включён живой тон',
       });
@@ -597,7 +740,7 @@ export class SeoBratBot {
     // Navigation: back / home
     if (data === 'nav:back') {
       await this.api.answerCallbackQuery(callbackQuery.id);
-      const prevRoute = this.db.popNav(chatId);
+      const prevRoute = this.db.applyQueuedMutation(updateRef, () => this.db.popNav(chatId));
       await this._renderCallbackRoute(chatId, msg, prevRoute, { push: false });
       return;
     }
@@ -609,20 +752,18 @@ export class SeoBratBot {
       return;
     }
 
-    // Live actions with informative toast
-    if (data === 'seo:indexnow') {
-      await this.api.answerCallbackQuery(callbackQuery.id, {
-        text: 'Отправляю URL в Яндекс и IndexNow…',
-      });
-      await this._renderCallbackRoute(chatId, msg, 'seo:indexnow', { push: true });
+    if (data === 'seo:indexnow' || data.startsWith('seo:indexnow:')) {
+      await this.handleIndexNow(callbackQuery, chatId, data);
       return;
     }
 
-    if (data === 'ux:speed') {
+    if (data === 'ux:speed' || data === 'ux:speed:refresh') {
       await this.api.answerCallbackQuery(callbackQuery.id, {
         text: 'Замеряю PageSpeed (Mobile + Desktop)…',
       });
-      await this._renderCallbackRoute(chatId, msg, 'ux:speed', { push: true });
+      await this._renderCallbackRoute(chatId, msg, 'ux:speed', {
+        forceRefresh: data === 'ux:speed:refresh',
+      });
       return;
     }
 
@@ -631,7 +772,7 @@ export class SeoBratBot {
     const isRefresh = currentStack[currentStack.length - 1] === data;
     await this._renderCallbackRoute(chatId, msg, data, {
       push: !isRefresh,
-      forceRefresh: isRefresh,
+      forceRefresh: isRefresh && data !== 'ux:clarity',
     });
   }
 
@@ -640,25 +781,35 @@ export class SeoBratBot {
     if (push) this.db.pushNav(chatId, route);
 
     const screen = await this.buildScreen(route, chatId, { forceRefresh });
-    if (msg?.message_id) {
+    if (!this.hasAccess(chatId)) return;
+    if (msg?.message_id && splitTelegramHtml(screen.html).length === 1) {
       try {
         await this.api.editMessageText(msg.chat.id, msg.message_id, screen.html, {
           reply_markup: screen.replyMarkup,
         });
         return;
-      } catch (err) {
-        this.logger.warn?.('[bot] editMessageText fallback to sendMessage:', err.message);
+      } catch (error) {
+        if (!(error instanceof TelegramError) || error.kind !== 'api' || error.code !== 400) throw error;
       }
     }
     await this.api.sendMessage(chatId, screen.html, { reply_markup: screen.replyMarkup });
   }
 
-  async handleUpdate(update) {
-    if (!update || typeof update !== 'object') return;
-    if (update.callback_query) {
-      await this.handleCallbackQuery(update.callback_query);
-    } else if (update.message) {
-      await this.handleMessage(update.message);
+  async handleUpdate(update, updateRef) {
+    const chatId = this.getUpdateChatId(update);
+    if (chatId === null) return;
+    try {
+      if (update.callback_query) await this.handleCallbackQuery(update.callback_query, updateRef);
+      else await this.handleMessage(update.message);
+    } catch (error) {
+      this.logger.warn?.('[bot] Could not complete update');
+      if (this.hasAccess(chatId) && !(error instanceof TelegramError && [403, 429].includes(error.code))) {
+        try {
+          await this.api.sendMessage(chatId, 'Не удалось выполнить запрос. Попробуй ещё раз.');
+        } catch {
+          this.logger.warn?.('[bot] Could not deliver update error');
+        }
+      }
     }
   }
 }

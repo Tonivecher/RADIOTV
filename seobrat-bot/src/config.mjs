@@ -40,12 +40,12 @@ export function loadDotEnv(envPath = path.join(BOT_ROOT, '.env'), targetEnv = pr
 }
 
 function parseOwnerIds(raw) {
-  const source = String(raw || '6651163513');
-  const ids = source
-    .split(',')
-    .map((part) => Number.parseInt(part.trim(), 10))
-    .filter((num) => Number.isSafeInteger(num) && num > 0);
-  return ids.length > 0 ? Array.from(new Set(ids)) : [6651163513];
+  const values = String(raw ?? '').split(',').map((part) => part.trim());
+  const ids = values.map(Number);
+  if (!values.every((value, i) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(ids[i]))) {
+    throw new Error('OWNER_IDS must contain explicit positive Telegram user IDs');
+  }
+  return [...new Set(ids)];
 }
 
 function parseCsvList(raw) {
@@ -55,8 +55,17 @@ function parseCsvList(raw) {
     .filter(Boolean);
 }
 
-function trimTrailingSlash(url) {
-  return String(url || '').replace(/\/+$/, '');
+function serviceUrl(value, envKey) {
+  try {
+    const url = new URL(String(value).trim());
+    if (['http:', 'https:'].includes(url.protocol) && !url.username &&
+        !url.password && !url.search && !url.hash) {
+      return (url.origin + url.pathname).replace(/\/+$/, '');
+    }
+  } catch {
+    // Report the variable name without its contents.
+  }
+  throw new Error(envKey + ' must contain an HTTP(S) URL without credentials, query or fragment');
 }
 
 export function loadConfig(env = process.env, options = {}) {
@@ -64,7 +73,7 @@ export function loadConfig(env = process.env, options = {}) {
     loadDotEnv(options.envPath || path.join(BOT_ROOT, '.env'), env);
   }
 
-  const siteUrl = trimTrailingSlash(env.SITE_URL || 'https://radio.tonivecher.online');
+  const siteUrl = serviceUrl(env.SITE_URL || 'https://radio.tonivecher.online', 'SITE_URL');
   const defaultBotDb = fs.existsSync('/var/lib/seobrat-bot')
     ? '/var/lib/seobrat-bot/seobrat.sqlite'
     : path.join(BOT_ROOT, 'data', 'seobrat.sqlite');
@@ -74,40 +83,41 @@ export function loadConfig(env = process.env, options = {}) {
     ownerIds: parseOwnerIds(env.OWNER_IDS),
 
     siteUrl,
-    radioApiBase: trimTrailingSlash(env.RADIO_API_BASE || 'http://127.0.0.1:4321'),
-    radioDbPath: String(env.RADIO_DB_PATH || '/opt/radiotv/server/radiotv.sqlite').trim(),
+    radioApiBase: serviceUrl(env.RADIO_API_BASE || 'http://127.0.0.1:4321', 'RADIO_API_BASE'),
+    radioDbPath: String(env.RADIO_DB_PATH || '').trim(),
     botDbPath: String(env.BOT_DB_PATH || defaultBotDb).trim(),
 
-    ga4PropertyId: String(env.GA4_PROPERTY_ID || '570796553').trim(),
+    ga4PropertyId: String(env.GA4_PROPERTY_ID || '').trim(),
     gscSiteUrl: String(env.GSC_SITE_URL || `${siteUrl}/`).trim(),
     googleSaJsonPath: String(env.GOOGLE_SA_JSON_PATH || '').trim(),
 
-    yandexMetrikaId: String(env.YANDEX_METRIKA_ID || '115163349').trim(),
+    yandexMetrikaId: String(env.YANDEX_METRIKA_ID || '').trim(),
     yandexOauthToken: String(env.YANDEX_OAUTH_TOKEN || '').trim(),
     yandexWebmasterHost: String(
-      env.YANDEX_WEBMASTER_HOST || 'https:radio.tonivecher.online:443'
+      env.YANDEX_WEBMASTER_HOST || ''
     ).trim(),
 
-    clarityProjectId: String(env.CLARITY_PROJECT_ID || 'zug0cjpv78').trim(),
+    clarityProjectId: String(env.CLARITY_PROJECT_ID || '').trim(),
     clarityApiToken: String(env.CLARITY_API_TOKEN || '').trim(),
 
     bingApiKey: String(env.BING_API_KEY || '').trim(),
     psiApiKey: String(env.PSI_API_KEY || '').trim(),
-    indexNowKey: String(env.INDEXNOW_KEY || 'e84f9b2c71a04d6f8b3e5c1a9d7f204b').trim(),
+    indexNowKey: String(env.INDEXNOW_KEY || '').trim(),
 
-    gtmId: String(env.GTM_ID || 'GTM-NW59WQ63').trim(),
-    gaMeasurementId: String(env.GA_MEASUREMENT_ID || 'G-1T54JLWCZF').trim(),
+    gtmId: String(env.GTM_ID || '').trim(),
+    gaMeasurementId: String(env.GA_MEASUREMENT_ID || '').trim(),
 
     expectedGoogleVerification: String(
-      env.EXPECTED_GOOGLE_VERIFICATION || '4IMjHpH5QoTZRp7WW3NoE8t0Mpn_621MCCEPfHXl2Bc'
+      env.EXPECTED_GOOGLE_VERIFICATION || ''
     ).trim(),
     expectedYandexVerifications: parseCsvList(
-      env.EXPECTED_YANDEX_VERIFICATIONS || 'ab1e1d55f4db0d5b,0e66ae678e5f18d4'
+      env.EXPECTED_YANDEX_VERIFICATIONS || ''
     ),
     expectedBingVerification: String(
-      env.EXPECTED_BING_VERIFICATION || 'F01084DCC04BE874829D5CF0E6C83431'
+      env.EXPECTED_BING_VERIFICATION || ''
     ).trim(),
 
+    setupTelegramProfile: env.TELEGRAM_SETUP_PROFILE === '1',
     avatarPath: path.join(BOT_ROOT, 'assets', 'avatar.png'),
   };
 

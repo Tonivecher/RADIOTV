@@ -3,12 +3,20 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_NAV_STACK = 25;
+const OFFSET_RESET_MS = 6 * 24 * 60 * 60 * 1000;
+
+function userIdNumber(value) {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Telegram user ID');
+  return id;
+}
 
 export class BotDatabase {
   constructor(dbPath = ':memory:') {
     if (dbPath !== ':memory:') {
       const dir = path.dirname(dbPath);
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.closeSync(fs.openSync(dbPath, 'a', 0o600));
     }
     this.dbPath = dbPath;
     this.db = new DatabaseSync(dbPath);
@@ -18,7 +26,8 @@ export class BotDatabase {
   _initSchema() {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 5000;
 
       CREATE TABLE IF NOT EXISTS bot_users (
@@ -29,6 +38,43 @@ export class BotDatabase {
         notified INTEGER DEFAULT 0,
         created_at INTEGER,
         updated_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS bot_users_role ON bot_users(role, user_id);
+
+      CREATE TABLE IF NOT EXISTS bot_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS telegram_poll (
+        bot_id INTEGER PRIMARY KEY,
+        next_offset INTEGER NOT NULL,
+        received_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS telegram_inbox (
+        bot_id INTEGER NOT NULL,
+        update_id INTEGER NOT NULL,
+        chat_id INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (bot_id, update_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS telegram_mutations (
+        bot_id INTEGER NOT NULL,
+        update_id INTEGER NOT NULL,
+        result TEXT NOT NULL,
+        PRIMARY KEY (bot_id, update_id),
+        FOREIGN KEY (bot_id, update_id) REFERENCES telegram_inbox(bot_id, update_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS digest_delivery (
+        chat_id INTEGER NOT NULL,
+        slot TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        next_part INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (chat_id, slot)
       );
 
       CREATE TABLE IF NOT EXISTS chat_settings (
@@ -69,6 +115,107 @@ export class BotDatabase {
     this.db.close();
   }
 
+  getState(key) {
+    return this.db.prepare('SELECT value FROM bot_state WHERE key = ?').get(key)?.value ?? null;
+  }
+
+  setState(key, value) {
+    this.db.prepare(`INSERT INTO bot_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, String(value));
+  }
+
+  claimCooldown(key, now, duration) {
+    const { changes } = this.db.prepare(`INSERT INTO bot_state (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE CAST(bot_state.value AS INTEGER) <= ?`).run(key, String(now + duration), now);
+    return changes === 1;
+  }
+
+  getPollOffset(botId, now = Date.now()) {
+    const row = this.db.prepare('SELECT * FROM telegram_poll WHERE bot_id = ?').get(botId);
+    return row && now - row.received_at < OFFSET_RESET_MS ? row.next_offset : 0;
+  }
+
+  acceptUpdates(botId, updates, chatIdForUpdate, prepareUpdate, now = Date.now()) {
+    if (!updates.length) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const currentOffset = this.getPollOffset(botId, now);
+      let offset = currentOffset;
+      const enqueue = this.db.prepare(`INSERT OR IGNORE INTO telegram_inbox
+        (bot_id, update_id, chat_id, payload) VALUES (?, ?, ?, ?)`);
+      for (const update of updates) {
+        const id = update?.update_id;
+        if (!Number.isSafeInteger(id) || id < 0 || id === Number.MAX_SAFE_INTEGER) {
+          throw new Error('Invalid Telegram update ID');
+        }
+        if (id < currentOffset) continue;
+        const chatId = chatIdForUpdate(update);
+        if (chatId !== null) enqueue.run(botId, id, chatId, JSON.stringify(prepareUpdate(update)));
+        offset = Math.max(offset, id + 1);
+      }
+      if (offset > currentOffset) {
+        this.db.prepare(`INSERT INTO telegram_poll (bot_id, next_offset, received_at) VALUES (?, ?, ?)
+          ON CONFLICT(bot_id) DO UPDATE SET next_offset = excluded.next_offset,
+          received_at = excluded.received_at`).run(botId, offset, now);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  pendingUpdates(botId, limit) {
+    return this.db.prepare(`SELECT update_id, chat_id, payload FROM telegram_inbox
+      WHERE bot_id = ? ORDER BY update_id LIMIT ?`).all(botId, limit);
+  }
+
+  finishUpdate(botId, updateId) {
+    this.db.prepare('DELETE FROM telegram_inbox WHERE bot_id = ? AND update_id = ?').run(botId, updateId);
+  }
+
+  applyQueuedMutation(ref, mutate) {
+    if (!ref) return mutate();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT result FROM telegram_mutations WHERE bot_id = ? AND update_id = ?')
+        .get(ref.botId, ref.updateId);
+      const result = row ? JSON.parse(row.result) : mutate();
+      if (!row) {
+        this.db.prepare('INSERT INTO telegram_mutations VALUES (?, ?, ?)')
+          .run(ref.botId, ref.updateId, JSON.stringify(result));
+      }
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  getDigestDelivery(chatId, slot) {
+    const row = this.db.prepare(`SELECT payload, next_part FROM digest_delivery
+      WHERE chat_id = ? AND slot = ?`).get(chatId, slot);
+    return row ? { ...JSON.parse(row.payload), nextPart: row.next_part } : null;
+  }
+
+  saveDigestDelivery(chatId, slot, payload) {
+    this.db.prepare(`INSERT OR IGNORE INTO digest_delivery (chat_id, slot, payload)
+      VALUES (?, ?, ?)`).run(chatId, slot, JSON.stringify(payload));
+  }
+
+  advanceDigestDelivery(chatId, slot, nextPart) {
+    this.db.prepare(`UPDATE digest_delivery SET next_part = ? WHERE chat_id = ? AND slot = ?`)
+      .run(nextPart, chatId, slot);
+  }
+
+  pruneExpiredData(day, week, now = Date.now()) {
+    this.db.prepare(`DELETE FROM api_cache WHERE fetched_at + 1000 * ttl_sec < ?`)
+      .run(now - 7 * 86400_000);
+    this.db.prepare('DELETE FROM digest_delivery WHERE slot NOT IN (?, ?)').run(day, week);
+  }
+
   // --- Users & Approval Workflow ---
 
   getUser(userId) {
@@ -83,9 +230,14 @@ export class BotDatabase {
       .all();
   }
 
+  listApprovedUserIds() {
+    return this.db.prepare("SELECT user_id FROM bot_users WHERE role = 'approved'")
+      .all().map(({ user_id }) => user_id);
+  }
+
   upsertUser({ userId, username = '', firstName = '', role, notified = 0 }) {
     const now = Date.now();
-    const uid = Number(userId);
+    const uid = userIdNumber(userId);
     const existing = this.getUser(uid);
     if (!existing) {
       this.db
@@ -115,7 +267,7 @@ export class BotDatabase {
 
   setUserRole(userId, role) {
     const now = Date.now();
-    const uid = Number(userId);
+    const uid = userIdNumber(userId);
     const existing = this.getUser(uid);
     if (!existing) {
       return this.upsertUser({ userId: uid, role, notified: 1 });
@@ -208,7 +360,7 @@ export class BotDatabase {
     if (!row) return [];
     try {
       const parsed = JSON.parse(row.stack_json);
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? parsed.filter((route) => route !== 'seo:indexnow') : [];
     } catch {
       return [];
     }

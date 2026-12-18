@@ -226,7 +226,7 @@ export function buildUxKeyboard(config, { tab = 'clarity' } = {}) {
       ],
       [
         inlineButton('🔄 Перемерить', {
-          callbackData: tab === 'clarity' ? 'ux:clarity' : 'ux:speed',
+          callbackData: tab === 'clarity' ? 'ux:clarity' : 'ux:speed:refresh',
           style: 'success',
         }),
         inlineButton('🎯 Открыть Clarity', { url: links.clarity }),

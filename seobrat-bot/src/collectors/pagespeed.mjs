@@ -62,27 +62,23 @@ async function runSinglePsi(config, strategy, fetchImpl) {
   for (const cat of ['performance', 'seo', 'accessibility', 'best-practices']) {
     params.append('category', cat);
   }
-  if (config.psiApiKey) {
-    params.set('key', config.psiApiKey);
-  }
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45_000);
   try {
     const res = await fetchImpl(
       `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${params.toString()}`,
-      { signal: controller.signal }
+      { redirect: 'error', headers: config.psiApiKey ? { 'X-Goog-Api-Key': config.psiApiKey } : {}, signal: controller.signal }
     );
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.lighthouseResult) {
-      const msg = json?.error?.message || `HTTP ${res.status}`;
+      const msg = res.ok ? 'Некорректный ответ PageSpeed API' : `HTTP ${res.status}`;
       return { status: 'error', reason: msg };
     }
     return { status: 'ok', ...extractStrategyResult(json) };
   } catch (err) {
     return {
       status: 'error',
-      reason: err.name === 'AbortError' ? 'Таймаут PageSpeed API' : err.message,
+      reason: err.name === 'AbortError' ? 'Таймаут PageSpeed API' : 'Ошибка запроса PageSpeed API',
     };
   } finally {
     clearTimeout(timer);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { finiteNumber } from '../reliability.mjs';
 
 async function fetchJsonWithTimeout(fetchImpl, url, timeoutMs = 6000) {
   const controller = new AbortController();
@@ -7,6 +8,7 @@ async function fetchJsonWithTimeout(fetchImpl, url, timeoutMs = 6000) {
   const started = Date.now();
   try {
     const res = await fetchImpl(url, {
+      redirect: 'error',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
@@ -24,7 +26,7 @@ async function fetchJsonWithTimeout(fetchImpl, url, timeoutMs = 6000) {
       ok: false,
       status: 0,
       ttfbMs: Date.now() - started,
-      error: err.name === 'AbortError' ? 'timeout' : err.message,
+      error: err.name === 'AbortError' ? 'Таймаут API радио' : 'Ошибка запроса API радио',
       data: null,
     };
   } finally {
@@ -36,13 +38,14 @@ export function readRadioDbStats(dbPath, nowMs = Date.now()) {
   if (!dbPath || !fs.existsSync(dbPath)) {
     return {
       status: 'not_configured',
-      reason: `База радио не найдена по пути ${dbPath || '(не задан)'}`,
+      reason: 'База радио не настроена или недоступна',
     };
   }
 
   let radioDb;
   try {
     radioDb = new DatabaseSync(dbPath, { readOnly: true });
+    radioDb.exec('PRAGMA busy_timeout = 1500');
     const since24h = nowMs - 24 * 60 * 60 * 1000;
     const since7d = nowMs - 7 * 24 * 60 * 60 * 1000;
 
@@ -143,10 +146,10 @@ export function readRadioDbStats(dbPath, nowMs = Date.now()) {
         topLiked: topLikedMoments,
       },
     };
-  } catch (err) {
+  } catch {
     return {
       status: 'error',
-      reason: `Ошибка чтения SQLite радио: ${err.message}`,
+      reason: 'Ошибка чтения SQLite радио',
     };
   } finally {
     try {
@@ -168,8 +171,9 @@ export async function collectRadioStats(config, { fetchImpl = globalThis.fetch }
   const dbStats = readRadioDbStats(config.radioDbPath);
 
   const apiOk = healthRes.ok && Boolean(healthRes.data?.ok);
-  const channels = Array.isArray(channelsRes.data?.channels) ? channelsRes.data.channels : [];
-  const totalListeners = Number(channelsRes.data?.totalListenersCount ?? 0);
+  const totalListeners = channelsRes.ok && channelsRes.data?.ok !== false ? finiteNumber(channelsRes.data?.totalListenersCount, null) : null;
+  const channelsAvailable = totalListeners !== null && Array.isArray(channelsRes.data?.channels);
+  const channels = channelsAvailable ? channelsRes.data.channels : [];
   const setsTotal =
     Number(archiveRes.data?.total ?? healthRes.data?.setsCount ?? dbStats.setsCount ?? 0);
 
@@ -185,7 +189,8 @@ export async function collectRadioStats(config, { fetchImpl = globalThis.fetch }
       mediaEdges: healthRes.data?.mediaEdges || null,
     },
     channels,
-    totalListeners,
+    channelsAvailable,
+    totalListeners: channelsAvailable ? totalListeners : null,
     setsTotal,
     db: dbStats,
   };

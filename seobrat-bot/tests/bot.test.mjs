@@ -63,8 +63,15 @@ function makeTestConfig(overrides = {}) {
   return loadConfig(
     {
       TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN',
-      OWNER_IDS: '6651163513',
+      OWNER_IDS: '100001',
       BOT_DB_PATH: ':memory:',
+      GTM_ID: 'GTM-TEST01',
+      YANDEX_METRIKA_ID: '100002',
+      CLARITY_PROJECT_ID: 'clarity-test',
+      EXPECTED_GOOGLE_VERIFICATION: 'google-test',
+      EXPECTED_YANDEX_VERIFICATIONS: 'ym-test-one,ym-test-two',
+      EXPECTED_BING_VERIFICATION: 'bing-test',
+      INDEXNOW_KEY: 'test-indexnow-key',
       ...overrides,
     },
     { loadEnvFile: false }
@@ -77,11 +84,11 @@ function makeMockApi() {
     calls,
     async sendMessage(chatId, text, extra = {}) {
       calls.push({ method: 'sendMessage', chatId, text, extra });
-      return { message_id: calls.length + 100, chat: { id: chatId }, text };
+      return { message_id: calls.length + 100, chat: { id: chatId, type: 'private' }, text };
     },
     async editMessageText(chatId, messageId, text, extra = {}) {
       calls.push({ method: 'editMessageText', chatId, messageId, text, extra });
-      return { message_id: messageId, chat: { id: chatId }, text };
+      return { message_id: messageId, chat: { id: chatId, type: 'private' }, text };
     },
     async deleteMessage(chatId, messageId) {
       calls.push({ method: 'deleteMessage', chatId, messageId });
@@ -332,12 +339,12 @@ test('owner allowlist, single pending approval card, approve & block flow, owner
   const api = makeMockApi();
   const bot = new SeoBratBot({ config, db, api, collectors: makeStubCollectors() });
 
-  const ownerId = 6651163513;
+  const ownerId = 100001;
   const stranger = { id: 999001, username: 'guest_user', first_name: 'Иван' };
 
   // Stranger first contact -> polite message + ONE approval card to owner
   await bot.handleUpdate({
-    message: { message_id: 1, chat: { id: stranger.id }, from: stranger, text: '/start' },
+    message: { message_id: 1, chat: { id: stranger.id, type: 'private' }, from: stranger, text: '/start' },
   });
 
   const userRow = db.getUser(stranger.id);
@@ -359,7 +366,7 @@ test('owner allowlist, single pending approval card, approve & block flow, owner
   // Stranger sends repeat message -> NO spam to owner, NO duplicate notice
   api.calls.length = 0;
   await bot.handleUpdate({
-    message: { message_id: 2, chat: { id: stranger.id }, from: stranger, text: 'Ау?' },
+    message: { message_id: 2, chat: { id: stranger.id, type: 'private' }, from: stranger, text: 'Ау?' },
   });
   assert.equal(api.calls.filter((c) => c.method === 'sendMessage').length, 0);
 
@@ -370,7 +377,7 @@ test('owner allowlist, single pending approval card, approve & block flow, owner
       id: 'cb-self-block',
       from: { id: ownerId },
       data: `block:${ownerId}`,
-      message: { message_id: 50, chat: { id: ownerId } },
+      message: { message_id: 50, chat: { id: ownerId, type: 'private' } },
     },
   });
   const ownerSelfAccess = await bot.checkAccess({ id: ownerId, first_name: 'Owner' }, ownerId);
@@ -383,7 +390,7 @@ test('owner allowlist, single pending approval card, approve & block flow, owner
       id: 'cb-approve',
       from: { id: ownerId },
       data: `approve:${stranger.id}`,
-      message: { message_id: 102, chat: { id: ownerId } },
+      message: { message_id: 102, chat: { id: ownerId, type: 'private' } },
     },
   });
   assert.equal(db.getUser(stranger.id).role, 'approved');
@@ -394,21 +401,21 @@ test('owner allowlist, single pending approval card, approve & block flow, owner
   // Now block another user -> silently ignored afterwards
   const spammer = { id: 999002, username: 'bot_spam', first_name: 'Spam' };
   await bot.handleUpdate({
-    message: { message_id: 10, chat: { id: spammer.id }, from: spammer, text: '/start' },
+    message: { message_id: 10, chat: { id: spammer.id, type: 'private' }, from: spammer, text: '/start' },
   });
   await bot.handleUpdate({
     callback_query: {
       id: 'cb-block',
       from: { id: ownerId },
       data: `block:${spammer.id}`,
-      message: { message_id: 105, chat: { id: ownerId } },
+      message: { message_id: 105, chat: { id: ownerId, type: 'private' } },
     },
   });
   assert.equal(db.getUser(spammer.id).role, 'blocked');
 
   api.calls.length = 0;
   await bot.handleUpdate({
-    message: { message_id: 11, chat: { id: spammer.id }, from: spammer, text: '/report' },
+    message: { message_id: 11, chat: { id: spammer.id, type: 'private' }, from: spammer, text: '/report' },
   });
   assert.equal(api.calls.length, 0, 'blocked user must be silently ignored');
 
@@ -421,7 +428,7 @@ test('navigation stack push/pop/reset works cleanly through bot callbacks', asyn
   const db = new BotDatabase(':memory:');
   const api = makeMockApi();
   const bot = new SeoBratBot({ config, db, api, collectors: makeStubCollectors() });
-  const ownerId = 6651163513;
+  const ownerId = 100001;
 
   db.resetNav(ownerId, 'summary:7d');
   db.pushNav(ownerId, 'seo:overview');
@@ -434,7 +441,7 @@ test('navigation stack push/pop/reset works cleanly through bot callbacks', asyn
       id: 'cb-back',
       from: { id: ownerId },
       data: 'nav:back',
-      message: { message_id: 200, chat: { id: ownerId } },
+      message: { message_id: 200, chat: { id: ownerId, type: 'private' } },
     },
   });
   assert.deepEqual(db.getNavStack(ownerId), ['summary:7d', 'seo:overview']);
@@ -445,7 +452,7 @@ test('navigation stack push/pop/reset works cleanly through bot callbacks', asyn
       id: 'cb-home',
       from: { id: ownerId },
       data: 'menu:home',
-      message: { message_id: 200, chat: { id: ownerId } },
+      message: { message_id: 200, chat: { id: ownerId, type: 'private' } },
     },
   });
   assert.deepEqual(db.getNavStack(ownerId), ['summary:7d']);
@@ -666,17 +673,21 @@ test('watchdog alerts on ok->fail, debounces for 6h, and sends recovery on fail-
   const db = new BotDatabase(':memory:');
   const t0 = 1_760_000_000_000;
 
+  const deliver = (checks, time) => {
+    const events = evaluateWatchdogTransitions(db, checks, time);
+    for (const event of events) db.setWatchdogState(event.nextState);
+    return events;
+  };
+
   // Initial ok -> no events
-  const ev0 = evaluateWatchdogTransitions(
-    db,
+  const ev0 = deliver(
     [{ key: 'site_home', label: 'Сайт', ok: true, detail: 'HTTP 200' }],
     t0
   );
   assert.equal(ev0.length, 0);
 
   // Transition ok -> fail -> immediate alert
-  const ev1 = evaluateWatchdogTransitions(
-    db,
+  const ev1 = deliver(
     [{ key: 'site_home', label: 'Сайт', ok: false, detail: 'HTTP 502' }],
     t0 + 60_000
   );
@@ -684,16 +695,14 @@ test('watchdog alerts on ok->fail, debounces for 6h, and sends recovery on fail-
   assert.equal(ev1[0].type, 'alert');
 
   // Still failing 1 hour later -> suppressed
-  const ev2 = evaluateWatchdogTransitions(
-    db,
+  const ev2 = deliver(
     [{ key: 'site_home', label: 'Сайт', ok: false, detail: 'HTTP 502' }],
     t0 + 60_000 + 3600_000
   );
   assert.equal(ev2.length, 0);
 
   // Still failing after 6h + 1m -> reminder alert fires
-  const ev3 = evaluateWatchdogTransitions(
-    db,
+  const ev3 = deliver(
     [{ key: 'site_home', label: 'Сайт', ok: false, detail: 'HTTP 502' }],
     t0 + 60_000 + 6 * 3600_000 + 60_000
   );
@@ -701,8 +710,7 @@ test('watchdog alerts on ok->fail, debounces for 6h, and sends recovery on fail-
   assert.equal(ev3[0].type, 'alert');
 
   // Recovered fail -> ok -> recovery notification
-  const ev4 = evaluateWatchdogTransitions(
-    db,
+  const ev4 = deliver(
     [{ key: 'site_home', label: 'Сайт', ok: true, detail: 'HTTP 200' }],
     t0 + 60_000 + 7 * 3600_000
   );
@@ -731,8 +739,8 @@ test('SEO health check detects all tags & Clarity honors 4-hour SQLite cache', a
     <meta property="og:image" content="https://radio.tonivecher.online/brand/og-cover.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="google-site-verification" content="${config.expectedGoogleVerification}" />
-    <meta name="yandex-verification" content="ab1e1d55f4db0d5b" />
-    <meta name="yandex-verification" content="0e66ae678e5f18d4" />
+    <meta name="yandex-verification" content="ym-test-one" />
+    <meta name="yandex-verification" content="ym-test-two" />
     <meta name="msvalidate.01" content="${config.expectedBingVerification}" />
     <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"RadioStation","name":"ToniVecherRadio"}]}</script>
     <script>/* ${config.gtmId} ${config.yandexMetrikaId} ${config.clarityProjectId} */</script>
@@ -744,13 +752,7 @@ test('SEO health check detects all tags & Clarity honors 4-hour SQLite cache', a
   </head><body></body></html>`;
 
   const mockSeoFetch = async (url) => {
-    const mk = (status, text = '', headers = {}) => ({
-      ok: status >= 200 && status < 300,
-      status,
-      url,
-      text: async () => text,
-      headers: new Map(Object.entries(headers)),
-    });
+    const mk = (status, text = '', headers = {}) => new Response(text, { status, headers });
     if (url === 'https://radio.tonivecher.online/') return mk(200, enHtml);
     if (url === 'https://radio.tonivecher.online/?lang=ru') return mk(200, ruHtml);
     if (url.endsWith('/robots.txt')) return mk(200, 'User-agent: *\nSitemap: https://radio.tonivecher.online/sitemap.xml');

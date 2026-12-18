@@ -1,3 +1,5 @@
+import { finiteNumber } from '../reliability.mjs';
+
 async function bingCall(fetchImpl, method, siteUrl, apiKey) {
   const params = new URLSearchParams({
     siteUrl,
@@ -8,19 +10,21 @@ async function bingCall(fetchImpl, method, siteUrl, apiKey) {
   const timer = setTimeout(() => controller.abort(), 12_000);
   try {
     const res = await fetchImpl(url, {
+      redirect: 'error',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      const msg = data?.Message || `HTTP ${res.status}`;
-      return { ok: false, error: msg, data: null };
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}`, data: null };
+    const rows = data?.d ?? data;
+    if (!Array.isArray(rows) || rows.some((row) => !row || typeof row !== 'object')) {
+      return { ok: false, error: 'Некорректный ответ Bing API', data: null };
     }
-    return { ok: true, data: data?.d ?? data };
+    return { ok: true, data: rows };
   } catch (err) {
     return {
       ok: false,
-      error: err.name === 'AbortError' ? 'Таймаут Bing API' : err.message,
+      error: err.name === 'AbortError' ? 'Таймаут Bing API' : 'Ошибка запроса Bing API',
       data: null,
     };
   } finally {
@@ -37,7 +41,7 @@ export async function collectBingWebmaster(
   }
 
   const siteUrl = `${config.siteUrl}/`;
-  const cacheKey = `bing:${siteUrl}`;
+  const cacheKey = `bing:v2:${siteUrl}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -58,18 +62,18 @@ export async function collectBingWebmaster(
   }
 
   const trafficRows = Array.isArray(trafficRes.data) ? trafficRes.data.slice(-28) : [];
-  const clicks = trafficRows.reduce((sum, r) => sum + Number(r.Clicks || 0), 0);
-  const impressions = trafficRows.reduce((sum, r) => sum + Number(r.Impressions || 0), 0);
+  const clicks = trafficRows.reduce((sum, r) => sum + finiteNumber(r.Clicks), 0);
+  const impressions = trafficRows.reduce((sum, r) => sum + finiteNumber(r.Impressions), 0);
 
   const topQueries = (Array.isArray(queriesRes.data) ? queriesRes.data : [])
     .slice()
-    .sort((a, b) => Number(b.Impressions || 0) - Number(a.Impressions || 0))
+    .sort((a, b) => finiteNumber(b.Impressions) - finiteNumber(a.Impressions))
     .slice(0, 6)
     .map((q) => ({
       query: q.Query || '',
-      clicks: Number(q.Clicks || 0),
-      impressions: Number(q.Impressions || 0),
-      position: Number(q.AvgImpressionPosition || 0),
+      clicks: finiteNumber(q.Clicks),
+      impressions: finiteNumber(q.Impressions),
+      position: finiteNumber(q.AvgImpressionPosition),
     }));
 
   const crawlRows = Array.isArray(crawlRes.data) ? crawlRes.data : [];
@@ -77,25 +81,25 @@ export async function collectBingWebmaster(
   const feeds = (Array.isArray(feedsRes.data) ? feedsRes.data : []).map((f) => ({
     url: f.Url || '',
     status: f.Status || '',
-    urlCount: Number(f.UrlCount || 0),
+    urlCount: finiteNumber(f.UrlCount),
   }));
 
   const result = {
     status: 'ok',
     fetchedAt: Date.now(),
-    clicks28d: clicks,
-    impressions28d: impressions,
+    clicks28d: trafficRes.ok ? clicks : null,
+    impressions28d: trafficRes.ok ? impressions : null,
     topQueries,
     crawl: {
-      inIndex: Number(latestCrawl.InIndex || 0),
-      crawledPages: Number(latestCrawl.CrawledPages || 0),
-      crawlErrors: Number(latestCrawl.CrawlErrors || 0),
+      inIndex: crawlRes.ok ? finiteNumber(latestCrawl.InIndex) : null,
+      crawledPages: crawlRes.ok ? finiteNumber(latestCrawl.CrawledPages) : null,
+      crawlErrors: crawlRes.ok ? finiteNumber(latestCrawl.CrawlErrors) : null,
     },
     feeds,
     fromCache: false,
   };
 
-  if (db) {
+  if (db && [trafficRes, queriesRes, crawlRes, feedsRes].every((response) => response.ok)) {
     db.setCache(cacheKey, result, 600);
   }
   return result;

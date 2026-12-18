@@ -1,5 +1,14 @@
 // Strict 4-hour cache respects Microsoft Clarity's 10 req/day quota.
 const CLARITY_CACHE_TTL_SEC = 4 * 3600;
+const inFlight = new WeakMap();
+
+function quotaResult(db, cacheKey) {
+  const stale = db?.getStaleCache(cacheKey);
+  return stale ? {
+    ...stale.data, fromCache: true, stale: true,
+    notice: 'Достигнут дневной лимит Clarity (10 запросов/сутки), показан последний кэш.',
+  } : { status: 'error', reason: 'Лимит Clarity API (10 запросов/сутки) исчерпан' };
+}
 
 function extractMetricEntries(rawList, metricNames) {
   if (!Array.isArray(rawList)) return [];
@@ -105,12 +114,23 @@ export async function collectClarity(
     }
   }
 
+  const quotaKey = cacheKey + ':quota';
+  if (db?.getCache(quotaKey)) return quotaResult(db, cacheKey);
+  if (!inFlight.has(config)) {
+    inFlight.set(config, requestClarity(config, db, cacheKey, quotaKey, fetchImpl)
+      .finally(() => inFlight.delete(config)));
+  }
+  return inFlight.get(config);
+}
+
+async function requestClarity(config, db, cacheKey, quotaKey, fetchImpl) {
   const url = 'https://www.clarity.ms/export-data/api/v1/project-live-insights?numOfDays=3';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
 
   try {
     const res = await fetchImpl(url, {
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${config.clarityApiToken}`,
         Accept: 'application/json',
@@ -118,21 +138,14 @@ export async function collectClarity(
       signal: controller.signal,
     });
 
-    if (res.status === 429 && db) {
-      const stale = db.getStaleCache(cacheKey);
-      if (stale) {
-        return {
-          ...stale.data,
-          fromCache: true,
-          stale: true,
-          notice: 'Достигнут дневной лимит Clarity (10 запросов/сутки), показан последний кэш.',
-        };
-      }
-      return { status: 'error', reason: 'Лимит Clarity API (10 запросов/сутки) исчерпан' };
+    if (res.status === 429) {
+      const seconds = Number(res.headers?.get?.('retry-after'));
+      db?.setCache(quotaKey, true, seconds > 0 && Number.isFinite(seconds) ? Math.min(seconds, 86400) : 3600);
+      return quotaResult(db, cacheKey);
     }
 
     const json = await res.json().catch(() => null);
-    if (!res.ok || !json) {
+    if (!res.ok || !Array.isArray(json)) {
       return { status: 'error', reason: `Clarity HTTP ${res.status}` };
     }
 
@@ -157,7 +170,7 @@ export async function collectClarity(
     }
     return {
       status: 'error',
-      reason: err.name === 'AbortError' ? 'Таймаут Clarity API' : err.message,
+      reason: err.name === 'AbortError' ? 'Таймаут Clarity API' : 'Ошибка запроса Clarity API',
     };
   } finally {
     clearTimeout(timer);

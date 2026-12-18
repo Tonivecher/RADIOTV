@@ -5,6 +5,7 @@ import {
   renderWatchdogRecovery,
 } from './reports.mjs';
 import { buildWatchdogAlertKeyboard } from './keyboards.mjs';
+import { collectSafely } from './reliability.mjs';
 
 const ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours debounce while broken
 
@@ -42,61 +43,28 @@ export function getMoscowClock(nowMs = Date.now()) {
   return { dateKey, weekKey, weekday, hour, minute };
 }
 
-/**
- * Pure state-machine evaluator for 24/7 Watchdog checks:
- * - ok -> fail: immediate alert
- * - fail -> fail: suppress repeats for 6 hours (ALERT_COOLDOWN_MS)
- * - fail -> ok: recovery notification
- */
-export function evaluateWatchdogTransitions(db, checks, nowMs = Date.now()) {
+export function evaluateWatchdogTransitions(db, checks, nowMs = Date.now(), chatId) {
   const events = [];
-
-  for (const chk of checks) {
-    const prev = db.getWatchdogState(chk.key);
-    const prevStatus = prev?.status || 'ok';
-    const nextStatus = chk.ok ? 'ok' : 'fail';
-
-    if (nextStatus === 'fail') {
-      const lastAlertAt = Number(prev?.last_alert_at || 0);
-      const shouldAlert =
-        prevStatus !== 'fail' || nowMs - lastAlertAt >= ALERT_COOLDOWN_MS;
-
-      db.setWatchdogState({
-        checkKey: chk.key,
-        status: 'fail',
-        detail: chk.detail,
-        lastAlertAt: shouldAlert ? nowMs : lastAlertAt,
+  for (const check of checks) {
+    const checkKey = chatId === undefined ? check.key : `${chatId}:${check.key}`;
+    const previous = db.getWatchdogState(checkKey);
+    const wasFailing = previous?.status === 'fail';
+    if (check.ok && !wasFailing) continue;
+    if (!check.ok && wasFailing && nowMs - previous.last_alert_at < ALERT_COOLDOWN_MS) continue;
+    events.push({
+      type: check.ok ? 'recovery' : 'alert',
+      key: check.key,
+      label: check.label,
+      detail: check.detail,
+      nextState: {
+        checkKey,
+        status: check.ok ? 'ok' : 'fail',
+        detail: check.detail,
+        lastAlertAt: check.ok ? 0 : nowMs,
         updatedAt: nowMs,
-      });
-
-      if (shouldAlert) {
-        events.push({
-          type: 'alert',
-          key: chk.key,
-          label: chk.label,
-          detail: chk.detail,
-        });
-      }
-    } else {
-      db.setWatchdogState({
-        checkKey: chk.key,
-        status: 'ok',
-        detail: chk.detail,
-        lastAlertAt: 0,
-        updatedAt: nowMs,
-      });
-
-      if (prevStatus === 'fail') {
-        events.push({
-          type: 'recovery',
-          key: chk.key,
-          label: chk.label,
-          detail: chk.detail,
-        });
-      }
-    }
+      },
+    });
   }
-
   return events;
 }
 
@@ -111,160 +79,148 @@ export class BotScheduler {
       collectRadioStats: collectors.collectRadioStats || collectRadioStats,
     };
     this.logger = logger;
-    this._digestTimer = null;
-    this._watchdogTimer = null;
-    this._runningDigest = false;
-    this._runningWatchdog = false;
+    this.digestTimer = null;
+    this.watchdogTimer = null;
+    this.digestTask = null;
+    this.watchdogTask = null;
+    this.stopping = false;
+    this.lastPrunedDate = null;
   }
 
   start() {
-    if (!this._digestTimer) {
-      this._digestTimer = setInterval(() => {
-        this.tickDigest().catch((err) => this.logger.error?.('[scheduler] digest error:', err.message));
-      }, 60_000);
+    this.stopping = false;
+    if (!this.digestTimer) {
+      const digest = () => this.tickDigest().catch(() => this.logger.warn?.('[scheduler] Digest task failed'));
+      this.digestTimer = setInterval(digest, 60_000);
+      digest();
     }
-
-    if (!this._watchdogTimer) {
-      this._watchdogTimer = setInterval(() => {
-        this.runWatchdog().catch((err) => this.logger.error?.('[scheduler] watchdog error:', err.message));
-      }, 10 * 60_000);
+    if (!this.watchdogTimer) {
+      const watchdog = () => this.runWatchdog().catch(() => this.logger.warn?.('[scheduler] Watchdog task failed'));
+      this.watchdogTimer = setInterval(watchdog, 10 * 60_000);
+      watchdog();
     }
   }
 
-  stop() {
-    if (this._digestTimer) {
-      clearInterval(this._digestTimer);
-      this._digestTimer = null;
-    }
-    if (this._watchdogTimer) {
-      clearInterval(this._watchdogTimer);
-      this._watchdogTimer = null;
-    }
+  async stop() {
+    this.stopping = true;
+    clearInterval(this.digestTimer);
+    clearInterval(this.watchdogTimer);
+    this.digestTimer = null;
+    this.watchdogTimer = null;
+    await Promise.allSettled([this.digestTask, this.watchdogTask]);
   }
 
   _targetChatIds() {
-    const ids = new Set(this.config.ownerIds);
-    for (const user of this.db.listUsers()) {
-      if (user.role === 'approved') ids.add(Number(user.user_id));
-    }
-    return Array.from(ids);
+    return new Set([...this.config.ownerIds, ...this.db.listApprovedUserIds()]);
   }
 
-  async tickDigest(nowMs = Date.now()) {
-    if (this._runningDigest) return;
-    this._runningDigest = true;
+  _hasAccess(chatId) {
+    return this.config.ownerIds.includes(chatId) || this.db.getUser(chatId)?.role === 'approved';
+  }
+
+  tickDigest(nowMs = Date.now()) {
+    if (this.stopping) return Promise.resolve();
+    this.digestTask ??= this._tickDigest(nowMs).finally(() => { this.digestTask = null; });
+    return this.digestTask;
+  }
+
+  async _tickDigest(nowMs) {
+    const msk = getMoscowClock(nowMs);
+    const minute = msk.hour * 60 + msk.minute;
+    if (this.lastPrunedDate !== msk.dateKey) {
+      this.db.pruneExpiredData(msk.dateKey, msk.weekKey, nowMs);
+      this.lastPrunedDate = msk.dateKey;
+    }
+    const summaryCache = new Map();
+    for (const chatId of this._targetChatIds()) {
+      if (this.stopping) break;
+      const settings = this.db.getSettings(chatId);
+      const dailyMinute = Number(settings.digest_hour_msk) * 60 + Number(settings.digest_minute_msk);
+      if (settings.digest_enabled && minute >= dailyMinute && (settings.last_digest_date || '') < msk.dateKey) {
+        await this._deliverDigest(chatId, '1d', 'Утренний дайджест', 'last_digest_date', msk.dateKey, summaryCache);
+      }
+      if (settings.weekly_enabled && (msk.weekday !== 'Mon' || minute >= 600) &&
+          (settings.last_weekly_key || '') < msk.weekKey) {
+        await this._deliverDigest(chatId, '7d', 'Еженедельный разбор', 'last_weekly_key', msk.weekKey, summaryCache);
+      }
+    }
+  }
+
+  async _deliverDigest(chatId, period, heading, field, slot, summaryCache) {
+    if (this.stopping || !this._hasAccess(chatId)) return;
+    const enabled = period === '1d' ? 'digest_enabled' : 'weekly_enabled';
+    if (!this.db.getSettings(chatId)[enabled]) return;
     try {
-      const msk = getMoscowClock(nowMs);
-      for (const chatId of this._targetChatIds()) {
+      const result = await this.sendDigestForChat(chatId, period, heading, { slot, summaryCache });
+      if (result !== false) this.db.updateSettings(chatId, { [field]: slot });
+    } catch {
+      this.logger.warn?.('[scheduler] Digest delivery failed');
+    }
+  }
+
+  runWatchdog(nowMs = Date.now()) {
+    if (this.stopping) return Promise.resolve([]);
+    this.watchdogTask ??= this._runWatchdog(nowMs).finally(() => { this.watchdogTask = null; });
+    return this.watchdogTask;
+  }
+
+  async _runWatchdog(nowMs) {
+    const recipients = this.config.ownerIds.filter((id) => this.db.getSettings(id).alerts_enabled);
+    if (!recipients.length) return [];
+    const [seo, radio] = await Promise.all([
+      collectSafely(this.collectors.collectSeoHealth, this.config),
+      collectSafely(this.collectors.collectRadioStats, this.config),
+    ]);
+    const home = seo.checks?.find((check) => check.key === 'home_en');
+    const checks = [
+      {
+        key: 'site_home',
+        label: 'Доступность radio.tonivecher.online',
+        ok: home ? home.status !== 'fail' : false,
+        detail: home?.detail || 'Сайт не ответил',
+      },
+      {
+        key: 'radio_api',
+        label: 'Локальный API радио',
+        ok: radio.status === 'ok' && radio.channelsAvailable !== false,
+        detail: radio.status === 'ok'
+          ? (radio.channelsAvailable === false ? 'Список каналов недоступен' : `HTTP 200 · ${radio.api?.ttfbMs ?? '—'} мс`)
+          : radio.api?.error || 'API недоступен',
+      },
+    ];
+    for (const key of ['tls_cert', 'analytics_tags']) {
+      const check = seo.checks?.find((item) => item.key === key);
+      if (check) checks.push({ ...check, ok: check.status !== 'fail' });
+    }
+
+    const events = new Map();
+    for (const chatId of recipients) {
+      if (this.stopping || !this._hasAccess(chatId)) continue;
+      for (const { key } of checks) {
+        const previous = this.db.getWatchdogState(key);
+        const scopedKey = String(chatId) + ':' + key;
+        if (previous && !this.db.getWatchdogState(scopedKey)) {
+          this.db.setWatchdogState({
+            checkKey: scopedKey, status: previous.status, detail: '',
+            lastAlertAt: previous.last_alert_at, updatedAt: previous.updated_at,
+          });
+        }
+      }
+      for (const ev of evaluateWatchdogTransitions(this.db, checks, nowMs, chatId)) {
         const settings = this.db.getSettings(chatId);
-
-        // Daily digest
-        if (
-          settings.digest_enabled &&
-          msk.hour === Number(settings.digest_hour_msk) &&
-          msk.minute === Number(settings.digest_minute_msk) &&
-          settings.last_digest_date !== msk.dateKey
-        ) {
-          this.db.updateSettings(chatId, { last_digest_date: msk.dateKey });
-          try {
-            await this.sendDigestForChat(chatId, '1d', 'Утренний дайджест');
-          } catch (err) {
-            this.logger.warn?.(`[scheduler] daily digest send failed (${chatId}):`, err.message);
-          }
-        }
-
-        // Weekly deep digest: Monday 10:00 MSK
-        if (
-          settings.weekly_enabled &&
-          msk.weekday === 'Mon' &&
-          msk.hour === 10 &&
-          msk.minute === 0 &&
-          settings.last_weekly_key !== msk.weekKey
-        ) {
-          this.db.updateSettings(chatId, { last_weekly_key: msk.weekKey });
-          try {
-            await this.sendDigestForChat(chatId, '7d', 'Еженедельный разбор');
-          } catch (err) {
-            this.logger.warn?.(`[scheduler] weekly digest send failed (${chatId}):`, err.message);
-          }
+        if (this.stopping || !settings.alerts_enabled || !this._hasAccess(chatId)) break;
+        const text = ev.type === 'alert'
+          ? renderWatchdogAlert({ checkLabel: ev.label, detail: ev.detail, tone: settings.tone })
+          : renderWatchdogRecovery({ checkLabel: ev.label, detail: ev.detail });
+        try {
+          await this.api.sendMessage(chatId, text, { reply_markup: buildWatchdogAlertKeyboard() });
+          this.db.setWatchdogState(ev.nextState);
+          events.set(ev.key, ev);
+        } catch {
+          this.logger.warn?.('[watchdog] Notification delivery failed');
         }
       }
-    } finally {
-      this._runningDigest = false;
     }
-  }
-
-  async runWatchdog(nowMs = Date.now()) {
-    if (this._runningWatchdog) return [];
-    this._runningWatchdog = true;
-    try {
-      const [seo, radio] = await Promise.all([
-        this.collectors.collectSeoHealth(this.config),
-        this.collectors.collectRadioStats(this.config),
-      ]);
-
-      const findSeoCheck = (key) => (seo?.checks || []).find((c) => c.key === key);
-      const homeCheck = findSeoCheck('home_en');
-      const analyticsCheck = findSeoCheck('analytics_tags');
-      const tlsCheck = findSeoCheck('tls_cert');
-
-      const checks = [
-        {
-          key: 'site_home',
-          label: 'Доступность radio.tonivecher.online',
-          ok: homeCheck ? homeCheck.status !== 'fail' : false,
-          detail: homeCheck?.detail || 'Сайт не ответил',
-        },
-        {
-          key: 'radio_api',
-          label: 'Локальный API радио (127.0.0.1:4321/api/health)',
-          ok: radio?.status === 'ok',
-          detail: radio?.status === 'ok'
-            ? `HTTP 200 · ${radio.api.ttfbMs} мс`
-            : radio?.api?.error || 'API недоступен',
-        },
-        {
-          key: 'tls_cert',
-          label: 'SSL / TLS сертификат',
-          ok: tlsCheck ? tlsCheck.status !== 'fail' : true,
-          detail: tlsCheck?.detail || 'Нет данных',
-        },
-        {
-          key: 'analytics_tags',
-          label: 'Теги аналитики (GTM / Метрика / Clarity)',
-          ok: analyticsCheck ? analyticsCheck.status !== 'fail' : false,
-          detail: analyticsCheck?.detail || 'Теги не найдены',
-        },
-      ];
-
-      const events = evaluateWatchdogTransitions(this.db, checks, nowMs);
-      if (events.length === 0) return events;
-
-      const recipients = this.config.ownerIds.filter((ownerId) => {
-        const settings = this.db.getSettings(ownerId);
-        return Boolean(settings.alerts_enabled);
-      });
-
-      for (const ev of events) {
-        for (const chatId of recipients) {
-          const settings = this.db.getSettings(chatId);
-          const text =
-            ev.type === 'alert'
-              ? renderWatchdogAlert({ checkLabel: ev.label, detail: ev.detail, tone: settings.tone })
-              : renderWatchdogRecovery({ checkLabel: ev.label, detail: ev.detail });
-          try {
-            await this.api.sendMessage(chatId, text, {
-              reply_markup: buildWatchdogAlertKeyboard(),
-            });
-          } catch (err) {
-            this.logger.warn?.(`[watchdog] notify failed (${chatId}):`, err.message);
-          }
-        }
-      }
-
-      return events;
-    } finally {
-      this._runningWatchdog = false;
-    }
+    return [...events.values()];
   }
 }

@@ -1,10 +1,11 @@
 import fs from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const INVISIBLE_UNICODE_RE = /[\u200B-\u200C\u200E-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const ALLOWED_BUTTON_STYLES = new Set(['primary', 'success', 'danger']);
 
 export function stripInvisibleUnicode(value) {
-  return String(value ?? '').replace(INVISIBLE_UNICODE_RE, '');
+  return String(value ?? '').toWellFormed().replace(INVISIBLE_UNICODE_RE, '');
 }
 
 export function escapeHtml(value) {
@@ -15,62 +16,60 @@ export function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
-/**
- * Truncates Telegram HTML safely without leaving dangling tags or broken entities.
- */
-export function truncateHtmlSafe(html, maxLen = 4000) {
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const HTML_TOKENS = /<\/?[a-z][\w-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>|&(?:#[0-9]+|#x[0-9a-f]+|[a-z]+);|[^<&]+|[<&]/giu;
+
+function* htmlTokens(html, maxLen) {
+  for (const [run] of html.matchAll(HTML_TOKENS)) {
+    if (run.startsWith('<') || run.startsWith('&')) {
+      yield run;
+    } else {
+      for (const { segment } of graphemes.segment(run)) {
+        if (segment.length <= maxLen) yield segment;
+        else yield* segment;
+      }
+    }
+  }
+}
+
+function htmlParts(html, maxLen, truncate = false) {
+  if (!Number.isSafeInteger(maxLen) || maxLen < 1) throw new RangeError('Invalid Telegram HTML limit');
   const input = stripInvisibleUnicode(html);
-  if (input.length <= maxLen) return input;
-
-  const limit = Math.max(32, maxLen - 24);
-  const openTags = [];
-  let out = '';
-  let i = 0;
-
-  while (i < input.length && out.length < limit) {
-    const ch = input[i];
-    if (ch === '<') {
-      const endIdx = input.indexOf('>', i);
-      if (endIdx === -1) break;
-      const tagToken = input.slice(i, endIdx + 1);
-      if (out.length + tagToken.length > limit) break;
-
-      const match = /^<(\/?)([a-z0-9]+)\b[^>]*>$/i.exec(tagToken);
-      if (match) {
-        const isClosing = match[1] === '/';
-        const tagName = match[2].toLowerCase();
-        if (!isClosing && !tagToken.endsWith('/>')) {
-          openTags.push(tagName);
-        } else if (isClosing) {
-          const idx = openTags.lastIndexOf(tagName);
-          if (idx !== -1) openTags.splice(idx, 1);
-        }
-      }
-      out += tagToken;
-      i = endIdx + 1;
-      continue;
-    }
-
-    if (ch === '&') {
-      const semi = input.indexOf(';', i);
-      if (semi !== -1 && semi - i <= 10) {
-        const entity = input.slice(i, semi + 1);
-        if (out.length + entity.length > limit) break;
-        out += entity;
-        i = semi + 1;
-        continue;
+  if (input.length <= maxLen) return [input];
+  const parts = [];
+  const open = [];
+  let part = '';
+  let hasText = false;
+  const closing = () => open.map(({ end }) => end).reverse().join('');
+  for (const token of htmlTokens(input, maxLen)) {
+    const [, slash, name] = /^<(\/?)([a-z][\w-]*)/i.exec(token) ?? [];
+    const end = name ? `</${name.toLowerCase()}>` : '';
+    const delta = name ? (slash ? -end.length : end.length) : 0;
+    if (part.length + token.length + closing().length + delta > maxLen - Number(truncate)) {
+      if (truncate) return [part.trimEnd() + '…' + closing()];
+      if (!hasText) throw new Error('Telegram HTML formatting exceeds message limit');
+      parts.push(part + closing());
+      part = open.map(({ start }) => start).join('');
+      hasText = false;
+      if (part.length + token.length + closing().length + delta > maxLen) {
+        throw new Error('Telegram HTML token exceeds message limit');
       }
     }
-
-    out += ch;
-    i += 1;
+    if (!name) hasText = true;
+    else if (!slash) open.push({ start: token, end });
+    else if (open.at(-1)?.end === end) open.pop();
+    part += token;
   }
+  if (hasText || !parts.length) parts.push(part);
+  return parts;
+}
 
-  out = out.trimEnd() + '…';
-  while (openTags.length > 0) {
-    out += `</${openTags.pop()}>`;
-  }
-  return out;
+export function truncateHtmlSafe(html, maxLen = 4000) {
+  return htmlParts(html, maxLen, true)[0];
+}
+
+export function splitTelegramHtml(html, maxLen = 4000) {
+  return htmlParts(html, maxLen);
 }
 
 /**
@@ -118,128 +117,155 @@ export function makeCopyableSnapshot(text, maxLen = 256) {
   const clean = stripInvisibleUnicode(text).replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  return `${clean.slice(0, Math.max(0, maxLen - 1)).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`;
 }
 
-function stripStylesFromMarkup(replyMarkup) {
-  if (!replyMarkup || typeof replyMarkup !== 'object') return replyMarkup;
-  const clone = JSON.parse(JSON.stringify(replyMarkup));
-  const cleanRows = (rows) =>
-    rows
-      .map((row) =>
-        row.map((btn) => {
-          const next = { ...btn };
-          delete next.style;
-          return next;
-        })
-      )
-      .filter((row) => row.length > 0);
+function stripStylesFromMarkup(markup) {
+  if (!markup) return null;
+  let changed = false;
+  const clean = { ...markup };
+  for (const key of ['inline_keyboard', 'keyboard']) {
+    if (!Array.isArray(markup[key])) continue;
+    clean[key] = markup[key].map((row) => row.map(({ style, ...button }) => {
+      if (style !== undefined) changed = true;
+      return button;
+    }));
+  }
+  return changed ? clean : null;
+}
 
-  if (Array.isArray(clone.inline_keyboard)) {
-    clone.inline_keyboard = cleanRows(clone.inline_keyboard);
+export class TelegramError extends Error {
+  constructor(kind, code = 0, retryAfterMs = 0) {
+    super(`Telegram request failed (${kind}${code ? ` / ${code}` : ''})`);
+    this.kind = kind;
+    this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
-  if (Array.isArray(clone.keyboard)) {
-    clone.keyboard = cleanRows(clone.keyboard);
-  }
-  return clone;
 }
 
 export class TelegramApi {
-  constructor(token, { fetchImpl = globalThis.fetch, apiBase = 'https://api.telegram.org' } = {}) {
+  constructor(token, { fetchImpl = globalThis.fetch, apiBase = 'https://api.telegram.org', wait = sleep } = {}) {
     this.token = token;
     this.fetch = fetchImpl;
     this.apiBase = apiBase.replace(/\/+$/, '');
+    this.wait = wait;
+    this.retryAt = 0;
   }
 
   _url(method) {
     return `${this.apiBase}/bot${this.token}/${method}`;
   }
 
-  async call(method, payload = {}, { timeoutMs = 20_000, multipart = false } = {}) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+  async call(method, payload = {}, { timeoutMs = 20_000, multipart = false, signal } = {}) {
+    let strippedStyles = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (signal?.aborted) throw new TelegramError('cancelled');
+      const cooldown = Math.max(0, this.retryAt - Date.now());
+      if (cooldown > 3000) throw new TelegramError('rate_limit', 429, cooldown);
+      if (cooldown) await this.wait(cooldown, undefined, { signal });
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      let res;
+      let data;
+      try {
+        res = await this.fetch(this._url(method), {
+          method: 'POST',
+          redirect: 'error',
+          signal: requestSignal,
+          ...(multipart
+            ? { body: payload }
+            : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+        });
+        data = await res.json().catch(() => null);
+      } catch {
+        if (signal?.aborted) throw new TelegramError('cancelled');
+      }
+      if (signal?.aborted) throw new TelegramError('cancelled');
+      if (res?.ok && data?.ok === true) return data.result;
 
-    try {
-      const options = {
-        method: 'POST',
-        signal: controller.signal,
-      };
-      if (multipart) {
-        options.body = payload;
-      } else {
-        options.headers = { 'Content-Type': 'application/json' };
-        options.body = JSON.stringify(payload);
+      const code = Number.isInteger(data?.error_code) && data.error_code >= 400 && data.error_code < 600
+        ? data.error_code : (res?.status || 0);
+      if (code === 429) {
+        const seconds = Number(data?.parameters?.retry_after);
+        const delay = Number.isSafeInteger(seconds) && seconds > 0
+          ? Math.min(seconds * 1000, 2_147_483_647) : 1000;
+        this.retryAt = Math.max(this.retryAt, Date.now() + delay);
+        if (attempt < 2 && delay <= 3000) continue;
+        throw new TelegramError('rate_limit', 429, delay);
       }
 
-      const res = await this.fetch(this._url(method), options);
-      const data = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
-
-      if (!data.ok) {
-        const desc = String(data.description || `HTTP ${res.status}`);
-        // Graceful fallback if Telegram rejects optional style field
-        if (
-          !multipart &&
-          payload?.reply_markup &&
-          /style|BUTTON_STYLE|can't parse reply keyboard/i.test(desc)
-        ) {
-          const fallbackPayload = {
-            ...payload,
-            reply_markup: stripStylesFromMarkup(payload.reply_markup),
-          };
-          return await this.call(method, fallbackPayload, { timeoutMs, multipart: false });
+      const desc = typeof data?.description === 'string' ? data.description : '';
+      if (code === 400 && method === 'editMessageText' && /message is not modified/i.test(desc)) return null;
+      if (code === 400 && !multipart && !strippedStyles && attempt < 2 &&
+          /style|can't parse reply keyboard/i.test(desc)) {
+        const markup = stripStylesFromMarkup(payload.reply_markup);
+        if (markup) {
+          strippedStyles = true;
+          payload = { ...payload, reply_markup: markup };
+          continue;
         }
-
-        const err = new Error(`Telegram API ${method} failed: ${desc}`);
-        err.code = data.error_code || res.status;
-        err.description = desc;
-        throw err;
       }
-      return data.result;
-    } finally {
-      clearTimeout(timer);
+      if (method === 'getMe' && attempt < 2 && (!res || code >= 500 || (res.ok && code < 400))) {
+        await this.wait(500 * (attempt + 1), undefined, { signal });
+        continue;
+      }
+      throw new TelegramError(
+        code === 409 ? 'conflict' : timeout.aborted ? 'timeout' : !res ? 'network' : 'api',
+        code
+      );
     }
   }
 
-  getMe() {
-    return this.call('getMe', {});
+  getMe({ signal } = {}) {
+    return this.call('getMe', {}, { signal });
   }
 
-  getUpdates({ offset = 0, timeout = 30, allowedUpdates = ['message', 'callback_query'] } = {}) {
-    return this.call(
+  async getUpdates({ offset = 0, timeout = 30, limit = 100, signal } = {}) {
+    const updates = await this.call(
       'getUpdates',
-      { offset, timeout, allowed_updates: allowedUpdates },
-      { timeoutMs: (timeout + 15) * 1000 }
+      { offset, timeout, limit, allowed_updates: ['message', 'callback_query'] },
+      { timeoutMs: (timeout + 15) * 1000, signal }
     );
+    if (!Array.isArray(updates)) throw new TelegramError('invalid_response');
+    return updates;
   }
 
-  sendMessage(chatId, text, extra = {}) {
-    const safeText = truncateHtmlSafe(text, 4000);
-    return this.call('sendMessage', {
+  async sendMessagePart(chatId, text, extra = {}) {
+    const result = await this.call('sendMessage', {
+      ...extra,
       chat_id: chatId,
-      text: safeText,
+      text,
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
-      ...extra,
     });
+    if (!Number.isSafeInteger(result?.message_id) || result.message_id <= 0) {
+      throw new TelegramError('invalid_response');
+    }
+    return result;
   }
 
-  async editMessageText(chatId, messageId, text, extra = {}) {
-    const safeText = truncateHtmlSafe(text, 4000);
-    try {
-      return await this.call('editMessageText', {
-        chat_id: chatId,
-        message_id: messageId,
-        text: safeText,
-        parse_mode: 'HTML',
-        link_preview_options: { is_disabled: true },
-        ...extra,
+  async sendMessage(chatId, text, extra = {}) {
+    const { reply_markup, ...options } = extra;
+    const parts = splitTelegramHtml(text);
+    let result;
+    for (const [i, part] of parts.entries()) {
+      result = await this.sendMessagePart(chatId, part, {
+        ...options,
+        ...(i === parts.length - 1 && reply_markup ? { reply_markup } : {}),
       });
-    } catch (err) {
-      if (/message is not modified/i.test(String(err.description || err.message))) {
-        return null;
-      }
-      throw err;
     }
+    return result;
+  }
+
+  editMessageText(chatId, messageId, text, extra = {}) {
+    return this.call('editMessageText', {
+      ...extra,
+      chat_id: chatId,
+      message_id: messageId,
+      text: truncateHtmlSafe(text),
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+    });
   }
 
   async deleteMessage(chatId, messageId) {
@@ -256,7 +282,7 @@ export class TelegramApi {
   async answerCallbackQuery(callbackQueryId, { text, showAlert = false } = {}) {
     try {
       const payload = { callback_query_id: callbackQueryId };
-      if (text) payload.text = String(text).slice(0, 190);
+      if (text) payload.text = stripInvisibleUnicode(text).slice(0, 190).replace(/[\uD800-\uDBFF]$/, '');
       if (showAlert) payload.show_alert = true;
       return await this.call('answerCallbackQuery', payload);
     } catch {
@@ -290,28 +316,28 @@ export class TelegramApi {
     }
   }
 
-  setMyCommands(commands) {
-    return this.call('setMyCommands', { commands });
+  setMyCommands(commands, signal) {
+    return this.call('setMyCommands', { commands }, { signal });
   }
 
-  setChatMenuButton(menuButton = { type: 'commands' }) {
-    return this.call('setChatMenuButton', { menu_button: menuButton });
+  setChatMenuButton(menuButton = { type: 'commands' }, signal) {
+    return this.call('setChatMenuButton', { menu_button: menuButton }, { signal });
   }
 
-  setMyDescription(description) {
-    return this.call('setMyDescription', { description });
+  setMyDescription(description, signal) {
+    return this.call('setMyDescription', { description }, { signal });
   }
 
-  setMyShortDescription(shortDescription) {
+  setMyShortDescription(shortDescription, signal) {
     return this.call('setMyShortDescription', { short_description: shortDescription });
   }
 
-  async setMyProfilePhoto(pngFilePath) {
+  async setMyProfilePhoto(pngFilePath, signal) {
     const buffer = fs.readFileSync(pngFilePath);
     const form = new FormData();
     form.append('photo', JSON.stringify({ type: 'static', photo: 'attach://avatar' }));
     form.append('avatar', new Blob([buffer], { type: 'image/png' }), 'avatar.png');
-    return this.call('setMyProfilePhoto', form, { multipart: true, timeoutMs: 30_000 });
+    return this.call('setMyProfilePhoto', form, { multipart: true, timeoutMs: 30_000, signal });
   }
 }
 
@@ -327,7 +353,7 @@ export const BOT_COMMANDS = [
   { command: 'settings', description: 'Расписание, тон и источники' },
 ];
 
-export async function setupBotProfile(api, avatarPath, logger = console) {
+export async function setupBotProfile(api, avatarPath, logger = console, signal) {
   const results = {
     commands: false,
     menuButton: false,
@@ -337,45 +363,45 @@ export async function setupBotProfile(api, avatarPath, logger = console) {
   };
 
   try {
-    await api.setMyCommands(BOT_COMMANDS);
+    await api.setMyCommands(BOT_COMMANDS, signal);
     results.commands = true;
-  } catch (err) {
-    logger.warn?.('[setup] setMyCommands failed:', err.message);
+  } catch {
+    logger.warn?.('[setup] setMyCommands failed:');
   }
 
   try {
-    await api.setChatMenuButton({ type: 'commands' });
+    await api.setChatMenuButton({ type: 'commands' }, signal);
     results.menuButton = true;
-  } catch (err) {
-    logger.warn?.('[setup] setChatMenuButton failed:', err.message);
+  } catch {
+    logger.warn?.('[setup] setChatMenuButton failed:');
   }
 
   try {
     await api.setMyDescription(
       'Командный центр SEO и аналитики для ToniVecherRadio (radio.tonivecher.online). ' +
         'Живой эфир, трафик из GA4 и Яндекс Метрики, поиск Google/Яндекс/Bing, Clarity, скорость PageSpeed, ' +
-        'автодайджесты и круглосуточный мониторинг сайта.'
+        'автодайджесты и круглосуточный мониторинг сайта.', signal
     );
     results.description = true;
-  } catch (err) {
-    logger.warn?.('[setup] setMyDescription failed:', err.message);
+  } catch {
+    logger.warn?.('[setup] setMyDescription failed:');
   }
 
   try {
     await api.setMyShortDescription(
-      'SEO, аналитика и мониторинг ToniVecherRadio 24/7'
+      'SEO, аналитика и мониторинг ToniVecherRadio 24/7', signal
     );
     results.shortDescription = true;
-  } catch (err) {
-    logger.warn?.('[setup] setMyShortDescription failed:', err.message);
+  } catch {
+    logger.warn?.('[setup] setMyShortDescription failed:');
   }
 
   if (avatarPath && fs.existsSync(avatarPath)) {
     try {
-      await api.setMyProfilePhoto(avatarPath);
+      await api.setMyProfilePhoto(avatarPath, signal);
       results.avatar = true;
-    } catch (err) {
-      logger.warn?.('[setup] setMyProfilePhoto skipped:', err.message);
+    } catch {
+      logger.warn?.('[setup] setMyProfilePhoto skipped:');
     }
   }
 

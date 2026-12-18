@@ -1,8 +1,11 @@
+import { finiteNumber } from '../reliability.mjs';
+
 async function yandexFetch(fetchImpl, url, token, timeoutMs = 15_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetchImpl(url, {
+      redirect: 'error',
       headers: {
         Authorization: `OAuth ${token}`,
         Accept: 'application/json',
@@ -10,16 +13,16 @@ async function yandexFetch(fetchImpl, url, token, timeoutMs = 15_000) {
       signal: controller.signal,
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      const msg = data?.message || data?.error_message || `HTTP ${res.status}`;
-      return { ok: false, status: res.status, error: msg, data };
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}`, data: null };
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, status: res.status, error: 'Некорректный ответ Яндекс API', data: null };
     }
     return { ok: true, status: res.status, data };
   } catch (err) {
     return {
       ok: false,
       status: 0,
-      error: err.name === 'AbortError' ? 'Таймаут Яндекс API' : err.message,
+      error: err.name === 'AbortError' ? 'Таймаут Яндекс API' : 'Ошибка запроса Яндекс API',
       data: null,
     };
   } finally {
@@ -29,8 +32,8 @@ async function yandexFetch(fetchImpl, url, token, timeoutMs = 15_000) {
 
 function periodToYandexDate1(period) {
   if (period === '1d') return 'yesterday';
-  if (period === '30d') return '30daysAgo';
-  return '7daysAgo';
+  if (period === '30d') return '29daysAgo';
+  return '6daysAgo';
 }
 
 export async function collectYandexMetrika(
@@ -45,14 +48,14 @@ export async function collectYandexMetrika(
     return { status: 'not_configured', reason: 'Не задан YANDEX_METRIKA_ID' };
   }
 
-  const cacheKey = `ym:${config.yandexMetrikaId}:${period}`;
+  const cacheKey = `ym:${config.yandexMetrikaId}:v2:${period}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
   }
 
   const date1 = periodToYandexDate1(period);
-  const date2 = 'today';
+  const date2 = period === '1d' ? 'yesterday' : 'today';
   const id = encodeURIComponent(config.yandexMetrikaId);
 
   const summaryUrl =
@@ -83,7 +86,10 @@ export async function collectYandexMetrika(
     return { status: 'error', reason: summaryRes.error };
   }
 
-  const totals = summaryRes.data?.totals || [0, 0, 0, 0, 0];
+  const totals = summaryRes.data?.totals;
+  if (!Array.isArray(totals) || totals.length < 5) {
+    return { status: 'error', reason: 'В ответе Метрики нет итогов' };
+  }
 
   // Fetch reaches for up to 8 configured counter goals
   let goals = [];
@@ -100,7 +106,7 @@ export async function collectYandexMetrika(
     goals = rawGoals.map((g, idx) => ({
       id: g.id,
       name: g.name,
-      reaches: Number(goalTotals[idx] || 0),
+      reaches: goalsStatRes.ok ? finiteNumber(goalTotals[idx], null) : null,
     }));
   }
 
@@ -109,20 +115,20 @@ export async function collectYandexMetrika(
     period,
     fetchedAt: Date.now(),
     summary: {
-      visits: Number(totals[0] || 0),
-      users: Number(totals[1] || 0),
-      bounceRate: Number(totals[2] || 0),
-      pageDepth: Number(totals[3] || 0),
-      avgDurationSec: Number(totals[4] || 0),
+      visits: finiteNumber(totals[0]),
+      users: finiteNumber(totals[1]),
+      bounceRate: finiteNumber(totals[2]),
+      pageDepth: finiteNumber(totals[3]),
+      avgDurationSec: finiteNumber(totals[4]),
     },
-    sources: (sourcesRes.data?.data || []).map((row) => ({
+    sources: (Array.isArray(sourcesRes.data?.data) ? sourcesRes.data.data : []).map((row) => ({
       name: row.dimensions?.[0]?.name || 'Другое',
-      visits: Number(row.metrics?.[0] || 0),
-      users: Number(row.metrics?.[1] || 0),
+      visits: finiteNumber(row.metrics?.[0]),
+      users: finiteNumber(row.metrics?.[1]),
     })),
-    devices: (devicesRes.data?.data || []).map((row) => ({
+    devices: (Array.isArray(devicesRes.data?.data) ? devicesRes.data.data : []).map((row) => ({
       name: row.dimensions?.[0]?.name || 'Другое',
-      visits: Number(row.metrics?.[0] || 0),
+      visits: finiteNumber(row.metrics?.[0]),
     })),
     goals,
     fromCache: false,
@@ -142,7 +148,8 @@ export async function collectYandexWebmaster(
     return { status: 'not_configured', reason: 'Не задан YANDEX_OAUTH_TOKEN' };
   }
 
-  const cacheKey = `yw:${config.yandexWebmasterHost}`;
+  if (!config.yandexWebmasterHost) return { status: 'not_configured', reason: 'Не задан YANDEX_WEBMASTER_HOST' };
+  const cacheKey = `yw:v2:${config.yandexWebmasterHost}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -167,7 +174,7 @@ export async function collectYandexWebmaster(
   ]);
 
   if (!summaryRes.ok) {
-    if (/scope|COMMON|403/i.test(String(summaryRes.error || ''))) {
+    if (summaryRes.status === 403) {
       const hostsRes = await yandexFetch(
         fetchImpl,
         `https://api.webmaster.yandex.net/v4/user/${userId}/hosts`,
@@ -199,7 +206,10 @@ export async function collectYandexWebmaster(
     return { status: 'error', reason: summaryRes.error };
   }
 
-  const s = summaryRes.data || {};
+  const s = summaryRes.data;
+  if (!['sqi', 'searchable_pages_count', 'excluded_pages_count'].some((key) => key in s)) {
+    return { status: 'error', reason: 'В ответе Вебмастера нет итогов' };
+  }
   const rawProblems = diagRes.ok && diagRes.data?.problems ? diagRes.data.problems : {};
   const activeProblems = Object.entries(rawProblems)
     .filter(([, v]) => v && v.state === 'PRESENT')
@@ -212,11 +222,12 @@ export async function collectYandexWebmaster(
   const result = {
     status: 'ok',
     fetchedAt: Date.now(),
-    sqi: Number(s.sqi || 0),
-    searchablePages: Number(s.searchable_pages_count || 0),
-    excludedPages: Number(s.excluded_pages_count || 0),
+    sqi: finiteNumber(s.sqi),
+    searchablePages: finiteNumber(s.searchable_pages_count),
+    excludedPages: finiteNumber(s.excluded_pages_count),
     siteProblems: s.site_problems || {},
     activeProblems,
+    diagnosticsAvailable: diagRes.ok,
     fromCache: false,
   };
 

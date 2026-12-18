@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { finiteNumber } from '../reliability.mjs';
 
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_SCOPES = [
@@ -20,7 +21,7 @@ const FUNNEL_EVENTS = [
   'language_switch',
 ];
 
-const tokenMemoryCache = new Map();
+const tokenMemoryCache = new WeakMap();
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
@@ -64,7 +65,7 @@ function readServiceAccount(jsonPath) {
     return { status: 'not_configured', reason: 'Не указан GOOGLE_SA_JSON_PATH' };
   }
   if (!fs.existsSync(jsonPath)) {
-    return { status: 'not_configured', reason: `Файл ключа Google SA не найден: ${jsonPath}` };
+    return { status: 'not_configured', reason: 'Файл ключа Google SA не найден' };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
@@ -72,96 +73,104 @@ function readServiceAccount(jsonPath) {
       return { status: 'error', reason: 'В Google SA JSON нет client_email или private_key' };
     }
     return { status: 'ok', sa: parsed };
-  } catch (err) {
-    return { status: 'error', reason: `Не удалось прочитать Google SA JSON: ${err.message}` };
+  } catch {
+    return { status: 'error', reason: 'Не удалось прочитать Google SA JSON' };
   }
 }
 
 export async function getGoogleAccessToken(config, { fetchImpl = globalThis.fetch } = {}) {
-  const saResult = readServiceAccount(config.googleSaJsonPath);
-  if (saResult.status !== 'ok') {
-    return saResult;
+  let cache = tokenMemoryCache.get(config);
+  if (!cache) {
+    cache = {};
+    tokenMemoryCache.set(config, cache);
   }
+  if (cache.expiresAt > Date.now()) return { status: 'ok', token: cache.token };
+  cache.inFlight ??= requestAccessToken(config, fetchImpl, cache).finally(() => { cache.inFlight = null; });
+  return cache.inFlight;
+}
 
-  const cacheKey = `${saResult.sa.client_email}:${config.googleSaJsonPath}`;
-  const cached = tokenMemoryCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now() + 60_000) {
-    return { status: 'ok', token: cached.token };
-  }
-
-  const assertion = signGoogleJwt(saResult.sa, GOOGLE_SCOPES);
-  const body = new URLSearchParams({
-    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-    assertion,
-  });
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
+async function requestAccessToken(config, fetchImpl, cache) {
+  const started = Date.now();
   try {
-    const res = await fetchImpl(saResult.sa.token_uri || GOOGLE_TOKEN_URL, {
+    const saResult = readServiceAccount(config.googleSaJsonPath);
+    if (saResult.status !== 'ok') return saResult;
+    const assertion = signGoogleJwt({ ...saResult.sa, token_uri: GOOGLE_TOKEN_URL });
+    const res = await fetchImpl(GOOGLE_TOKEN_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      signal: controller.signal,
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }).toString(),
+      signal: AbortSignal.timeout(12_000),
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.access_token) {
-      return {
-        status: 'error',
-        reason: data?.error_description || data?.error || `OAuth HTTP ${res.status}`,
-      };
+    if (!res.ok) return { status: 'error', reason: `OAuth HTTP ${res.status}` };
+    const seconds = Number(data?.expires_in);
+    if (typeof data?.access_token !== 'string' || !data.access_token ||
+        !Number.isSafeInteger(seconds) || seconds <= 0) {
+      return { status: 'error', reason: 'Некорректный ответ Google OAuth' };
     }
-    // Cache access token for 50 minutes
-    tokenMemoryCache.set(cacheKey, {
-      token: data.access_token,
-      expiresAt: Date.now() + 50 * 60 * 1000,
-    });
-    return { status: 'ok', token: data.access_token };
-  } catch (err) {
+    cache.token = data.access_token;
+    cache.expiresAt = started + (seconds - Math.min(60, seconds * 0.1)) * 1000;
+    return { status: 'ok', token: cache.token };
+  } catch (error) {
     return {
       status: 'error',
-      reason: err.name === 'AbortError' ? 'Таймаут Google OAuth' : err.message,
+      reason: error.name === 'TimeoutError' ? 'Таймаут Google OAuth' : 'Не удалось получить токен Google OAuth',
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-async function googleApiFetch(fetchImpl, url, token, { method = 'GET', body } = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
+async function googleApiFetch(config, fetchImpl, url, token, options) {
+  const result = await requestGoogleApi(fetchImpl, url, token, options);
+  if (result.status !== 401) return result;
+  const cache = tokenMemoryCache.get(config);
+  if (cache?.token === token) cache.expiresAt = 0;
+  const refreshed = await getGoogleAccessToken(config, { fetchImpl });
+  if (refreshed.status !== 'ok') return { ...result, error: refreshed.reason };
+  const retry = await requestGoogleApi(fetchImpl, url, refreshed.token, options);
+  if (retry.status === 401 && cache?.token === refreshed.token) cache.expiresAt = 0;
+  return retry;
+}
+
+async function requestGoogleApi(fetchImpl, url, token, { method = 'GET', body } = {}) {
   try {
     const res = await fetchImpl(url, {
       method,
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${token}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
+      signal: AbortSignal.timeout(15_000),
     });
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}`, data: null };
     const data = await res.json().catch(() => null);
-    if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status}`;
-      return { ok: false, status: res.status, error: msg, data };
+    if (!data || typeof data !== 'object' || Array.isArray(data) ||
+        (data.rows !== undefined && (!Array.isArray(data.rows) || data.rows.some((row) => !row || typeof row !== 'object'))) ||
+        (data.sitemap !== undefined && !Array.isArray(data.sitemap)) ||
+        (url.startsWith('https://analyticsdata.googleapis.com/') &&
+          !Array.isArray(data.metricHeaders) && !Array.isArray(data.rows))) {
+      return { ok: false, malformed: true, status: res.status, error: 'Некорректный ответ Google API', data: null };
     }
     return { ok: true, status: res.status, data };
-  } catch (err) {
+  } catch (error) {
     return {
       ok: false,
       status: 0,
-      error: err.name === 'AbortError' ? 'Таймаут Google API' : err.message,
+      error: error.name === 'TimeoutError' ? 'Таймаут Google API' : 'Ошибка запроса Google API',
       data: null,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
 function periodToGa4StartDate(period) {
-  if (period === '1d') return '1daysAgo';
-  if (period === '30d') return '30daysAgo';
-  return '7daysAgo';
+  if (period === '1d') return 'yesterday';
+  if (period === '30d') return '29daysAgo';
+  return '6daysAgo';
 }
 
 function parseMetricNumber(row, index) {
@@ -182,11 +191,11 @@ export async function collectGa4Realtime(config, { fetchImpl = globalThis.fetch 
   )}:runRealtimeReport`;
 
   const [totalsRes, eventsRes, countriesRes] = await Promise.all([
-    googleApiFetch(fetchImpl, base, auth.token, {
+    googleApiFetch(config, fetchImpl, base, auth.token, {
       method: 'POST',
       body: { metrics: [{ name: 'activeUsers' }, { name: 'eventCount' }] },
     }),
-    googleApiFetch(fetchImpl, base, auth.token, {
+    googleApiFetch(config, fetchImpl, base, auth.token, {
       method: 'POST',
       body: {
         dimensions: [{ name: 'eventName' }],
@@ -194,7 +203,7 @@ export async function collectGa4Realtime(config, { fetchImpl = globalThis.fetch 
         limit: 8,
       },
     }),
-    googleApiFetch(fetchImpl, base, auth.token, {
+    googleApiFetch(config, fetchImpl, base, auth.token, {
       method: 'POST',
       body: {
         dimensions: [{ name: 'country' }],
@@ -234,7 +243,7 @@ export async function collectGa4Report(
     return { status: 'not_configured', reason: 'Не указан GA4_PROPERTY_ID' };
   }
 
-  const cacheKey = `ga4:${config.ga4PropertyId}:${period}`;
+  const cacheKey = `ga4:${config.ga4PropertyId}:v2:${period}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -246,7 +255,7 @@ export async function collectGa4Report(
   const url = `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(
     config.ga4PropertyId
   )}:runReport`;
-  const dateRanges = [{ startDate: periodToGa4StartDate(period), endDate: 'today' }];
+  const dateRanges = [{ startDate: periodToGa4StartDate(period), endDate: period === '1d' ? 'yesterday' : 'today' }];
 
   const [
     summaryRes,
@@ -257,7 +266,7 @@ export async function collectGa4Report(
     viewsRes,
     presetsRes,
   ] = await Promise.all([
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -271,7 +280,7 @@ export async function collectGa4Report(
         ],
       },
     }),
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -286,7 +295,7 @@ export async function collectGa4Report(
         limit: 20,
       },
     }),
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -296,7 +305,7 @@ export async function collectGa4Report(
         limit: 6,
       },
     }),
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -307,7 +316,7 @@ export async function collectGa4Report(
       },
     }),
     // Custom dimensions — may fail independently if not yet registered in GA4 Admin
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -317,7 +326,7 @@ export async function collectGa4Report(
         limit: 8,
       },
     }),
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -327,7 +336,7 @@ export async function collectGa4Report(
         limit: 8,
       },
     }),
-    googleApiFetch(fetchImpl, url, auth.token, {
+    googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
         dateRanges,
@@ -345,7 +354,7 @@ export async function collectGa4Report(
 
   const row = summaryRes.data?.rows?.[0];
   const funnel = {};
-  for (const ev of FUNNEL_EVENTS) funnel[ev] = 0;
+  for (const ev of FUNNEL_EVENTS) funnel[ev] = eventsRes.ok ? 0 : null;
   for (const r of eventsRes.data?.rows || []) {
     const name = r.dimensionValues?.[0]?.value;
     if (name) funnel[name] = parseMetricNumber(r, 0);
@@ -392,14 +401,15 @@ export async function collectGa4Report(
     fromCache: false,
   };
 
-  if (db) {
+  const responses = [summaryRes, eventsRes, countriesRes, sourcesRes, channelsRes, viewsRes, presetsRes];
+  if (db && responses.every((response) => !response.malformed)) {
     db.setCache(cacheKey, result, 300);
   }
   return result;
 }
 
-function formatDateIso(daysAgo) {
-  const d = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
+function formatDateIso(daysAgo, today) {
+  const d = new Date(today - daysAgo * 86400_000);
   return d.toISOString().slice(0, 10);
 }
 
@@ -412,7 +422,7 @@ export async function collectGscReport(
     return { status: 'not_configured', reason: 'Не указан GSC_SITE_URL' };
   }
 
-  const cacheKey = `gsc:${config.gscSiteUrl}:${period}`;
+  const cacheKey = `gsc:${config.gscSiteUrl}:v2:${period}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -422,28 +432,29 @@ export async function collectGscReport(
   if (auth.status !== 'ok') return auth;
 
   const days = period === '7d' ? 7 : 28;
-  // GSC has a ~2 day lag, query up to today (API returns latest available)
-  const startDate = formatDateIso(days + 1);
-  const endDate = formatDateIso(1);
+  const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' }).format();
+  const today = Date.parse(`${localDate}T00:00:00Z`);
+  const startDate = formatDateIso(days, today);
+  const endDate = formatDateIso(1, today);
 
   const encodedSite = encodeURIComponent(config.gscSiteUrl);
   const queryUrl = `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodedSite}/searchAnalytics/query`;
   const sitemapsUrl = `https://searchconsole.googleapis.com/webmasters/v3/sites/${encodedSite}/sitemaps`;
 
   const [totalsRes, queriesRes, pagesRes, sitemapsRes] = await Promise.all([
-    googleApiFetch(fetchImpl, queryUrl, auth.token, {
+    googleApiFetch(config, fetchImpl, queryUrl, auth.token, {
       method: 'POST',
       body: { startDate, endDate },
     }),
-    googleApiFetch(fetchImpl, queryUrl, auth.token, {
+    googleApiFetch(config, fetchImpl, queryUrl, auth.token, {
       method: 'POST',
       body: { startDate, endDate, dimensions: ['query'], rowLimit: 10 },
     }),
-    googleApiFetch(fetchImpl, queryUrl, auth.token, {
+    googleApiFetch(config, fetchImpl, queryUrl, auth.token, {
       method: 'POST',
       body: { startDate, endDate, dimensions: ['page'], rowLimit: 5 },
     }),
-    googleApiFetch(fetchImpl, sitemapsUrl, auth.token),
+    googleApiFetch(config, fetchImpl, sitemapsUrl, auth.token),
   ]);
 
   if (!totalsRes.ok) {
@@ -457,24 +468,25 @@ export async function collectGscReport(
     range: { startDate, endDate },
     fetchedAt: Date.now(),
     totals: {
-      clicks: Number(totalRow.clicks || 0),
-      impressions: Number(totalRow.impressions || 0),
-      ctr: Number(totalRow.ctr || 0),
-      position: Number(totalRow.position || 0),
+      clicks: finiteNumber(totalRow.clicks),
+      impressions: finiteNumber(totalRow.impressions),
+      ctr: finiteNumber(totalRow.ctr),
+      position: finiteNumber(totalRow.position),
     },
+    queriesAvailable: queriesRes.ok,
     topQueries: (queriesRes.data?.rows || []).map((r) => ({
       query: r.keys?.[0] || '',
-      clicks: Number(r.clicks || 0),
-      impressions: Number(r.impressions || 0),
-      ctr: Number(r.ctr || 0),
-      position: Number(r.position || 0),
+      clicks: finiteNumber(r.clicks),
+      impressions: finiteNumber(r.impressions),
+      ctr: finiteNumber(r.ctr),
+      position: finiteNumber(r.position),
     })),
     topPages: (pagesRes.data?.rows || []).map((r) => ({
       page: r.keys?.[0] || '',
-      clicks: Number(r.clicks || 0),
-      impressions: Number(r.impressions || 0),
-      ctr: Number(r.ctr || 0),
-      position: Number(r.position || 0),
+      clicks: finiteNumber(r.clicks),
+      impressions: finiteNumber(r.impressions),
+      ctr: finiteNumber(r.ctr),
+      position: finiteNumber(r.position),
     })),
     sitemaps: (sitemapsRes.data?.sitemap || []).map((s) => {
       const webContent = Array.isArray(s.contents)
@@ -485,8 +497,8 @@ export async function collectGscReport(
         lastSubmitted: s.lastSubmitted || null,
         lastDownloaded: s.lastDownloaded || null,
         isPending: Boolean(s.isPending),
-        warnings: Number(s.warnings || 0),
-        errors: Number(s.errors || 0),
+        warnings: finiteNumber(s.warnings),
+        errors: finiteNumber(s.errors),
         submitted: Number(webContent?.submitted || 0),
         indexed: Number(webContent?.indexed || 0),
       };
@@ -494,7 +506,7 @@ export async function collectGscReport(
     fromCache: false,
   };
 
-  if (db) {
+  if (db && [totalsRes, queriesRes, pagesRes, sitemapsRes].every((response) => response.ok)) {
     db.setCache(cacheKey, result, 600);
   }
   return result;
