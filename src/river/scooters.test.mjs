@@ -188,3 +188,75 @@ test('pause, seeks, rebase and teardown update only bounded world-space buffers'
   assert.equal(freed.size,resources.size);
   assert.equal(scene.children.length,0);
 });
+
+test('foam breaks at both flight boundaries and the landing spray stays near the contact', () => {
+  const { u } = illumination(0);
+  const scene = new Scene();
+  const scooters = createScooters(scene, u);
+  const camera = new PerspectiveCamera(49, 16 / 9, .95, 4500);
+  const root = scene.getObjectByName('Liner water scooters');
+  u.waterY.value = water;
+  function draw(t, ambient = t, origin = 0) {
+    const s = voyage(run, t, 16 / 9, 0, ambient, water);
+    u.time.value = ambient;
+    u.origin.value = origin;
+    camera.position.set(s.cameraX - origin, s.eye, s.cameraZ);
+    camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+    camera.updateMatrixWorld(true);
+    scooters.update(s, camera, 720);
+  }
+
+  for (const cue of course.events.filter(({ at }) => at === 82 || at === 113)) {
+    const { id, at, land } = cue;
+    const wake = root.getObjectByName('Watercraft world wake ' + (id + 1)).geometry;
+    const spray = root.getObjectByName('Watercraft bow, jet and landing spray ' + (id + 1));
+    const { position, drop } = spray.geometry.attributes;
+    const hit = state(id, land);
+    function nearImpact() {
+      const points = [];
+      for (let i = 0; i < spray.geometry.drawRange.count; i++) {
+        const dx = position.getX(i) + u.origin.value - hit.x;
+        const dz = position.getZ(i) - hit.z;
+        const height = position.getY(i) - water - hit.water;
+        if (Math.abs(dx * hit.nx + dz * hit.nz) < 3.5 && height > .28 && drop.getY(i) > .05) {
+          points.push({ height, side: dx * hit.nz - dz * hit.nx, mist: drop.getW(i) < 0 });
+        }
+      }
+      return points;
+    }
+
+    draw(land - .075);
+    assert.equal(nearImpact().length, 0);
+    draw(land + .37);
+    const { wakeData } = wake.attributes;
+    const verts = (wake.drawRange.count / 36 + 1) * 7;
+    const stamps = [];
+    for (let i = 0; i < verts; i += 7) {
+      const t = wakeData.getW(i);
+      if (t >= at - .00001 && t <= land + .00001) {
+        stamps.push(t);
+        assert.equal(wakeData.getZ(i), 0);
+      }
+    }
+    near(Math.min(...stamps), at, .00001);
+    near(Math.max(...stamps), land, .00001);
+    assert(wakeData.getZ(0) > 0);
+    const burst = nearImpact();
+    assert(burst.length > 35 && burst.some(point => point.mist) && burst.some(point => !point.mist));
+    assert(burst.some(point => point.side > 2) && burst.some(point => point.side < -2));
+    const snapshot = position.array.slice(0, spray.geometry.drawRange.count * 3);
+    const version = position.version;
+    draw(land + .37, land + 5);
+    assert.equal(position.version, version);
+    draw(land + .37, land + 5, 3200);
+    assert.equal(spray.geometry.drawRange.count * 3, snapshot.length);
+    for (let i = 0; i < snapshot.length; i++) {
+      near(position.array[i] + (i % 3 === 0 ? 3200 : 0), snapshot[i], .0005);
+    }
+    draw(land + 1.65);
+    assert.equal(nearImpact().length, 0);
+    draw(land + .37);
+    assert.deepEqual(position.array.slice(0, spray.geometry.drawRange.count * 3), snapshot);
+  }
+  scooters.dispose();
+});

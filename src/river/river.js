@@ -72,6 +72,22 @@ export const scooterSurface = `
   }
 `;
 
+export const scooterWakeMap = { width: 640, height: 384, spanX: 180, spanZ: 106 };
+export const scooterWakeNoise = `
+  float skiCells(vec2 p){
+    // Both cells sharing a corner must hash the same lattice coordinate.
+    uvec2 i=uvec2(ivec2(floor(p)));
+    uvec4 h=uvec4(i.x,i.x+1u,i.x,i.x+1u)*1597334677u+
+      uvec4(i.y,i.y,i.y+1u,i.y+1u)*3812015801u;
+    h=(h^(h>>16u))*2246822519u;
+    h=(h^(h>>13u))*3266489917u;
+    vec4 k=vec4((h^(h>>16u))>>8u)/16777216.;
+    vec2 f=fract(p);
+    vec2 v=f*f*(3.-2.*f);
+    return mix(mix(k.x,k.y,v.x),mix(k.z,k.w,v.x),v.y);
+  }
+`;
+
 export function scooterWaterUniforms() {
   return {
     skiCrests: { value: [new T.Vector4(), new T.Vector4()] },
@@ -131,11 +147,20 @@ const fragmentShader = `
   ${shipSurface}
   ${shipWash}
   float sq(float x){return x*x;}
-  float skiCells(vec2 p){
-    vec2 i=floor(p),f=fract(p);
-    vec2 v=f*f*(3.-2.*f);
-    vec4 k=fract(sin(dot(i,vec2(17.31,97.33))+vec4(0.,17.31,97.33,114.64))*4273.81);
-    return mix(mix(k.x,k.y,v.x),mix(k.z,k.w,v.x),v.y);
+  ${scooterWakeNoise}
+  const vec2 skiTexel=1./vec2(${scooterWakeMap.width}.,${scooterWakeMap.height}.);
+  vec2 skiFoam(vec2 uv){
+    // Cubic B-spline, pairing each two weights into one hardware bilinear tap.
+    vec2 grid=uv/skiTexel-.5;
+    vec2 f=fract(grid), g=1.-f, f2=f*f, f3=f*f2;
+    vec2 w0=g*g*g/6., w3=f3/6.;
+    vec2 w1=(4.-6.*f2+3.*f3)/6., w2=1.-w0-w1-w3;
+    vec2 a=w0+w1, b=w2+w3;
+    vec2 center=(floor(grid)+.5)*skiTexel;
+    vec2 lo=center+(-1.+w1/a)*skiTexel, hi=center+(1.+w3/b)*skiTexel;
+    return mix(
+      a.x*texture2D(skiWake,lo).rg+b.x*texture2D(skiWake,vec2(hi.x,lo.y)).rg,
+      a.x*texture2D(skiWake,vec2(lo.x,hi.y)).rg+b.x*texture2D(skiWake,hi).rg,b.y);
   }
   float wake(vec2 point,float phase,float speed,float lane,float foam){
     float stern=cameraPosition.x+mod(time*speed+phase+122.-bank,1664.)-832.;
@@ -171,20 +196,25 @@ const fragmentShader = `
     float spray=0.;
     float skiShadow=0.;
     if(skiWakeActive>0.){
-      vec2 uv=(p-skiWakeCenter)/vec2(180.,-106.)+.5;
-      if(all(greaterThan(uv,vec2(.004))) && all(lessThan(uv,vec2(.996)))){
-        vec2 wet=texture2D(skiWake,uv).rg;
-        if(wet.r>.002){
-          vec2 world=p+vec2(origin,0.);
-          float cloud=skiCells(world*4.2);
-          float grains=skiCells(world*19.+vec2(cloud*1.6));
-          float focus=1.-smoothstep(.2,.8,max(length(dFdx(world)),length(dFdy(world)))*10.);
-          float cell=smoothstep(.22,.78,.56*cloud+.38*mix(.5,grains,focus)+.17*wet.r);
-          spray+=wet.r*(.39+1.23*cell);
-          vec2 offset=vec2(1./640.,1./384.);
-          vec2 slope=vec2(texture2D(skiWake,uv+vec2(offset.x,0.)).g,
-            texture2D(skiWake,uv+vec2(0.,offset.y)).g)-wet.g;
-          ripple+=slope*5.2;
+      vec2 uv=(p-skiWakeCenter)/vec2(${scooterWakeMap.spanX}.,-${scooterWakeMap.spanZ}.)+.5;
+      vec2 world=p+vec2(origin,0.);
+      float footprint=max(length(dFdx(world)),length(dFdy(world)));
+      vec2 margin=min(uv,1.-uv);
+      if(all(greaterThan(margin,2.*skiTexel))){
+        vec2 probe=texture2D(skiWake,uv).rg;
+        if(max(probe.r,probe.g)>.0){
+          vec2 wet=skiFoam(uv);
+          vec2 noiseAt=mat2(.81,.59,-.59,.81)*(world-vec2(.12*time,.075*time));
+          float drift=skiCells(noiseAt*.93);
+          float patches=skiCells(noiseAt*3.1+vec2(1.7,-2.1)*drift);
+          float focus=1.-smoothstep(.025,.12,footprint);
+          float grain=mix(.5,skiCells(noiseAt*12.7+vec2(patches*1.4)),focus);
+          float coverage=smoothstep(.23,.77,.46*patches+.25*drift+.30*grain+.17*wet.r);
+          float edgeFade=smoothstep(2.,7.,min(margin.x/skiTexel.x,margin.y/skiTexel.y));
+          float mask=edgeFade*smoothstep(0.,.027,max(probe.r,probe.g));
+          spray+=mask*wet.r*(.18+1.10*coverage);
+          vec2 turbulence=vec2(patches-drift,drift-.5);
+          ripple+=mask*wet.g*(1.9*waves*axes+2.7*turbulence);
         }
       }
     }
