@@ -1,5 +1,6 @@
 import { Euler, Matrix4, Quaternion, Vector3, MathUtils } from 'three';
 import { forearmRoll } from './gesture.js';
+import { danceHands } from './danceHands.js';
 
 const { euclideanModulo } = MathUtils;
 const tau = Math.PI * 2;
@@ -14,6 +15,11 @@ export function partyMotion(bind) {
   );
   const lengths = rest.map((v, i) => (i === 0 ? 0 : v.distanceTo(rest[i - 1])));
   const softenRoll = forearmRoll(bind);
+  const poseHands = danceHands(rest, place);
+  const elbowPlanes = [11, 24].map((upper) => {
+    const humerus = new Vector3().subVectors(rest[upper + 1], rest[upper]).normalize();
+    return new Vector3().crossVectors(humerus, new Vector3().subVectors(rest[upper + 2], rest[upper + 1])).normalize();
+  });
   const origin = new Vector3(),
     reach = new Vector3(),
     pole = new Vector3(),
@@ -145,28 +151,26 @@ export function partyMotion(bind) {
       0.115 * wave,
       0.104 * wave * (0.51 + lift) * kick
     );
-    if (!lift) return softenRoll(rig);
     const clap = mode === 1;
     const both = clap || mode === 2 || mode === 3;
     const leader = index % 2 ? 1 : -1;
+    const close = 0.5 + 0.5 * Math.cos(tau * (beat + beatOffset) - 0.31);
     for (let side = 1; side >= -1; side -= 2) {
-      if (!both && side !== leader) continue;
       const upper = side === 1 ? 11 : 24;
       const swing = side === leader ? pulse : -pulse;
       const up = mode === 3 ? 2.11 : 2.29;
-      const close = 0.5 + 0.5 * Math.cos(tau * (beat + beatOffset) - 0.31);
-      const drive = lift * kick;
-      at(rig, upper, pivot);
-      q.setFromEuler(euler.set(
-        -drive * (clap ? 0.17 + 0.19 * close : 0.26 + 0.08 * swing),
-        -side * drive * (clap ? 0.39 * close : 0.119 * wave),
-        side * drive * (clap ? 2.06 + 0.33 * (1 - close) : up + 0.25 * swing),
-        'YXZ'
-      ));
-      turnArm(rig, upper, upper, pivot, q);
+      const drive = both || side === leader ? lift * kick : 0;
+      if (drive) {
+        at(rig, upper, pivot);
+        q.setFromEuler(euler.set(
+          -drive * (clap ? 0.17 + 0.19 * close : 0.26 + 0.08 * swing),
+          -side * drive * (clap ? 0.39 * close : 0.119 * wave),
+          side * drive * (clap ? 2.06 + 0.33 * (1 - close) : up + 0.25 * swing),
+          'YXZ'
+        ));
+        turnArm(rig, upper, upper, pivot, q);
+      }
 
-      // Curl along the captured bend plane. The cross product approaches
-      // zero as the elbow opens, which also removes the procedural curl.
       at(rig, upper, origin);
       at(rig, upper + 1, pivot);
       at(rig, upper + 2, end);
@@ -175,10 +179,28 @@ export function partyMotion(bind) {
       const bend = from.angleTo(to);
       const curl = drive * (clap ? -0.56 + 0.22 * close : -0.69 + 0.17 * swing);
       reach.crossVectors(from, to);
-      const flex = curl * MathUtils.smoothstep(reach.length(), 0.06, 0.29) *
+      const requested = curl * MathUtils.smoothstep(reach.length(), 0.06, 0.29) *
         (1 - MathUtils.smoothstep(bend, 1.72, 2.26));
-      q.setFromAxisAngle(reach.normalize(), flex);
-      turnArm(rig, upper, upper + 1, pivot, q);
+      // Brake before full extension. Add a small bend in the upper arm's own
+      // plane near straight, where the captured cross product loses direction.
+      // Combining rotation vectors keeps that correction continuous at zero.
+      const reserve = 0.83 * bend + 0.0001;
+      const flex = reserve * Math.tanh(requested / reserve);
+      const release = 0.5 + 0.5 * Math.sin(0.5 * Math.PI * beat + 0.27 * phase + side * 0.85);
+      const rebound = (0.18 + 0.16 * release) *
+        (1 - MathUtils.smootherstep(bend + flex, 0.025, 0.57));
+      reach.normalize().multiplyScalar(flex).addScaledVector(
+        goal.copy(elbowPlanes[side === 1 ? 0 : 1]).transformDirection(rig[upper]), rebound);
+      const correction = reach.length();
+      if (correction > 1e-8) {
+        q.setFromAxisAngle(reach.multiplyScalar(1 / correction), correction);
+        turnArm(rig, upper, upper + 1, pivot, q);
+      }
+      const handPhase = tau * (beat + beatOffset - 0.105) + side * 0.34;
+      const drag = -0.16 * kick * (0.35 + 0.65 * drive) * Math.cos(handPhase);
+      const relaxed = 1 - 0.48 * drive + 0.10 * release;
+      const gather = 0.50 + 0.29 * release + 0.21 * Math.sin(handPhase - 0.55) - 0.26 * drive;
+      poseHands(rig, side, relaxed, drag, gather, 1 - MathUtils.smoothstep(bend + flex, 0.15, 0.88));
     }
     softenRoll(rig);
   }

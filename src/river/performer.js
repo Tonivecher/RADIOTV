@@ -24,10 +24,29 @@ const styles = [
 const kit = (i) => styles[i % styles.length];
 const black = 0x181821,
   white = 0xf4eee2;
+const elbowY = -0.32;
+const forearmLength = 0.264;
+const wristY = elbowY - forearmLength;
+const knuckleY = -0.089;
+const palmWidth = 0.041;
+const digits = [-1, 1].map((side) =>
+  [0.046, 0.059, 0.065, 0.057, 0.048].map((length, i) => {
+    const thumb = i === 4;
+    const root = new V(0, thumb ? -0.054 : knuckleY, thumb ? 0.034 : (i - 1.5) * palmWidth / 2);
+    const direction = new V(0, -1, thumb ? 0.88 : (i - 1.5) * 0.09).normalize();
+    const middle = root.clone().addScaledVector(direction, 0.52 * length);
+    const axis = new V().crossVectors(direction, new V(-side, 0, thumb ? -0.77 : 0)).normalize();
+    return { root, direction, middle, axis, length };
+  })
+);
 const vertex = `
   attribute vec3 pigment;
   attribute float joint, finish, armSurface;
   uniform mat4 rig[16];
+  #ifdef DECK_HANDS
+    attribute vec3 digitSkin;
+    uniform mat4 digitRig[20];
+  #endif
   varying vec3 vN, vP, color, body;
   varying float gloss;
   void main(){
@@ -40,11 +59,32 @@ const vertex = `
       mat4 elbow=rig[shoulder+1], wrist=rig[shoulder+2];
       float bend=1.-smoothstep(-.390,-.247,position.y);
       float flex=1.-smoothstep(-.629,-.541,position.y);
+      #ifdef DECK_HANDS
+      // Transport the cross-section with the blended hinge while conserving
+      // its radius. Linear blends alone pinch the elbow at deeper bends.
+      vec3 centre=vec3(0.,position.y,0.);
+      vec3 radial=position-centre;
+      vec3 turned=mix(mat3(bone)*radial,mat3(elbow)*radial,bend);
+      p=mix(bone*vec4(centre,1.),elbow*vec4(centre+vec3(0.,.32,0.),1.),bend);
+      p.xyz+=turned*(length(radial)/max(.00001,length(turned)));
+      #else
       p=mix(p,elbow*vec4(position+vec3(0.,.32,0.),1.),bend);
+      #endif
       p=mix(p,wrist*vec4(position+vec3(0.,.584,0.),1.),flex);
       n=mix(n,mat3(elbow)*normal,bend);
       n=mix(n,mat3(wrist)*normal,flex);
     }
+    #ifdef DECK_HANDS
+    if(digitSkin.x>.5){
+      int digit=2*(int(digitSkin.x)-1);
+      mat4 first=digitRig[digit], second=digitRig[digit+1];
+      vec4 hand=vec4(position+vec3(0.,.584,0.),1.);
+      p=mix(bone*hand,first*hand,digitSkin.y);
+      p=mix(p,second*hand,digitSkin.z);
+      n=mix(n,mat3(first)*normal,digitSkin.y);
+      n=mix(n,mat3(second)*normal,digitSkin.z);
+    }
+    #endif
     vec4 world=modelMatrix*p;
     vP=world.xyz; body=p.xyz;
     vN=mat3(modelMatrix)*n;
@@ -96,7 +136,8 @@ function wardrobe(id, roof) {
     colors = [],
     joints = [],
     finishes = [],
-    arms = [];
+    arms = [],
+    digitSkin = [];
   function loft(j, c, rows, gloss = 0, n = 14, wrinkle = 0, arm = false) {
     const start = joints.length;
     for (let l = 0; l < rows.length; l++) {
@@ -106,11 +147,10 @@ function wardrobe(id, roof) {
         const t = (2 * pi * k) / n;
         const crease = wrinkle * (0.049 * sin(t * 5 + l * 0.68) + 0.026 * sin(9 * t - 1.6 * l));
         const light = 1 + crease * 0.65;
-        positions.push(
-          x + rx * cos(t) * (1 + crease),
-          y + crease * 0.094,
-          z + rz * sin(t) * (1 + crease)
-        );
+        const palm = arm && !roof && l < 4;
+        const across = palm ? 2 * Math.asin(sin(t)) / pi : sin(t);
+        const depth = palm ? Math.sign(cos(t)) * Math.sqrt(1 - across ** 4) : cos(t);
+        positions.push(x + rx * depth * (1 + crease), y + crease * 0.094, z + rz * across * (1 + crease));
         colors.push(
           ((pigment >> 16) / 255) * light,
           (((pigment >> 8) & 255) / 255) * light,
@@ -119,9 +159,11 @@ function wardrobe(id, roof) {
         joints.push(typeof j === 'function' ? j(y) : j);
         finishes.push(typeof gloss === 'function' ? gloss(y) : gloss);
         arms.push(Number(arm));
+        if (!roof) digitSkin.push(0, 0, 0);
         const a = start + l * n + k,
           b = start + l * n + ((k + 1) % n);
-        if (l) indices.push(a - n, a, b, b, b - n, a - n);
+        // The thumb branches from the side of the palm at this opening.
+        if (l && !(palm && l === 2 && k >= 2 && k < 6)) indices.push(a - n, a, b, b, b - n, a - n);
       }
     }
   }
@@ -132,6 +174,65 @@ function wardrobe(id, roof) {
       rows.push([y + h * sin(f), w * cos(f), d * cos(f), x, z]);
     }
     loft(j, c, rows, m, n);
+  }
+  function hand(j, side, start) {
+    const sideIndex = side === 1 ? 1 : 0;
+    const ring = Array.from({ length: 16 }, (_, k) => start + k);
+    const across = new V(), point = new V();
+    for (const [i, digit] of digits[sideIndex].entries()) {
+      const { root, direction, length } = digit;
+      const thumb = i === 4;
+      const base = [];
+      if (thumb) {
+        for (let k = 2; k <= 6; k++) base.push(start + 32 + k);
+        for (let k = 6; k >= 2; k--) base.push(start + 16 + k);
+      } else {
+        for (let k = 0; k <= 2; k++) base.push(ring[(12 + 2 * i + k) % 16]);
+        for (let k = 0; k <= 2; k++) {
+          const index = ring[10 - 2 * i + k];
+          if (index !== base.at(-1) && index !== base[0]) base.push(index);
+        }
+      }
+
+      // The first loop reuses palm vertices, including the edges shared by
+      // adjacent digits. Subsequent rings put the joints inside the surface.
+      const widthAxis = across.set(0, -direction.z, direction.y);
+      const contour = base.map((index) => {
+        point.fromArray(positions, 3 * index).sub(root);
+        point.y -= wristY;
+        const angle = Math.atan2(point.dot(widthAxis), point.x * 0.9);
+        return [cos(angle), sin(angle)];
+      });
+      function addVertex(point, progress) {
+        const index = joints.length;
+        positions.push(point.x, point.y + wristY, point.z);
+        colors.push((skin >> 16) / 255, ((skin >> 8) & 255) / 255, (skin & 255) / 255);
+        joints.push(j + 2);
+        finishes.push(1);
+        arms.push(0);
+        digitSkin.push(1 + 5 * sideIndex + i,
+          ease(progress / 0.25), ease((progress - 0.40) / 0.24));
+        return index;
+      }
+      const widths = thumb ? [0.0105, 0.010] : [0.0084, 0.0088 - 0.0007 * Math.abs(1.7 - i)];
+      let outer = base;
+      for (const [progress, radius] of [
+        [0.09, 1], [0.23, 0.99], [0.41, 0.91], [0.53, 0.91],
+        [0.65, 0.85], [0.82, 0.76], [0.94, 0.67], [0.99, 0.39],
+      ]) {
+        const inner = contour.map(([x, y]) => addVertex(point.copy(root)
+          .addScaledVector(direction, progress * length)
+          .addScaledVector(widthAxis, y * widths[1] * radius)
+          .setX(x * widths[0] * radius), progress));
+        for (let k = 0; k < inner.length; k++) {
+          const next = (k + 1) % inner.length;
+          indices.push(outer[k], outer[next], inner[k], outer[next], inner[next], inner[k]);
+        }
+        outer = inner;
+      }
+      const tip = addVertex(point.copy(root).addScaledVector(direction, length), 1);
+      for (let k = 0; k < outer.length; k++) indices.push(outer[k], outer[(k + 1) % outer.length], tip);
+    }
   }
   function band(j, c, y, w, d, h, z = 0, m = 0, x = 0) {
     loft(
@@ -397,14 +498,22 @@ function wardrobe(id, roof) {
     const cuff = femme ? -0.099 : -0.206;
     // The sleeve, elbow, wrist and palm share one loft in shoulder space.
     // Extra rings on either side of the hinges carry the skinning weights.
+    const armStart = joints.length;
     loft(
       j,
       (y) => y < cuff ? skin : shirt,
       [
-        [-0.675, 0.005, 0.023, -s * 0.009, 0.007],
-        [-0.667, 0.015, 0.033, -s * 0.007, 0.006],
-        [-0.638, 0.019, 0.037, -s * 0.003, 0.005],
-        [-0.609, 0.020, 0.032, 0, 0.003],
+        ...(roof ? [
+          [-0.675, 0.005, 0.023, -s * 0.009, 0.007],
+          [-0.667, 0.015, 0.033, -s * 0.007, 0.006],
+          [-0.638, 0.019, 0.037, -s * 0.003, 0.005],
+          [-0.609, 0.020, 0.032, 0, 0.003],
+        ] : [
+          [wristY + knuckleY, 0.012, palmWidth],
+          [-0.649, 0.017, 0.040, -s * 0.002],
+          [-0.625, 0.019, 0.036, -s * 0.002],
+          [-0.604, 0.019, 0.029],
+        ]),
         [-0.584, 0.022, 0.027],
         [-0.555, 0.025, 0.029],
         [-0.506, 0.032 * w, 0.036 * w],
@@ -428,7 +537,10 @@ function wardrobe(id, roof) {
       0,
       true
     );
-    // Taper curved digits from the palm instead of capping them with spheres.
+    if (!roof) {
+      hand(j, s, armStart);
+      continue;
+    }
     for (let k = 0; k < 4; k++) {
       const z = -0.02 + 0.018 * k;
       const length = [0.043, 0.059, 0.065, 0.057][k];
@@ -455,6 +567,7 @@ function wardrobe(id, roof) {
     ['armSurface', arms, 1],
   ])
     g.setAttribute(name, new T.Float32BufferAttribute(array, size));
+  if (!roof) g.setAttribute('digitSkin', new T.Float32BufferAttribute(digitSkin, 3));
   g.setIndex(indices);
   g.computeVertexNormals();
   g.boundingSphere = new T.Sphere(new V(0, 1.12, 0), 1.69);
@@ -511,7 +624,20 @@ function solveLeg(thigh, shin, side) {
   spin.setFromUnitVectors(axisY, pole.subVectors(b, knee).normalize());
   shin.makeRotationFromQuaternion(spin).setPosition(knee);
 }
-export function dancerPose(rig, id, beat, energy, accent = 0, { roof, role, seatHeight } = {}) {
+function poseDigits(matrices, side, palm, relaxed, gather) {
+  const set = digits[side];
+  for (let i = 0; i < set.length; i++) {
+    const { root, middle, axis } = set[i];
+    const base = matrices[10 * side + 2 * i];
+    const tip = matrices[10 * side + 2 * i + 1];
+    const thumb = i === 4;
+    base.makeRotationAxis(axis, relaxed * (thumb ? 0.30 : 0.11 + 0.045 * (3 - i)) + gather * 0.18);
+    base.setPosition(pole.copy(root).sub(knee.copy(root).applyMatrix4(base))).premultiply(palm);
+    tip.makeRotationAxis(axis, relaxed * (thumb ? 0.20 : 0.28 + 0.075 * (3 - i)) + gather * 0.22);
+    tip.setPosition(pole.copy(middle).sub(knee.copy(middle).applyMatrix4(tip))).premultiply(base);
+  }
+}
+export function dancerPose(rig, id, beat, energy, accent = 0, { roof, role, seatHeight, digitRig } = {}) {
   const cut = kit(id)[5],
     femme = roof || cut === 1 || cut === 3;
   const phase = id * 2.39;
@@ -607,30 +733,53 @@ export function dancerPose(rig, id, beat, energy, accent = 0, { roof, role, seat
       -reach,
       s * (roll + swing * 0.27 * cos(bar - 0.37))
     );
-    local(rig[j + 1], rig[j], 0, -0.32, 0, -s * 0.26, -(0.18 + 1.45 * Math.tanh(Math.max(0, elbow) / 1.45)), -s * 0.075);
+    if (roof || quiet) {
+      local(rig[j + 1], rig[j], 0, elbowY, 0, -s * 0.26, -(0.18 + 1.45 * Math.tanh(Math.max(0, elbow) / 1.45)), -s * 0.075);
+      local(rig[j + 2], rig[j + 1], 0, -forearmLength, 0,
+        0.14 * sin(bar + s - 0.37), -0.10 + 0.14 * cos(pulse - 1.85), s * 0.12 * sin(bar - 1.08));
+      if (digitRig) poseDigits(digitRig, i, rig[j + 2], 0.90, 0.31 + 0.14 * groove);
+      continue;
+    }
+
+    const extension = 1 - ease(elbow / 0.89);
+    const open = 0.5 + 0.5 * sin(bar * 0.45 + phase * 0.29 + s * 0.96);
+    const relaxed = 0.72 + 0.37 * open;
+    const flex = 0.5 * (elbow + Math.sqrt(elbow * elbow + 0.08 ** 2));
+    const bend = 0.16 + 1.36 * Math.tanh(flex / 1.36) + 0.14 * extension * relaxed;
+    local(rig[j + 1], rig[j], 0, elbowY, 0, -s * (0.17 + 0.07 * open), -bend, -s * 0.053);
+    // The wrist yields as the elbow reverses, with a delayed accent.
+    const lag = -0.21 * drive * cos(pulse - 2.25 + 0.35 * s) - 0.09 * sin(bar + s * 1.12 - 0.28);
     local(
       rig[j + 2],
       rig[j + 1],
       0,
-      -0.264,
+      -forearmLength,
       0,
-      0.14 * sin(bar + s - 0.37),
-      -0.10 + 0.14 * cos(pulse - 1.85),
-      s * 0.12 * sin(bar - 1.08)
+      0.17 * sin(bar * 0.68 + s - 0.69),
+      -0.09 - 0.19 * extension * relaxed + lag,
+      s * (0.10 + 0.12 * sin(bar - 1.08))
     );
+    if (digitRig) poseDigits(digitRig, i, rig[j + 2], relaxed,
+      0.32 + 0.25 * sin(pulse - 2.8 + s * 0.4) + 0.17 * open);
   }
 }
 export function performer(id, uniforms, { sharedGeometry, roof, role, seat } = {}) {
   const rig = Array.from({ length: 16 }, () => new M());
+  const digitRig = roof ? undefined : Array.from({ length: 20 }, () => new M());
   const material = new T.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,
-    uniforms: { ...uniforms, rig: { value: rig } },
+    defines: digitRig ? { DECK_HANDS: 1 } : {},
+    uniforms: {
+      ...uniforms,
+      rig: { value: rig },
+      ...(digitRig && { digitRig: { value: digitRig } }),
+    },
   });
   const mesh = new T.Mesh(sharedGeometry || wardrobe(id, roof), material);
   const feet = [new V(), new V()];
   const centre = new V();
-  const pose = { roof, role, seatHeight: undefined };
+  const pose = { roof, role, seatHeight: undefined, digitRig };
   if (roof) mesh.name = 'Roof dancer ' + (id + 1);
   return {
     mesh,
