@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { buildLiner } from './linerModel.js';
+import { buildLiner, deckGlazing } from './linerModel.js';
 import { deckParty } from './deck.js';
 import { lane, shipMotion } from './voyage.js';
 
@@ -8,10 +8,12 @@ const vertex = `
   attribute float kind;
   varying vec3 paint,N,P,local;
   varying float type;
+  varying vec2 surfaceUV;
   void main(){
     paint=base;
     type=kind;
     local=position;
+    surfaceUV=uv;
     P=(modelMatrix*vec4(position,1.)).xyz;
     N=mat3(modelMatrix)*normal;
     gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
@@ -19,8 +21,9 @@ const vertex = `
 const fragment = `
   varying vec3 paint,N,P,local;
   varying float type;
+  varying vec2 surfaceUV;
   uniform vec3 haze,zenith,sun,warm,disc,bands;
-  uniform float night,lamps,time;
+  uniform float night,lamps,time,waterY;
   float noise1(float x){return fract(sin(x*34.7)*367.61);}
   float rule(float x,float w){
     float aa=max(.00001,fwidth(x));
@@ -32,6 +35,7 @@ const fragment = `
   }
   const vec3 brass=vec3(1.,.64,.32);
   const vec3 blue=vec3(.17,.75,.91);
+  ${deckGlazing}
   void main(){
     vec3 n=normalize(N), eye=cameraPosition-P, v=normalize(eye);
     vec3 r=reflect(-v,n);
@@ -61,25 +65,8 @@ const fragment = `
     }else if(type<2.5){
       c=paint*(.86+.44*lamps+.16*level*inside);
     }else if(type<3.5){
-      float along=local.x+local.z;
-      float cell=floor(along*.49+1.6*floor(local.y/3.3));
-      float rand=noise1(cell);
-      float panes=fract(along*.49+1.6*floor(local.y/3.3));
-      float curtain=smoothstep(.63,.9,panes+.16*rand);
-      float bright=smoothstep(.28,.62,rand);
-      float interior=.51+.29*sin(local.y*1.94+rand*8.)+.23*cos(panes*6.28);
-      float floorY=mod(local.y-8.79,3.3);
-      float fixture=exp(-19.*abs(floorY-2.23)-9.*abs(panes-.57));
-      float shade=1.-.33*smoothstep(1.86,2.77,floorY);
-      float frame=1.-.59*rule(floorY-.84,.032)-.47*rule(panes-.52,.011);
-      vec3 room=brass*(.11+.78*bright)*(.63+.27*interior)*mix(.77,1.22,curtain);
-      room*=.85+.11*cos(local.y*3.3+1.2)+.052*sin(along*29.);
-      c=paint*.21+room*(.09+lamps*.89)+sky*(.24+.56*fresnel)+warm*sunspot*1.29;
-      c*=.81+.19*smoothstep(.0,.023,min(panes,1.-panes));
-      if(cabin>.5){
-        c=(c*shade+fixture*brass*lamps)*frame;
-        c+=.088*sky*pow(.5+.5*sin(panes*4.+r.x*7.),2.);
-      }
+      float occupied=smoothstep(.15,.43,paint.r);
+      c=deckGlass(surfaceUV,P,n,v,paint,occupied,0.);
     }else if(type<4.5){
       float plank=local.z*6.21;
       float slat=local.x*.37+floor(plank+.5)*.643;
@@ -142,6 +129,22 @@ const fragment = `
       c+=mix(hue,brass,.5+.48*sin(theta-t))*(rule(d,.036)+.7*rule(d+.17,.019)+.18*rule(d-.31,.026));
       c+=hue*.12*pow(.5+.5*cos(d*19.),3.);
       c*=.87+.13*cos(uv.y*118.);
+    }else if(type>14.5){
+      float glow=.24+.36*noise1(floor(local.x*.326+local.y));
+      c=paint*.37+sky*(.25+.53*fresnel)+warm*sunspot*.61+brass*lamps*glow*.44;
+    }else if(type>13.5){
+      c=deckGlass(surfaceUV,P,n,v,paint,smoothstep(.062,.35,paint.r),0.);
+    }else if(type>12.5){
+      float phase=P.x*(6.28318530718/3200.);
+      float ripple=.23*sin(phase*830.+P.z*.53+time*1.18)+.08*sin(phase*2195.+P.z-time*1.7);
+      float height=P.y-waterY+ripple;
+      float wet=1.-smoothstep(.07,1.33,height);
+      float waterGlow=exp(-abs(height-.28)*1.95);
+      float strake=rule(local.y-.39,.025)+.45*rule(local.y-1.11,.018);
+      c*=1.-.52*wet;
+      c+=sky*(.07+.15*fresnel)*(.3+.7*wet);
+      c+=haze*waterGlow*(.043+.045*ripple)+warm*sunspot*(.43+.64*wet);
+      c+=strake*(.054+.11*fresnel)*sky;
     }else if(type>11.5){
       // Gain scales and a ten-segment level meter beside each channel fader.
       float x=local.x+16.51;

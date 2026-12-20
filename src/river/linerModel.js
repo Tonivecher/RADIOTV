@@ -22,7 +22,10 @@ const metal = 1,
   video = 8,
   vinyl = 10,
   bottle = 11,
-  mixer = 12;
+  mixer = 12,
+  wetPaint = 13,
+  hullGlass = 14,
+  portGlass = 15;
 const pi = Math.PI;
 const bulb = new T.SphereGeometry(1, 8, 6);
 const platter = new T.CylinderGeometry(1, 1, 1, 48);
@@ -48,7 +51,75 @@ function perimeter(a, b, r, corner, bow) {
   return p;
 }
 
-function section(b, lower, upper, y, h, c, k = 0, cap = false) {
+// Each pane carries its own UVs so the cabin behind it can shift with the view.
+export function shipQuad(
+  b,
+  points,
+  color,
+  kind,
+  uvs = [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+  ]
+) {
+  const start = b.kind.length;
+  const [a, u, v] = points;
+  const e = u.map((value, i) => value - a[i]);
+  const f = v.map((value, i) => value - a[i]);
+  const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+  const length = Math.hypot(...n);
+  for (let i = 0; i < 4; i++) {
+    b.pos.push(...points[i]);
+    b.norm.push(n[0] / length, n[1] / length, n[2] / length);
+    b.rgb.push((color >> 16) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255);
+    b.kind.push(kind);
+    b.uv.push(...uvs[i]);
+  }
+  b.index.push(start, start + 1, start + 2, start, start + 2, start + 3);
+}
+
+export const deckGlazing = `
+  vec3 deckGlass(vec2 pane,vec3 p,vec3 n,vec3 v,vec3 tint,float roomLight,float bridge){
+    vec3 r=reflect(-v,n);
+    float facing=clamp(dot(n,v),0.,1.);
+    float edge=pow(1.-facing,3.);
+    vec3 tangent=normalize(cross(vec3(0.,1.,0.),n));
+    vec3 up=cross(n,tangent);
+    vec2 shift=vec2(dot(tangent,v),dot(up,v))*.19/max(.28,facing);
+    vec2 room=pane-shift;
+    float inside=step(0.,room.x)*step(room.x,1.)*step(0.,room.y)*step(room.y,1.);
+    float awning=smoothstep(.83,.99,room.y);
+    float curtain=smoothstep(.66,.83,room.x)*step(.19,roomLight)*(1.-bridge);
+    float gathering=.7+.3*cos(room.x*37.);
+    float seats=(1.-smoothstep(.21,.30,room.y))*
+      (smoothstep(.12,.19,room.x)*(1.-smoothstep(.38,.47,room.x))
+       +smoothstep(.57,.64,room.x)*(1.-smoothstep(.82,.9,room.x)));
+    float table=(1.-smoothstep(.036,.059,abs(room.y-.19)))*
+      (1.-smoothstep(.105,.142,abs(room.x-.51)));
+    float fixture=exp(-abs(room.y-.82)*31.)*smoothstep(.17,.28,room.x)*(1.-smoothstep(.72,.83,room.x));
+    vec3 amber=vec3(1.,.68,.37);
+    vec3 lit=mix(amber,vec3(.39,.66,.76),bridge);
+    vec3 cabin=mix(tint*.55,lit*(.16+.42*roomLight),roomLight*(.42+.58*lamps));
+    cabin*=.56+.44*smoothstep(.15,.43,room.y);
+    cabin=mix(cabin,cabin*.54+lit*.046,curtain*gathering);
+    cabin*=(1.-.62*seats)*(1.-.51*awning);
+    cabin+=lit*table*.17*roomLight*(1.-bridge);
+    cabin+=lit*fixture*roomLight*(.14+.72*lamps);
+    cabin=mix(tint*.24,cabin,inside);
+    vec3 sky=mix(haze,zenith,smoothstep(-.02,.52,r.y));
+    float river=smoothstep(-.64,-.064,r.y);
+    // Match the harbour's 3200-metre origin period.
+    float wave=.5+.5*sin(p.z*1.14+p.x*(6.28318530718*92./3200.)+r.y*29.+time*.85);
+    vec3 water=mix(vec3(.026,.061,.099)*(1.-.4*night),haze*.42,river*(.83+.17*wave));
+    vec3 reflection=mix(water,sky,smoothstep(-.086,.072,r.y));
+    reflection+=warm*.62*pow(max(0.,dot(r,sun)),50.);
+    float gasket=smoothstep(.005,.028,min(min(pane.x,1.-pane.x),min(pane.y,1.-pane.y)));
+    return (tint*.19+cabin*(.94-.59*edge)+reflection*(.31+.64*edge))*(.48+.52*gasket);
+  }`;
+
+function section(b, lower, upper, y, h, c, k = 0, cap = false, cutEdges = []) {
   const start = b.kind.length,
     n = lower.length;
   const push = (x, y, z, nx, ny, nz) => {
@@ -73,7 +144,7 @@ function section(b, lower, upper, y, h, c, k = 0, cap = false) {
     push(u, y + h, v, nx / d, ny / d, nz / d);
     const j = start + 2 * i,
       l = start + 2 * ((i + 1) % n);
-    b.index.push(j, j + 1, l, l, j + 1, l + 1);
+    if (!cutEdges.includes(i)) b.index.push(j, j + 1, l, l, j + 1, l + 1);
   }
   if (cap) {
     const f = b.kind.length;
@@ -120,6 +191,129 @@ function promenade(b, path, y, height = 1.03) {
   }
 }
 
+// Cut the apertures into the side skin. The inner rim and glass are below
+// the plane of the hull and share the same flare as the surrounding plate.
+function hullWindows(b, lower, upper, cutEdges) {
+  for (const start of cutEdges) {
+    const end = (start + 1) % lower.length;
+    const side = Math.sign(lower[start][1]);
+    const [aft, fore] = side < 0 ? [start, end] : [end, start];
+    const frac = (y) => (y - 1.01) / 3.09;
+    const edge = (i, y) => T.MathUtils.lerp(lower[i][0], upper[i][0], frac(y));
+    const point = ([x, y], inset = 0) => [
+      x,
+      y,
+      side * (T.MathUtils.lerp(8.72, 9.79, frac(y)) - inset),
+    ];
+    const quad = (corners, c, k, depth = [0, 0, 0, 0]) => {
+      const points = corners.map((corner, i) => point(corner, depth[i]));
+      const outward = side > 0 ? points : [points[1], points[0], points[3], points[2]];
+      shipQuad(b, outward, c, k);
+    };
+    const clampToSide = (x, y) => T.MathUtils.clamp(x, edge(aft, y) + 0.018, edge(fore, y) - 0.018);
+    const gap = (l, r, bottom, top) => {
+      const left = (y) => (l === null ? edge(aft, y) : clampToSide(l, y));
+      const right = (y) => (r === null ? edge(fore, y) : clampToSide(r, y));
+      quad(
+        [
+          [left(bottom), bottom],
+          [right(bottom), bottom],
+          [right(top), top],
+          [left(top), top],
+        ],
+        navy,
+        wetPaint
+      );
+    };
+    const rim = (outer, inner, start, end, c, k) => {
+      for (let i = 0; i < outer.length; i++) {
+        const j = (i + 1) % outer.length;
+        quad([outer[i], outer[j], inner[j], inner[i]], c, k, [start, start, end, end]);
+      }
+    };
+    const deckRow = (bottom, top, start, step, count, radii, circular) => {
+      let left = null;
+      for (let i = 0; i < count; i++) {
+        const x = start + step * i,
+          y = (bottom + top) / 2;
+        const [rx, ry] = radii;
+        const halfCell = step * 0.5 - 0.018;
+        gap(left, x - halfCell, bottom, top);
+        const outer = [],
+          bezel = [],
+          glassEdge = [];
+        const shape = circular
+          ? Array.from({ length: 16 }, (_, j) => [Math.cos((j * pi) / 8), Math.sin((j * pi) / 8)])
+          : [
+              [-1, -1],
+              [1, -1],
+              [1, 1],
+              [-1, 1],
+            ];
+        for (const [u, v] of shape) {
+          const square = Math.max(Math.abs(u), Math.abs(v));
+          const height = y + ((top - bottom) * 0.5 * v) / square;
+          outer.push([clampToSide(x + (halfCell * u) / square, height), height]);
+          bezel.push([x + rx * u, y + ry * v]);
+          glassEdge.push([x + (rx - 0.062) * u, y + (ry - 0.062) * v]);
+        }
+        rim(outer, bezel, 0, 0, navy, wetPaint);
+        rim(bezel, glassEdge, 0, 0.085, circular ? 0x94846f : 0x5c6e78, metal);
+        const inset = circular ? 0.136 : 0.21;
+        rim(glassEdge, glassEdge, 0.085, inset, black, 0);
+        const tint = i % 7 === 0 ? 0x102738 : i % 4 === 1 ? 0x526275 : 0x394c5d;
+        if (circular) {
+          for (let j = 0; j < glassEdge.length; j += 2)
+            quad(
+              [[x, y], glassEdge[j], glassEdge[j + 1], glassEdge[(j + 2) % 16]],
+              tint,
+              portGlass,
+              [inset, inset, inset, inset]
+            );
+        } else {
+          quad(glassEdge, tint, hullGlass, [inset, inset, inset, inset]);
+        }
+        left = x + halfCell;
+      }
+      gap(left, null, bottom, top);
+    };
+    gap(null, null, 1.01, 1.12);
+    deckRow(1.12, 1.91, -29, 3.06, 16, [0.281, 0.27], true);
+    gap(null, null, 1.91, 2.22);
+    deckRow(2.22, 3.48, -30.25, 2.105, 24, [0.797, 0.411], false);
+    gap(null, null, 3.48, 4.1);
+  }
+}
+
+function boardingPlatform(b) {
+  // The cantilever is tied into the transom below the teak decking.
+  b.bevel(-36.014, 0.78, 0, 6.492, 0.53, 14.2, 0.24, navy, wetPaint);
+  b.bevel(-36.057, 1.086, 0, 6.407, 0.11, 14.08, 0.04, teak, wood);
+  b.box(-39.2175, 0.92, 0, 0.12, 0.1, 13.23, steel, metal);
+  b.box(-39.253, 0.807, 0, 0.027, 0.052, 12.98, ice, lamp);
+  b.bevel(-34.75, 2.98, 0, 1.23, 2.28, 8.45, 0.17, navy, enamel);
+  b.box(-35.37, 2.04, 0, 0.036, 0.034, 8.39, brass, metal);
+  for (const z of [-5.65, -2.35, 2.35, 5.65]) {
+    join(b, [-33.41, -0.43, z], [-38.57, 0.575, z], 0.36, navy, wetPaint);
+  }
+  for (const side of [-1, 1]) {
+    const z = 5.53 * side;
+    for (const offset of [-0.98, 0.98]) {
+      join(b, [-38.71, 1.08, z + offset], [-34.83, 4.83, z + offset], 0.235, navy, enamel);
+    }
+    for (let j = 0; j < 20; j++) {
+      const x = -38.61 + j * 0.198,
+        y = 1.175 + j * 0.192;
+      b.box(x, y - 0.11, z, 0.27, 0.21, 2.15, ivory);
+      b.box(x - 0.025, y, z, 0.26, 0.052, 2.18, teak, wood);
+      b.box(x - 0.151, y - 0.034, z, 0.021, 0.034, 1.89, amber, lamp);
+      if (j % 4 === 0 || j === 19)
+        b.box(x, y + 0.42, z + side * 1.05, 0.047, 0.89, 0.05, steel, metal);
+    }
+    join(b, [-38.61, 2.04, z + 1.05 * side], [-34.848, 5.688, z + 1.05 * side], 0.072, brass);
+  }
+}
+
 function hull(b) {
   const ribs = [
     [-1.4, -32.8, 37.5, 7.53, 3.8, 21, 0x293740],
@@ -135,7 +329,15 @@ function hull(b) {
   for (let i = 0; i < ribs.length; i++) {
     const [y, a, f, r, c, bow, col] = ribs[i],
       edge = perimeter(a, f, r, c, bow);
-    if (last)
+    if (last) {
+      // Only the two long straight edges receive a perforated side panel.
+      const cutEdges =
+        i === 4
+          ? last.flatMap(([x, z], j) => {
+              const [u, w] = last[(j + 1) % last.length];
+              return Math.abs(x - u) > 10 && Math.abs(z - w) < 1e-8 ? [j] : [];
+            })
+          : [];
       section(
         b,
         last,
@@ -143,52 +345,129 @@ function hull(b) {
         ribs[i - 1][0],
         y - ribs[i - 1][0],
         col,
-        i === 4 ? enamel : i === 5 ? metal : 0
+        i === 5 ? metal : i < 5 ? wetPaint : 0,
+        false,
+        cutEdges
       );
+      if (cutEdges.length) hullWindows(b, last, edge, cutEdges);
+    }
     last = edge;
   }
   section(b, last, last, 4.92, 0.08, teak, wood, true);
   promenade(b, perimeter(-35.31, 43.45, 9.81, 2.85, 22.94), floor);
-  // A split boarding stair frames the teak bathing platform.
-  b.bevel(-35.65, 0.83, 0, 5.9, 0.47, 14.2, 0.22, ivory);
-  b.bevel(-35.68, 1.103, 0, 5.81, 0.1, 14.08, 0.04, teak, wood);
-  b.box(-38.607, 0.812, 0, 0.026, 0.067, 13.42, ice, lamp);
-  b.bevel(-34.75, 2.98, 0, 1.23, 2.28, 8.45, 0.17, navy, enamel);
-  b.box(-35.37, 2.04, 0, 0.036, 0.034, 8.39, brass, metal);
+  boardingPlatform(b);
   for (const side of [-1, 1]) {
-    const z = 5.53 * side;
-    for (let j = 0; j < 20; j++) {
-      const x = -39.08 + j * 0.222,
-        y = 1.175 + j * 0.192;
-      b.box(x, y - 0.11, z, 0.34, 0.235, 2.15, ivory);
-      b.box(x - 0.04, y, z, 0.31, 0.053, 2.18, teak, wood);
-      b.box(x - 0.188, y - 0.033, z, 0.02, 0.036, 1.89, amber, lamp);
-      if (j % 4 === 0) b.box(x, y + 0.43, z + side * 1.05, 0.047, 0.89, 0.05, steel, metal);
-    }
-    join(b, [-39.19, 1.97, z + 1.05 * side], [-34.82, 5.77, z + 1.05 * side], 0.072, brass);
-    // Windows follow the tumblehome, recessed behind a thin metal surround.
-    for (let i = 0; i < 24; i++) {
-      const x = -30.25 + 2.17 * i;
-      const rot = [0.327 * side, 0, 0];
-      b.bevel(x, 2.856, side * 9.39, 1.68, 1.01, 0.22, 0.105, navy, metal, rot);
-      b.box(x, 2.85, side * 9.519, 1.51, 0.85, 0.073, glass, windows, rot);
-    }
-    for (let i = 0; i < 16; i++) {
-      const x = -29 + 3.1 * i;
-      b.wheel(x, 1.49, side * 8.915, 0.243, 0.24, brass, metal);
-      b.wheel(x, 1.49, side * 9.065, 0.181, 0.072, glass, windows);
-    }
     for (let j = 0; j < 5; j++) {
       const x = 21 + 3.05 * j,
-        z = side * 9.47 * Math.sqrt(1 - ((x - 19.85) / 22.3) ** 2);
-      b.wheel(x, 3.05, z, 0.39, 0.45, steel, metal);
-      b.wheel(x, 3.05, z + side * 0.21, 0.308, 0.21, glass, windows);
+        rake = (3.05 - 1.01) / 3.09;
+      const bow = T.MathUtils.lerp(22, 23, rake);
+      const stem = T.MathUtils.lerp(40.5, 43.2, rake);
+      const beam = T.MathUtils.lerp(8.72, 9.79, rake);
+      const u = (x - (stem - bow)) / bow;
+      const radial = Math.sqrt(1 - u * u);
+      const z = side * beam * radial;
+      const yaw = -side * Math.atan((beam * u) / (bow * radial));
+      const rot = [pi / 2, 0, yaw];
+      b.add(barrel, x, 3.05, z - side * 0.06, 0.38, 0.32, 0.38, navy, metal, rot);
+      b.add(
+        barrel,
+        x - side * yaw * 0.09,
+        3.05,
+        z + side * 0.085,
+        0.29,
+        0.083,
+        0.29,
+        glass,
+        portGlass,
+        rot
+      );
     }
   }
   for (const x of [33.3, 37.55]) {
     b.add(barrel, x, 5.36, 0, 1.21, 0.69, 1.21, ivory);
     b.add(barrel, x, 5.799, 0, 0.92, 0.19, 0.92, navy, metal);
     for (const z of [-1.93, 1.93]) b.add(barrel, x, 5.28, z, 0.19, 0.56, 0.19, brass, metal);
+  }
+}
+
+// The straight galleries and radiused corners share the same pane spacing.
+function gallery(b, body, y, h) {
+  for (let i = 0; i < body.length; i++) {
+    const [x, z] = body[i],
+      [u, w] = body[(i + 1) % body.length];
+    const length = Math.hypot(u - x, w - z);
+    const count = Math.ceil(length / 2.22);
+    const margin = Math.min(0.13, (length * 0.31) / count) / length;
+    const point = (t, height, recess) => [
+      T.MathUtils.lerp(x, u, t) - (recess * (w - z)) / length,
+      height,
+      T.MathUtils.lerp(z, w, t) + (recess * (u - x)) / length,
+    ];
+    const pane = (l, r, bottom, top, d, c, k) =>
+      shipQuad(
+        b,
+        [point(r, bottom, d), point(l, bottom, d), point(l, top, d), point(r, top, d)],
+        c,
+        k
+      );
+    const sill = y + 0.51,
+      header = y + h - 0.49;
+    for (let j = 0; j < count; j++) {
+      const l = j / count,
+        r = (j + 1) / count;
+      const left = l + margin,
+        right = r - margin;
+      const light = (i * 13 + j * 19 + Math.round(y * 10)) % 17;
+      const tint = light < 4 ? 0x173049 : light < 10 ? 0x3e5668 : 0x617b89;
+      const recess = light < 5 ? 0.27 : 0.16;
+      pane(l, left, sill, header, 0, ivory, 0);
+      pane(right, r, sill, header, 0, ivory, 0);
+      pane(left, right, sill + 0.065, header - 0.057, recess, tint, windows);
+      shipQuad(
+        b,
+        [
+          point(left, sill, 0),
+          point(right, sill, 0),
+          point(right, sill + 0.065, recess),
+          point(left, sill + 0.065, recess),
+        ].reverse(),
+        steel,
+        metal
+      );
+      shipQuad(
+        b,
+        [
+          point(right, header, 0),
+          point(left, header, 0),
+          point(left, header - 0.057, recess),
+          point(right, header - 0.057, recess),
+        ].reverse(),
+        navy,
+        0
+      );
+      shipQuad(
+        b,
+        [
+          point(left, sill, 0),
+          point(left, sill + 0.065, recess),
+          point(left, header - 0.057, recess),
+          point(left, header, 0),
+        ].reverse(),
+        navy,
+        0
+      );
+      shipQuad(
+        b,
+        [
+          point(right, sill + 0.065, recess),
+          point(right, sill, 0),
+          point(right, header, 0),
+          point(right, header - 0.057, recess),
+        ].reverse(),
+        steel,
+        metal
+      );
+    }
   }
 }
 
@@ -206,7 +485,7 @@ function terraces(b) {
       rim = perimeter(back, bow, w, 2.62, 7.45);
     const over = perimeter(back + 0.27, bow - 0.27, w - 0.21, 2.62, 7.45);
     section(b, body, body, y, 0.51, ivory);
-    section(b, body, body, y + 0.51, h - 1, glass, windows);
+    gallery(b, body, y, h);
     section(b, body, body, y + h - 0.49, 0.21, navy);
     section(b, over, rim, y + h - 0.47, 0.17, navy);
     section(b, rim, rim, y + h - 0.3, 0.235, ivory);
@@ -215,21 +494,8 @@ function terraces(b) {
     promenade(b, over, y + h, y === 15.37 ? 0.76 : 1.04);
     for (const side of [-1, 1]) {
       for (let x = a + 2.32; x < f - 7.05; x += 2.05) {
-        b.box(x, y + h * 0.455, r * side, 0.093, h - 0.4, 0.17, ivory);
         b.box(x, y + h - 0.565, (r + 0.19) * side, 1.45, 0.06, 0.12, amber, lamp);
         if (y < 15) b.box(x, y + 0.65, side * (w - 0.61), 0.051, 1.3, 0.83, glass, metal);
-      }
-      for (const i of [1, 3, 5, 7, 9, 11, 13, 15, 17]) {
-        const u = (i * pi) / 36;
-        b.box(
-          f - 7.04 + 7.04 * Math.cos(u),
-          y + h * 0.5,
-          side * r * Math.sin(u),
-          0.14,
-          h - 0.5,
-          0.14,
-          ivory
-        );
       }
       for (const x of [a + 1.32, f - 6.64]) {
         join(
@@ -242,8 +508,6 @@ function terraces(b) {
         );
       }
     }
-    for (let z = -r + 2.2; z <= r - 2.2; z += 1.51)
-      b.box(a - 0.02, y + h * 0.5, z, 0.12, h - 0.41, 0.11, ivory);
     // Teak soffit above the outer galleries.
     for (const side of [-1, 1])
       b.box(
