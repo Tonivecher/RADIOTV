@@ -107,7 +107,8 @@ function nearest(path, x, side) {
 function network(deck) {
   const ring = track(curve(deck.points, true));
   const n = deck.stairs ? 2 : Math.max(6, Math.round(ring.length / 7));
-  const marks = Array.from({ length: n }, (_, i) => ring.length * i / n);
+  const marks = deck.landing ? [0, nearest(ring, -34.18, 1)] :
+    Array.from({ length: n }, (_, i) => ring.length * i / n);
   if (deck.branch) {
     const [mouth, bend] = deck.branch;
     const enter = nearest(ring, mouth, -1), exit = nearest(ring, mouth, 1);
@@ -141,3 +142,11 @@ function network(deck) {
 }
 
 export const passengerRoutes = decks.map(network);
+
+const boardingRoute = decks.at(-1);
+// The small detour is entirely on the boarding platform, aft of the
+// nosing. Leave the opposite staircase and both through lanes untouched.
+export const boardingLookout = network({ ...boardingRoute, landing: true, points: [
+  [-39.89, 3.70], [-39.96, 4.12], [-39.95, 4.96],
+  ...boardingRoute.points.slice(1, -1), [-39.69, 4.78], [-39.73, 4.04], [-39.79, 3.66],
+] });

@@ -1,5 +1,5 @@
 import { MathUtils, Vector3 } from 'three';
-import { passengerRoutes, stair, stairGrade } from './passengerRoutes.js';
+import { boardingLookout, passengerRoutes, stair, stairGrade } from './passengerRoutes.js';
 import { promenadeMeetings, promenadeSignal } from './socialPromenade.js';
 
 const hz = 24;
@@ -51,13 +51,17 @@ function shortest(route, from, to, preference) {
   throw new Error('Unreachable passenger destination');
 }
 
-export function passengerWalk(period, social = false) {
+export function passengerWalk(period, social = false, { boardingPause, foredeckId } = {}) {
   const agents = [];
-  for (const route of passengerRoutes) {
+  let nextId = 0;
+  const routes = boardingPause ? [...passengerRoutes.slice(0, -1), boardingLookout] : passengerRoutes;
+  for (const route of routes) {
     for (let i = 0; i < route.count; i++) {
-      const id = agents.length;
+      const id = nextId++;
+      if (id === foredeckId) continue;
       const random = makeRandom(5197 + id * 9709);
       let offset = route.ring.length * (i + 0.16 + 0.16 * random()) / route.count;
+      if (route === boardingLookout) offset = MathUtils.euclideanModulo(offset + 9.5, route.ring.length);
       let edge = 0;
       while (offset >= route.edges[edge].length) offset -= route.edges[edge++].length;
       const { to, length, start, path } = route.edges[edge];
@@ -180,6 +184,7 @@ export function passengerWalk(period, social = false) {
     }
     if (!person.stop && !person.plan.length && e.length - person.offset <= arrival) {
       person.stop = now + 0.42 + 1.9 * random() ** 2;
+      if (route === boardingLookout && e.to === 0) person.stop = Math.max(person.stop, boardingPause(now - rampIn) + rampIn);
       person.speed = 0;
     }
     e.path.sample(e.start + person.offset, p);
