@@ -2,6 +2,7 @@ import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Batch } from './coach.js';
 import { stair } from './passengerRoutes.js';
+import { parkRim } from './skateTerrain.js';
 
 export const floor = 5;
 const ivory = 0xf4eee1,
@@ -121,7 +122,7 @@ export const deckGlazing = `
     return (tint*.19+cabin*(.94-.59*edge)+reflection*(.31+.64*edge))*(.48+.52*gasket);
   }`;
 
-function section(b, lower, upper, y, h, c, k = 0, cap = false, cutEdges = []) {
+function section(b, lower, upper, y, h, c, k = 0, cap = false, cutEdges = [], hole = []) {
   const start = b.kind.length,
     n = lower.length;
   const push = (x, y, z, nx, ny, nz) => {
@@ -151,7 +152,14 @@ function section(b, lower, upper, y, h, c, k = 0, cap = false, cutEdges = []) {
   if (cap) {
     const f = b.kind.length;
     for (const [x, z] of upper) push(x, y + h, z, 0, 1, 0);
-    for (let i = 1; i < n - 1; i++) b.index.push(f, f + i + 1, f + i);
+    if (hole.length) {
+      for (const [x, z] of hole) push(x, y + h, z, 0, 1, 0);
+      const flatten = (loop) => loop.map(([x, z]) => new T.Vector2(x, z));
+      const faces = T.ShapeUtils.triangulateShape(flatten(upper), [flatten(hole)]);
+      for (const [a, u, v] of faces) b.index.push(f + a, f + v, f + u);
+    } else {
+      for (let i = 1; i < n - 1; i++) b.index.push(f, f + i + 1, f + i);
+    }
   }
 }
 
@@ -364,7 +372,7 @@ function hull(b) {
     }
     last = edge;
   }
-  section(b, last, last, 4.92, 0.08, teak, wood, true);
+  section(b, last, last, 4.92, 0.08, teak, wood, true, [], parkRim);
   const rail = perimeter(-35.31, 43.45, 9.81, 2.85, 22.94);
   promenade(b, rail, floor, 1.03, false);
   // Keep the transom rail between and outside the two gangways.

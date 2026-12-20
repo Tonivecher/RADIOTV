@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { performer } from './performer.js';
-import { axle, grip, park, parkHeight, parkWidth, skatePose, skateSample, skaters, wheelRadius } from './skateMotion.js';
+import { axle, grip, skatePose, skateSample, skaters, wheelRadius } from './skateMotion.js';
+import { grindRail, park, parkHeight, parkPoint, parkRim } from './skateTerrain.js';
 
 const vertex = `
   varying vec3 pigment, normalW, positionW, local;
@@ -30,10 +31,20 @@ const fragment = `
     vec3 value = pigment * (vec3(.39,.45,.56) * (1.-.39*night) + warm*diffuse*.66);
     value += warm*specular*.14 + pigment*vec3(1.,.72,.44)*lamps*.32;
     #ifdef FOREDECK
-      float grain = sin(local.z*102.+sin(local.x*130.))*cos(local.x*85.);
-      float stripe = abs(fract((local.x-31.7)/1.21)-.5);
-      float seam = 1.-smoothstep(.006,.006+fwidth(stripe),stripe);
-      value *= 1.+grain*.045-.10*seam;
+      vec2 p = local.xz;
+      float a = dot(p,vec2(79.,-47.)), b = dot(p,vec2(33.,89.));
+      float grain = cos(a)*sin(b)*(1.-smoothstep(.65,2.4,max(fwidth(a),fwidth(b))));
+      float fleck = sin(dot(p,vec2(11.,19.)))*sin(dot(p,vec2(-9.,15.)));
+      float joint = abs(fract((p.x+p.y*.26)/2.45+.13)-.5);
+      float seam = 1.-smoothstep(.004,.004+fwidth(joint),joint);
+      float lap = length(vec2((p.x-36.5)/4.3,(p.y-.14)/2.85));
+      float worn = exp(-24.*abs(lap-1.))*(.55+.45*sin(p.x*3.1+p.y*2.7));
+      float scuff = exp(-95.*abs(lap-.902-.009*sin(p.x*8.)))*smoothstep(.05,.96,fleck);
+      float railSpan = smoothstep(34.56,34.8,p.x)*(1.-smoothstep(38.,38.23,p.x));
+      float railOffset = p.y+.87;
+      float railShade = exp(-48.*railOffset*railOffset)*railSpan;
+      value *= (1.+grain*.021+fleck*.019-.11*seam-.071*worn-.09*scuff-.10*railShade)
+             * (1.-.26*smoothstep(4.23,5.02,local.y));
       for (int i=0;i<3;i++) {
         vec4 c = contacts[i];
         vec2 d = local.xz-c.xy;
@@ -88,28 +99,27 @@ function tube(a, b, radius, color) {
     .translate(p.x, p.y, p.z), color);
 }
 
-export function ridingSurface(segments = 124) {
+export function ridingSurface() {
   const geometry = new T.BufferGeometry();
-  const positions = [], indices = [], colors = [], uvWidth = [-1, -0.91, -0.9, 0.9, 0.91, 1];
-  for (let i = 0; i <= segments; i++) {
-    const x = T.MathUtils.lerp(park.min, park.max, i / segments);
-    const y = parkHeight(x);
-    const curve = T.MathUtils.smoothstep(y, 5.075, 5.5);
-    for (let j = 0; j < uvWidth.length; j++) {
-      const z = uvWidth[j] * parkWidth(x);
-      positions.push(x, y, z);
-      const base = j === 1 || j === 4 ? [0.85, 0.76, 0.59] : j === 0 || j === 5 ?
-        [0.2, 0.36, 0.38] : [0.29 + 0.38 * curve, 0.48 - 0.105 * curve, 0.48 - 0.20 * curve];
-      colors.push(...base);
-      if (i && j) {
-        const a = i * uvWidth.length + j;
-        const b = a - uvWidth.length;
-        indices.push(b - 1, b, a - 1, b, a, a - 1);
-      }
+  const positions = [park.center, parkHeight(park.center, 0), 0];
+  const colors = [0.63, 0.67, 0.65], indices = [];
+  const count = parkRim.length, rings = 34;
+  for (let row = 1; row <= rings; row++) {
+    // Additional rings track the two inlaid rim stripes.
+    const r = row <= 30 ? row * 0.0316 : [0.961, 0.967, 0.986, 1][row - 31];
+    for (let i = 0; i < count; i++) {
+      const angle = 2 * Math.PI * i / count;
+      const [x, z] = row === rings ? parkRim[i] : parkPoint(r, angle);
+      positions.push(x, parkHeight(x, z), z);
+      const tint = T.MathUtils.smoothstep(r, 0.42, 0.96);
+      const warmth = 0.018 * Math.cos(angle - 0.6) * tint;
+      if (row === 32 || row === 33) colors.push(0.315, 0.43, 0.43);
+      else colors.push(0.63 + 0.15 * tint + warmth, 0.67 + 0.08 * tint, 0.65 + 0.04 * tint - warmth);
+      const a = 1 + (row - 1) * count + i, b = 1 + (row - 1) * count + (i + 1) % count;
+      if (row === 1) indices.push(0, b, a);
+      else indices.push(a - count, b - count, a, b - count, b, a);
     }
   }
-  // The visible riding surface faces up. The profile is also used by the
-  // trucks, the planted pushing foot and by the narrow side fascia.
   geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
   geometry.setIndex(indices);
@@ -119,38 +129,15 @@ export function ridingSurface(segments = 124) {
 
 function fixtures() {
   const parts = [];
-  const dark = 0x254652, silver = 0xd7d5c6, brass = 0xa58152;
-  for (const x of [park.min, park.max]) {
-    const y = parkHeight(x), w = parkWidth(x);
-    parts.push(tube([x, y + 0.013, -w], [x, y + 0.013, w], 0.026, silver));
-    parts.push(slab(0.082, y - 5, 2 * w, x, (y + 5) / 2, 0, dark));
-    const post = x === park.max ? 0.08 : -0.09;
-    for (const z of [-w + 0.26, 0, w - 0.26]) {
-      parts.push(tube([x + post, y - 0.31, z], [x + post, y + 0.47, z], 0.032, silver));
-    }
-    parts.push(tube([x + post, y + 0.45, -w + 0.23], [x + post, y + 0.45, w - 0.23], 0.066, dark));
-    parts.push(tube([x + post, y + 0.21, -w + 0.23], [x + post, y + 0.21, w - 0.23], 0.025, silver));
-  }
-  for (const side of [-1, 1]) {
-    const positions = [], indices = [];
-    for (let i = 0; i <= 56; i++) {
-      const x = T.MathUtils.lerp(park.min, park.max, i / 56), z = side * parkWidth(x);
-      positions.push(x, 5, z, x, parkHeight(x), z);
-      const a = 2 * i;
-      if (i && side > 0) indices.push(a - 2, a, a - 1, a - 1, a, a + 1);
-      else if (i) indices.push(a - 2, a - 1, a, a - 1, a + 1, a);
-    }
-    const wall = new T.BufferGeometry();
-    wall.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-    wall.setIndex(indices);
-    wall.computeVertexNormals();
-    parts.push(paint(wall, dark));
-    const z = 3.17 * side;
-    parts.push(slab(2.64, 0.16, 0.27, 36.3, 5.146, z, dark));
-    parts.push(slab(2.66, 0.026, 0.284, 36.3, 5.238, z, brass));
-    for (const x of [34.5, 38.05]) {
-      parts.push(slab(0.15, 0.04, 0.17, x, 5.025 + parkHeight(x) - 5, side * 3.49, silver));
-    }
+  const coping = new T.CatmullRomCurve3(parkRim.map(([x, z]) => new T.Vector3(x, park.rim + 0.006, z)), true);
+  parts.push(paint(new T.TubeGeometry(coping, parkRim.length, 0.037, 8, true), 0xa5aaa0));
+  const { from, to, y, z, radius } = grindRail;
+  const rail = 0xa8aaa1, bracket = 0x42565a;
+  parts.push(tube([from, y, z], [to, y, z], radius, rail));
+  for (const x of [from, to]) {
+    const floor = parkHeight(x, z);
+    parts.push(tube([x, floor, z], [x, y, z], radius * 0.88, bracket));
+    parts.push(slab(0.15, 0.017, 0.14, x, floor + 0.009, z, bracket));
   }
   return combine(parts);
 }
@@ -298,6 +285,7 @@ export function skatepark(parent, light) {
   const contacts = skaters.map(() => new T.Vector4());
   const surfaceMaterial = material(light, contacts), trim = material(light);
   const floor = new T.Mesh(ridingSurface(), surfaceMaterial);
+  floor.name = 'Recessed bowl';
   const fittings = new T.Mesh(fixtures(), trim);
   const wheels = wheelsGeometry(), pads = protectivePads();
   const figures = skaters.map((kit) => addRider(riders, light, trim, wheels, pads, kit));
@@ -305,8 +293,8 @@ export function skatepark(parent, light) {
   parent.add(root);
   return {
     update(time, distance, inView) {
-      root.visible = inView && distance < 119;
-      const active = root.visible && distance < 69;
+      // The bowl closes the hole in the hull at every level of detail.
+      const active = inView && distance < 69;
       if (!riders.visible && !active) return;
       riders.visible = active;
       for (let i = 0; i < figures.length; i++) {

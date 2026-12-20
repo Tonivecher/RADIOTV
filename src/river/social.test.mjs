@@ -9,7 +9,8 @@ import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
 import { passengers } from './passengers.js';
 import { deckActivities, socialGuests, socialSeats } from './socialDeck.js';
-import { park, parkWidth, skateSample, skaters } from './skateMotion.js';
+import { skateSample, skaters } from './skateMotion.js';
+import { park, parkRadius } from './skateTerrain.js';
 import { sequence } from './travelling.js';
 import { lane, shipMotion, voyage, voyagePeriod } from './voyage.js';
 
@@ -128,7 +129,7 @@ test('new activities keep away from existing guests, pool, skate track and route
       if (s.x < 0)
         assert(((s.x + 31.69) / 2.71) ** 2 + (s.z / 4.85) ** 2 > 1, `${socialGuests[i].name} outside the pool at ${t.toFixed(2)}`);
       else
-        assert(s.x > park.min && s.x < park.max && Math.abs(s.z) - parkWidth(s.x) > 0.74);
+        assert(s.x > park.min && s.x < park.max && parkRadius(s.x, s.z) > 1.1);
     }
     if (t > 121) continue;
     const motion = shipMotion(t);

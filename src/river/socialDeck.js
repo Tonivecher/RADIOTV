@@ -182,7 +182,12 @@ export function deckActivities(lap = Infinity) {
         const live = skate(time, rider);
         const target = Math.atan2(live.x - out.x, live.z - out.z);
         const attention = smooth(age / 0.52) * smooth((segment.duration - age) / 0.69);
-        const air = skate(time - 0.23, rider).air / rider.rise;
+        let lift = 0;
+        for (let i = -2; i <= 2; i++) {
+          const delayed = skate(time - 0.34 + i * 0.115, rider);
+          lift += (3 - Math.abs(i)) * Math.min(1, delayed.air / 1.24);
+        }
+        const air = smooth(lift / 9);
         const glance = angle(target - out.yaw);
         const magnitude = Math.abs(glance);
         const limit = 0.97;

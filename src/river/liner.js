@@ -3,7 +3,7 @@ import { buildLiner, deckGlazing } from './linerModel.js';
 import { deckParty } from './deck.js';
 import { lane, shipMotion } from './voyage.js';
 import { skatepark } from './skatepark.js';
-import { park } from './skateMotion.js';
+import { park } from './skateTerrain.js';
 import { passengers } from './passengers.js';
 
 const vertex = `

@@ -1,3 +1,5 @@
+import { Vector3 } from 'three';
+import { runPhase, skateLine } from './skateRuns.js';
 import { LAP, STRIDE, operator, trackingTime } from './travelling.js';
 
 export const lane = 84;
@@ -89,6 +91,8 @@ function course(t, keys) {
   });
 }
 
+const bowFocus = new Vector3();
+
 // Loop around the port side, then hold a diagonal over the forward skating
 // lane before clearing the liner. All coordinates remain in the ship frame.
 const bowKeys = [
@@ -96,12 +100,12 @@ const bowKeys = [
   [75, 65, 17.8, -35, 18, 5, 1, 45],
   [79, 45, 18.3, -37, 17, 7, 0, 45],
   [84, 5, 18.2, -35, -13, 7.8, 0, 44],
-  [89, -23.5, 14.4, -26, -32, 6.7, 0, 43],
-  [93, -31, 11.6, -13, -35.6, 6.85, -0.5, 41],
-  [97, -32.4, 10.65, -10.6, -36.1, 6.85, -0.6, 40],
-  [101, -34.2, 10.56, -10.9, -36.6, 6.75, -0.4, 41],
-  [104, -36, 11.6, -14.1, -37, 6.6, -0.05, 42],
-  [108, -26, 15, -23, -29, 7, 0, 44],
+  [89, -25.6, 16.8, -24, -33.2, 5.2, 0, 42],
+  [93, -34.3, 14.5, -12.9, -36.1, 4.65, 0, 42],
+  [97, -36.1, 13.9, -9.1, -36.4, 4.55, 0.1, 43],
+  [101, -37.3, 13.2, -9.9, -37.1, 4.56, 0.1, 43],
+  [104, -38.2, 14.2, -13.1, -36.8, 4.65, 0, 42],
+  [108, -26, 16.3, -23, -29, 6.4, 0, 44],
   [112, 11, 18.5, -31, -15.5, 7.6, 0, 45],
   [116, 66, 21, -37, -2, 8, 0, 45],
   [121, 171, 23, -41, 3, 8, 0, 43],
@@ -124,10 +128,19 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
   z += (z - lookZ) * (0.11 * aerial + 0.03 * portrait * bowClose);
   y += aerial * (1.9 - 0.94 * smooth((a - 5) / 10)) + 0.055 * portrait * aboard;
   if (bowClose > 0) {
-    // Open the right side of the portrait during the roll-away.
-    const lead = smooth((a - 94.55) / 1.3) * (1 - 0.53 * smooth((a - 96.2) / 1.7));
-    lookX -= portrait * bowClose * (0.25 + 1.65 * lead);
-    fov += 5 * portrait * bowClose;
+    const chase = smooth((a - 90) / 2.8) * (1 - smooth((a - 103.5) / 3.2));
+    const time = runPhase(a + 0.16);
+    skateLine(0, time - 0.41, bowFocus);
+    const x0 = bowFocus.x, z0 = bowFocus.z;
+    skateLine(0, time + 0.41, bowFocus);
+    const targetX = -(x0 + bowFocus.x) / 2, targetZ = -(z0 + bowFocus.z) / 2;
+    const follow = chase * (0.22 + 0.33 * portrait);
+    const stemAir = smooth((a - 93.25) / 1.35) * (1 - smooth((a - 95.3) / 1.75));
+    lookX = mix(lookX, targetX, follow) - 0.83 * portrait * stemAir;
+    lookZ = mix(lookZ, targetZ, follow * 0.75);
+    y -= 0.38 * portrait * bowClose;
+    z += 1.5 * portrait * chase;
+    fov += 2.6 * portrait * bowClose;
   }
   const sway = shipMotion(ambient);
   const ride = Math.max(aboard, bowClose);
