@@ -8,113 +8,149 @@ import { partyEffects } from './partyEffects.js';
 import { floor } from './linerModel.js';
 import { armVolume } from './costume.js';
 
+function linkArmNeighbours(a, b) {
+  if (a.neighbours && !a.neighbours.includes(b)) a.neighbours.push(b);
+  if (b.neighbours && !b.neighbours.includes(a)) b.neighbours.push(a);
+}
+
 // The source meshes retain the raised lip of their original sleeves. The
 // wardrobe can expose that skin, so fair the upper arm in bind space. Weld
 // by position for the calculation and keep per-island vertices and UVs.
 function refineArms(bytes, coords, triangles, style) {
-  const vertices = new Map(), nodes = new Map();
+  const vertices = new Array(bytes.length / 22).fill(null);
+  const nodes = new Map();
   const axis = new T.Vector3(0.739, -0.674, -0.009).normalize();
-  const sample = new T.Vector3();
-  for (let i = 0; i < bytes.length; i += 22) {
+  const trim = style < 4 ? 0.129 : 0.18;
+  for (let i = 0, vertex = 0; i < bytes.length; i += 22, vertex++) {
     const p = i / 2;
-    if (bytes[i + 9] || Math.abs(coords[p]) < 1340 || coords[p + 1] < 8400) continue;
-    const key = `${coords[p]},${coords[p + 1]},${coords[p + 2]}`;
+    const x = coords[p], y = coords[p + 1], z = coords[p + 2];
+    const lateral = Math.abs(x);
+    if (bytes[i + 9] || lateral < 1340 || y < 8400) continue;
+    // Three 16-bit lanes fit exactly in a JS number.
+    const key = (x & 65535) * 4294967296 + (y & 65535) * 65536 + (z & 65535);
     let node = nodes.get(key);
-    if (!node) {
-      const point = new T.Vector3().fromArray(coords, p);
-      sample.set(Math.abs(point.x) - 1721, point.y - 13800, point.z + 605);
-      const t = sample.dot(axis) * 0.0001;
-      const trim = style < 4 ? 0.129 : 0.18;
+    if (node) {
+      (node.copies ??= []).push(i);
+    } else {
+      const t = ((lateral - 1721) * axis.x + (y - 13800) * axis.y + (z + 605) * axis.z) * 0.0001;
       const amount = T.MathUtils.smoothstep(t, 0.013, 0.055) *
         (1 - T.MathUtils.smoothstep(t, trim, trim + 0.064)) *
-        T.MathUtils.smoothstep(Math.abs(point.x), 1540, 1890);
-      node = { point, next: point.clone(), amount, ids: [], edges: new Set(), normal: new T.Vector3() };
+        T.MathUtils.smoothstep(lateral, 1540, 1890);
+      node = {
+        x, y, z, amount, first: i, copies: null, neighbours: amount > 0 ? [] : null,
+        nx: 0, ny: 0, nz: 0,
+      };
       nodes.set(key, node);
     }
-    node.ids.push(i);
-    vertices.set(i / 22, node);
+    vertices[vertex] = node;
   }
+  const faces = [];
   for (let i = 0; i < triangles.length; i += 3) {
-    const a = vertices.get(triangles[i]), b = vertices.get(triangles[i + 1]), c = vertices.get(triangles[i + 2]);
-    if (a && b) { a.edges.add(b); b.edges.add(a); }
-    if (b && c) { b.edges.add(c); c.edges.add(b); }
-    if (c && a) { c.edges.add(a); a.edges.add(c); }
+    const a = vertices[triangles[i]], b = vertices[triangles[i + 1]], c = vertices[triangles[i + 2]];
+    if (a && b) linkArmNeighbours(a, b);
+    if (b && c) linkArmNeighbours(b, c);
+    if (c && a) linkArmNeighbours(c, a);
+    if (a?.neighbours || b?.neighbours || c?.neighbours || a?.copies || b?.copies || c?.copies)
+      faces.push(i);
   }
-  const moving = [...nodes.values()].filter((node) => node.amount > 0 && node.edges.size > 2);
+  const moving = [];
+  for (const node of nodes.values()) if (node.neighbours?.length > 2) moving.push(node);
+  const next = new Float64Array(moving.length * 3);
   // Alternating smoothing and inflation removes the local rim without
   // steadily shrinking the shoulder across the passes.
   for (const step of [0.76, -0.31, 0.76, -0.31, 0.76, -0.31, 0.76, -0.31]) {
+    let i = 0;
     for (const node of moving) {
-      sample.set(0, 0, 0);
-      for (const edge of node.edges) sample.add(edge.point);
-      sample.multiplyScalar(1 / node.edges.size).sub(node.point);
-      node.next.copy(node.point).addScaledVector(sample, node.amount * step);
+      let x = 0, y = 0, z = 0;
+      for (const neighbour of node.neighbours) {
+        x += neighbour.x;
+        y += neighbour.y;
+        z += neighbour.z;
+      }
+      const inv = 1 / node.neighbours.length, amount = node.amount * step;
+      next[i++] = node.x + (x * inv - node.x) * amount;
+      next[i++] = node.y + (y * inv - node.y) * amount;
+      next[i++] = node.z + (z * inv - node.z) * amount;
     }
-    for (const node of moving) node.point.copy(node.next);
+    i = 0;
+    for (const node of moving) {
+      node.x = next[i++];
+      node.y = next[i++];
+      node.z = next[i++];
+    }
   }
-  const from = new T.Vector3(), edge = new T.Vector3();
-  for (let i = 0; i < triangles.length; i += 3) {
+  const sample = new T.Vector3(), from = new T.Vector3(), edge = new T.Vector3();
+  for (const i of faces) {
     const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-    const v = vertices.get(a), w = vertices.get(b), x = vertices.get(c);
-    if (!v && !w && !x) continue;
-    if (v) sample.copy(v.point);
+    const v = vertices[a], w = vertices[b], x = vertices[c];
+    if (v) sample.set(v.x, v.y, v.z);
     else sample.fromArray(coords, a * 11);
-    if (w) from.copy(w.point);
+    if (w) from.set(w.x, w.y, w.z);
     else from.fromArray(coords, b * 11);
-    if (x) edge.copy(x.point);
+    if (x) edge.set(x.x, x.y, x.z);
     else edge.fromArray(coords, c * 11);
     from.sub(sample);
     edge.sub(sample).cross(from);
-    v?.normal.add(edge);
-    w?.normal.add(edge);
-    x?.normal.add(edge);
+    if (v) { v.nx += edge.x; v.ny += edge.y; v.nz += edge.z; }
+    if (w) { w.nx += edge.x; w.ny += edge.y; w.nz += edge.z; }
+    if (x) { x.nx += edge.x; x.ny += edge.y; x.nz += edge.z; }
   }
-  const normal = new T.Vector3();
-  for (const { ids, normal: surface, point, amount } of nodes.values()) {
-    if (ids.length === 1 && amount === 0) continue;
-    const first = ids[0];
-    const p = first / 2;
+  const normal = new T.Vector3(), surface = new T.Vector3();
+  const directions = [], joints = [];
+  const influences = new Uint32Array(256);
+  const byWeight = (a, b) => influences[b] - influences[a];
+  for (const { first, copies, amount, x, y, z, nx, ny, nz } of nodes.values()) {
+    if (!copies && amount === 0) continue;
     normal.set(0, 0, 0);
-    const directions = new Set(), influences = new Map();
-    for (const i of ids) {
-      const x = bytes[i + 6], y = bytes[i + 7], z = bytes[i + 8];
-      const direction = (x << 16) | (y << 8) | z;
-      if (!directions.has(direction)) {
-        directions.add(direction);
-        normal.x += x - 128;
-        normal.y += y - 128;
-        normal.z += z - 128;
+    directions.length = 0;
+    joints.length = 0;
+    const count = 1 + (copies?.length ?? 0);
+    for (let k = 0; k < count; k++) {
+      const i = k === 0 ? first : copies[k - 1];
+      const r = bytes[i + 6], g = bytes[i + 7], b = bytes[i + 8];
+      const direction = (r << 16) | (g << 8) | b;
+      if (!directions.includes(direction)) {
+        directions.push(direction);
+        normal.x += r - 128;
+        normal.y += g - 128;
+        normal.z += b - 128;
       }
       for (let j = 0; j < 4; j++) {
         const weight = bytes[i + 18 + j];
         if (!weight) continue;
         const joint = bytes[i + 14 + j];
-        influences.set(joint, (influences.get(joint) ?? 0) + weight);
+        if (!influences[joint]) joints.push(joint);
+        influences[joint] += weight;
       }
     }
     normal.normalize();
-    surface.normalize();
+    surface.set(nx, ny, nz).normalize();
     if (surface.dot(normal) < 0) surface.negate();
     if (surface.lengthSq()) normal.lerp(surface, amount * 0.88).normalize();
     normal.multiplyScalar(127);
-    const ranked = [...influences].sort((a, b) => b[1] - a[1]).slice(0, 4);
-    const sum = ranked.reduce((total, [, weight]) => total + weight, 0);
+    // Keep first-seen joint order for equal weights, as before welding.
+    joints.sort(byWeight);
+    const ranked = Math.min(joints.length, 4);
+    let sum = 0;
+    for (let j = 0; j < ranked; j++) sum += influences[joints[j]];
     let remaining = 255;
-    for (let j = 0; j < ranked.length; j++) {
-      const [joint, weight] = ranked[j];
-      const quantized = j === ranked.length - 1 ? remaining : Math.round((255 * weight) / sum);
+    for (let j = 0; j < ranked; j++) {
+      const joint = joints[j];
+      const quantized = j === ranked - 1 ? remaining : Math.round((255 * influences[joint]) / sum);
       bytes[first + 14 + j] = joint;
       bytes[first + 18 + j] = quantized;
       remaining -= quantized;
     }
-    bytes.fill(0, first + 18 + ranked.length, first + 22);
+    for (const joint of joints) influences[joint] = 0;
+    bytes.fill(0, first + 18 + ranked, first + 22);
     bytes[first + 6] = Math.round(normal.x + 128);
     bytes[first + 7] = Math.round(normal.y + 128);
     bytes[first + 8] = Math.round(normal.z + 128);
-    coords[p] = Math.round(point.x);
-    coords[p + 1] = Math.round(point.y);
-    coords[p + 2] = Math.round(point.z);
-    for (const i of ids.slice(1)) {
+    const p = first / 2;
+    coords[p] = Math.round(x);
+    coords[p + 1] = Math.round(y);
+    coords[p + 2] = Math.round(z);
+    if (copies) for (const i of copies) {
       bytes.copyWithin(i, first, first + 9);
       bytes.copyWithin(i + 14, first + 14, first + 22);
     }

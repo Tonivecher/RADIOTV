@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Batch } from './coach.js';
 
 export const floor = 5;
@@ -553,7 +554,25 @@ function terraces(b) {
   b.add(globe, 14, 27.15, 0, 0.135, 0.16, 0.135, amber, lamp);
 }
 
+function serviceMat() {
+  const mat = new RoundedBoxGeometry(0.42, 0.018, 1.34, 1, 0.009);
+  const indices = [];
+  // The bevels meet at half-height. Omit the middle row of the four side
+  // grids, where the three quads collapse. Keep both caps and their bevels.
+  for (const { start, count, materialIndex } of mat.groups) {
+    const side = materialIndex !== 2 && materialIndex !== 3;
+    const row = count / 3;
+    for (let i = 0; i < count; i++) {
+      if (side && i >= row && i < 2 * row) continue;
+      indices.push(start + i);
+    }
+  }
+  mat.clearGroups();
+  return mat.setIndex(indices);
+}
+
 function lounges(b) {
+  const mat = serviceMat();
   for (const side of [-1, 1]) {
     const z = 8.29 * side;
     // Upholstered booths with a brass kickplate and individual cushions.
@@ -679,7 +698,7 @@ function lounges(b) {
       ])
         b.add(platter, -16.71, y, z, r, h, r, c, k);
     }
-    b.bevel(-15.82, 6.204, barZ, 0.42, 0.018, 1.34, 0.009, black);
+    b.add(mat, -15.82, 6.204, barZ, 1, 1, 1, black);
     for (let i = 0; i < 4; i++) {
       const z = barZ + side * (i - 1.5) * 0.303,
         x = -15.82 + 0.084 * Math.sin(i * 4.8);
