@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { BatchBuffer } from './batchBuffer.js';
 
 // Four columns. Rows 0–1 hold six seating bays and two vestibules, row 2
 // holds their back walls, and row 3 is reserved for signs and paint stencils.
@@ -183,12 +184,13 @@ const p = new T.Vector3(),
 const euler = new T.Euler();
 export class Batch {
   constructor() {
-    this.pos = [];
-    this.norm = [];
-    this.rgb = [];
-    this.kind = [];
-    this.uv = [];
-    this.index = [];
+    // Window projection reads these coordinates before they are rounded for WebGL.
+    this.pos = new BatchBuffer(Float64Array);
+    this.norm = new BatchBuffer(Float32Array);
+    this.rgb = new BatchBuffer(Float32Array);
+    this.kind = new BatchBuffer(Float32Array);
+    this.uv = new BatchBuffer(Float32Array);
+    this.index = new BatchBuffer(Uint32Array);
   }
   // Reflect just the side fittings. Reverse the winding for back-face culling.
   mark() {
@@ -196,44 +198,74 @@ export class Batch {
   }
   opposite([first, element]) {
     const end = this.kind.length,
-      last = this.index.length,
-      offset = end - first;
-    for (let i = first; i < end; i++) {
-      const j = i * 3;
-      this.pos.push(this.pos[j], this.pos[j + 1], -this.pos[j + 2]);
-      this.norm.push(this.norm[j], this.norm[j + 1], -this.norm[j + 2]);
-      this.rgb.push(this.rgb[j], this.rgb[j + 1], this.rgb[j + 2]);
-      this.kind.push(this.kind[i]);
-      this.uv.push(this.uv[2 * i], this.uv[2 * i + 1]);
+      last = this.index.length;
+    const offset = end - first;
+    const pos = this.pos.reserve(offset * 3);
+    const norm = this.norm.reserve(offset * 3);
+    const rgb = this.rgb.reserve(offset * 3);
+    const kind = this.kind.reserve(offset);
+    const uv = this.uv.reserve(offset * 2);
+    const index = this.index.reserve(last - element);
+    pos.copyWithin(end * 3, first * 3, end * 3);
+    norm.copyWithin(end * 3, first * 3, end * 3);
+    rgb.copyWithin(end * 3, first * 3, end * 3);
+    kind.copyWithin(end, first, end);
+    uv.copyWithin(end * 2, first * 2, end * 2);
+    for (let i = end * 3 + 2; i < (end + offset) * 3; i += 3) {
+      pos[i] = -pos[i];
+      norm[i] = -norm[i];
     }
-    for (let i = element; i < last; i += 3)
-      this.index.push(
-        this.index[i] + offset,
-        this.index[i + 2] + offset,
-        this.index[i + 1] + offset
-      );
+    for (let i = element, j = last; i < last; i += 3, j += 3) {
+      index[j] = index[i] + offset;
+      index[j + 1] = index[i + 2] + offset;
+      index[j + 2] = index[i + 1] + offset;
+    }
   }
   add(geo, x, y, z, w, h, d, c, mat = 0, rot = null, tile = -1) {
+    const { position, normal, uv: sourceUV } = geo.attributes;
+    const count = position.count;
     const base = this.pos.length / 3,
-      att = geo.attributes;
+      firstIndex = this.index.length;
+    const sourceIndex = geo.index?.array;
+    const indexCount = sourceIndex?.length ?? count;
+    const pos = this.pos.reserve(count * 3);
+    const norm = this.norm.reserve(count * 3);
+    const rgb = this.rgb.reserve(count * 3);
+    const kind = this.kind.reserve(count);
+    const uv = this.uv.reserve(count * 2);
+    const index = this.index.reserve(indexCount);
+    const red = (c >> 16) / 255,
+      green = ((c >> 8) & 255) / 255,
+      blue = (c & 255) / 255;
+    const tileX = (tile % 4) + 0.018,
+      tileY = Math.floor(tile / 4) + 0.02;
     q.setFromEuler(euler.set(rot?.[0] || 0, rot?.[1] || 0, rot?.[2] || 0));
     m.compose(p.set(x, y, z), q, tempScale.set(w, h, d));
     normalMat.getNormalMatrix(m);
-    const a = geo.index?.array;
-    for (let i = 0; i < att.position.count; i++) {
-      v.fromBufferAttribute(att.position, i).applyMatrix4(m);
-      n.fromBufferAttribute(att.normal, i).applyMatrix3(normalMat).normalize();
-      this.pos.push(v.x, v.y, v.z);
-      this.norm.push(n.x, n.y, n.z);
-      this.rgb.push((c >> 16) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255);
-      this.kind.push(mat);
-      this.uv.push(
-        ((tile % 4) + 0.018 + 0.964 * att.uv.getX(i)) / 4,
-        1 - (Math.floor(tile / 4) + 0.02 + 0.96 * (1 - att.uv.getY(i))) / 4
-      );
+    for (let i = 0; i < count; i++) {
+      v.fromBufferAttribute(position, i).applyMatrix4(m);
+      n.fromBufferAttribute(normal, i).applyMatrix3(normalMat).normalize();
+      const vertex = base + i,
+        j = vertex * 3,
+        k = vertex * 2;
+      pos[j] = v.x;
+      pos[j + 1] = v.y;
+      pos[j + 2] = v.z;
+      norm[j] = n.x;
+      norm[j + 1] = n.y;
+      norm[j + 2] = n.z;
+      rgb[j] = red;
+      rgb[j + 1] = green;
+      rgb[j + 2] = blue;
+      kind[vertex] = mat;
+      uv[k] = (tileX + 0.964 * sourceUV.getX(i)) / 4;
+      uv[k + 1] = 1 - (tileY + 0.96 * (1 - sourceUV.getY(i))) / 4;
     }
-    for (let i = 0; i < (a?.length ?? att.position.count); i++)
-      this.index.push(base + (a ? a[i] : i));
+    if (sourceIndex) {
+      for (let i = 0; i < indexCount; i++) index[firstIndex + i] = base + sourceIndex[i];
+    } else {
+      for (let i = 0; i < indexCount; i++) index[firstIndex + i] = base + i;
+    }
   }
   box(x, y, z, w, h, d, c, k = 0, rot) {
     this.add(unit, x, y, z, w, h, d, c, k, rot);
@@ -258,8 +290,16 @@ export class Batch {
       ['kind', this.kind, 1],
       ['uv', this.uv, 2],
     ])
-      geo.setAttribute(key, new T.Float32BufferAttribute(data, size));
-    geo.setIndex(this.index);
+      geo.setAttribute(key, new T.BufferAttribute(data.finish(Float32Array), size));
+    // 65535 is reserved for primitive restart in WebGL.
+    const indices = this.index.written();
+    let IndexArray = Uint16Array;
+    for (let i = indices.length - 1; i >= 0; i--) {
+      if (indices[i] < 65535) continue;
+      IndexArray = Uint32Array;
+      break;
+    }
+    geo.setIndex(new T.BufferAttribute(new IndexArray(indices), 1));
     geo.computeBoundingSphere();
     return geo;
   }
@@ -444,9 +484,10 @@ function glass(b, x, w, tile, center = 2.826, h = 1.015, z = 1.573, offset = 0) 
   const first = b.kind.length;
   const cell = offset ? 6 + (Math.floor(tile / 4) % 2) : tile % 6;
   pane(0, 0, 0.018, 0.088, white, 4);
+  const pos = b.pos.array, uv = b.uv.array;
   for (let i = first; i < b.kind.length; i++) {
-    b.uv[2 * i] = ((cell % 4) + 0.5 + (b.pos[3 * i] - x + offset) / 2.6) / 4;
-    b.uv[2 * i + 1] = (3.5 - Math.floor(cell / 4) + (b.pos[3 * i + 1] - 2.826) / 1.8) / 4;
+    uv[2 * i] = ((cell % 4) + 0.5 + (pos[3 * i] - x + offset) / 2.6) / 4;
+    uv[2 * i + 1] = (3.5 - Math.floor(cell / 4) + (pos[3 * i + 1] - 2.826) / 1.8) / 4;
   }
   b.box(x, center - h * 0.5 - 0.041, z + 0.006, w - 0.18, 0.022, 0.035, 0x968d83, 1);
 }
