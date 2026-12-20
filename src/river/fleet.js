@@ -49,6 +49,14 @@ const fragmentShader = `
  float band(float v,float width,float edge){
    return 1.-smoothstep(width,width+edge,abs(v));
  }
+ vec4 cabinLayer(vec2 uv,vec2 dx,vec2 dy){
+   // Keep the entire mip footprint in the pane's tile, including the
+   // coarser of the two mip levels used by trilinear filtering.
+   const vec2 pixels=vec2(2048.,1024.);
+   float span=max(length(dx*pixels),length(dy*pixels));
+   float keep=8./max(8.,span);
+   return textureGrad(cabin,uv,dx*keep,dy*keep);
+ }
  void main(){
    // Derivatives must be taken before the material branches, including at a
    // sub-pixel window edge. Otherwise the implicit mip choice can shimmer.
@@ -58,6 +66,10 @@ const fragmentShader = `
    vec3 sight=cameraPosition-world;
    float dist=length(sight);
    vec3 v=sight/dist;
+   // Work in the body's longitudinal axis, including the mirrored cab.
+   // The bounded offsets retain the UV margins at both vestibule leaves.
+   vec2 shift=vec2(v.x*orientation,v.y)*vec2(.041,.035);
+   vec2 shiftDX=dFdx(shift),shiftDY=dFdy(shift);
    vec3 ray=reflect(-v,n);
    float edge=pow(1.-clamp(dot(n,v),0.,1.),4.);
    float key=max(0.,dot(n,sun));
@@ -128,20 +140,26 @@ const fragmentShader = `
        vec2 cell=floor(tex*4.);
        vec2 pane=fract(tex*4.);
        float bay=cell.x+(3.-cell.y)*4.;
-       // The view direction bounds both offsets inside the atlas gutter even
-       // at grazing angles. Keep gradients continuous across material IDs.
-       vec2 shift=vec2(v.x*orientation,v.y)*vec2(.041,.035);
        vec2 wall=(vec2(floor(bay*.5),1.)+pane)*.25;
-       // Filter narrow poles and lights behind glass more than the paint stencils.
-       vec4 nearLayer=textureGrad(cabin,tex-.46*shift,atlasDX*1.5,atlasDY*1.5);
-       vec3 back=textureGrad(cabin,wall-shift,atlasDX*1.65,atlasDY*1.65).rgb;
-       vec3 interior=nearLayer.rgb+(1.-nearLayer.a)*back;
+       // The seat row is closer to the pane than the opposite wall.
+       const float seatDepth=.40;
+       vec4 nearLayer=cabinLayer(tex-seatDepth*shift,
+         (atlasDX-seatDepth*shiftDX)*1.13,(atlasDY-seatDepth*shiftDY)*1.13);
+       vec3 back=cabinLayer(wall-shift,(atlasDX-shiftDX)*1.28,(atlasDY-shiftDY)*1.28).rgb;
+       float farWindow=smoothstep(.013,.085,back.b-back.r);
+       back*=1.-.29*farWindow*night;
+       vec3 daylight=mix(vec3(1.,.98,.94),pale,.26*(1.-night));
+       vec3 interior=(nearLayer.rgb+(1.-nearLayer.a)*back)*daylight;
        float grazing=1.-clamp(dot(n,v),0.,1.);
-       float transmission=(.55+.44*night)*(.86+.21*random2(cell))*(1.-.86*grazing);
+       // Daylight competes with the practical lights. Reflection gains
+       // weight at shallow angles while the two layers stay visible.
+       float reflection=(.28-.13*night)+.48*pow(grazing,2.);
+       float transmission=(.70+.14*night)*(1.-.56*pow(grazing,1.6));
        float dx=abs(pane.x-.5)*2.6;
        float jamb=bay<6.?.774-dx:.259-abs(dx-.386);
-       float reveal=smoothstep(0.,.085,jamb)*smoothstep(2.26,2.52,h)*(1.-smoothstep(3.21,3.41,h));
-       c=interior*transmission*(.43+.57*reveal)+glass*(.49-.22*night+.46*grazing);
+       float reveal=smoothstep(0.,.09,jamb)*smoothstep(2.24,2.4,h)*(1.-smoothstep(3.21,3.46,h));
+       c=interior*transmission*(.61+.39*reveal)+environment*reflection;
+       c+=pale*(.024+.03*grazing)*(1.-.72*night)+warm*.044*stream;
      }else if(id<5.5){
        c=glass*(.86+.14*cloud)+vec3(.01,.015,.029);
        c+=pale*.047*band(h+.16*local.z-3.026,.018,.091)*abs(n.x);

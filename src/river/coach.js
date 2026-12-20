@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { BatchBuffer } from './batchBuffer.js';
+import { paintCoachInterior } from './coachInterior.js';
 
 // Four columns. Rows 0–1 hold six seating bays and two vestibules, row 2
 // holds their back walls, and row 3 is reserved for signs and paint stencils.
@@ -9,18 +10,9 @@ export function makeAtlas() {
   canvas.width = 2048;
   canvas.height = 1024;
   const g = canvas.getContext('2d');
-  let seed = 44392;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   function rect(c, x, y, w, h) {
     g.fillStyle = c;
     g.fillRect(x, y, w, h);
-  }
-  function shade(y, h, top, mid, bottom) {
-    const f = g.createLinearGradient(0, y, 0, y + h);
-    f.addColorStop(0, top);
-    f.addColorStop(0.48, mid);
-    f.addColorStop(1, bottom);
-    return f;
   }
   function roundedPath(x, y, w, h, r) {
     g.beginPath();
@@ -40,95 +32,7 @@ export function makeAtlas() {
     roundedPath(x, y, w, h, r);
     g.fill();
   }
-  // Opposite wall, with a darker view through the far windows. The light
-  // trough stays on this plane as the nearer handrails move across it.
-  function wall(k) {
-    const doors = k === 3;
-    rect(shade(34, 196, '#be956c', '#f3d9aa', '#423737'), 0, 0, 512, 256);
-    for (let x = doors ? 52 : 70 + 54 * k; x < 512; x += doors ? 211 : 352) {
-      const w = doors ? 184 : 302;
-      rounded('#4a3931', x, 98, w, 101, 12);
-      rounded(shade(100, 92, '#735952', '#b4906a', '#394452'), x + 5, 102, w - 10, 92, 9);
-      rect('#fce0a753', x + 5, 116, w - 10, 3);
-      rect('#211e26b0', x + 6, 125, w - 12, 4);
-      if (doors) rect('#453635', x - 8, 87, 5, 169);
-      else rect('#332d30', x + w * 0.6, 100, 5, 97);
-    }
-    rect(shade(18, 75, '#3a302f', '#dcac76', '#f3d29f'), 0, 0, 512, 89);
-    rect('#836049', 0, 88, 512, 4);
-    rect('#ffdea0', 0, 92, 512, 2);
-    const start = 12 + k * 71;
-    for (let x = start - 353; x < 512; x += 353) {
-      g.shadowColor = '#ffcb79';
-      g.shadowBlur = 20;
-      rounded('#fff9dc', x, 68, 332, 9, 4);
-      g.shadowBlur = 0;
-      rect('#ffe5aa', x, 76, 332, 2);
-    }
-  }
-  // Passenger profiles, seat shells and grab poles occupy a second, premultiplied layer.
-  function interior(k) {
-    const doors = k >= 6;
-    const riders = [1, 2, 0, 2, 1, 3, 0, 1][k];
-    for (let j = 0; j < riders; j++) {
-      const x = 256 + (j - (riders - 1) / 2) * 112 + (random() - 0.5) * 74;
-      const y = doors ? 128 : 141 + random() * 16;
-      g.save();
-      g.translate(x, y);
-      g.scale(random() < 0.5 ? -1 : 1, 0.76);
-      g.rotate(random() * 0.38 - 0.18);
-      g.fillStyle = shade(-23, 86, '#674638', '#31272a', ['#303542', '#493335', '#2c292b'][j]);
-      g.beginPath();
-      g.moveTo(-44, 149);
-      g.bezierCurveTo(-40, 42, -39, 38, -14, 30);
-      g.quadraticCurveTo(-8, 24, -16, 11);
-      g.bezierCurveTo(-36, -36, 15, -33, 17, -10);
-      g.lineTo(22, 1);
-      g.lineTo(18, 3);
-      g.quadraticCurveTo(18, 14, 10, 14);
-      g.lineTo(11, 24);
-      g.bezierCurveTo(36, 36, 39, 39, 46, 149);
-      g.fill();
-      if ((j + k) % 3 === 0) {
-        g.beginPath();
-        g.moveTo(-22, 21);
-        g.bezierCurveTo(-30, -36, 1, -35, 14, -17);
-        g.quadraticCurveTo(-6, -18, 1, 21);
-        g.fill();
-      }
-      g.restore();
-    }
-    if (!doors) {
-      for (let x = 24 + random() * 64; x < 512; x += 132) {
-        rounded('#a58463', x, 182, 116, 95, 14);
-        rounded(shade(182, 53, '#76615b', '#35303a', '#191f2a'), x + 2, 184, 112, 90, 13);
-        rounded('#dfb07757', x + 20, 188, 76, 3, 1.5);
-      }
-    }
-    const pole = doors ? 146 : 128 + random() * 243;
-    rect('#473533', pole, 83, 8, 173);
-    rect('#f5d399', pole + 1, 83, 2, 173);
-    rect('#ae8055', pole + 3, 83, 2, 173);
-    rect('#533e32', 0, 82, 512, 5);
-    rect('#f7d8a2', 0, 82, 512, 2);
-    for (let x = 40 + (k % 3) * 34; x < 512; x += 98) {
-      rect('#573f32', x - 1.5, 85, 3, 17);
-      roundedPath(x - 8, 102, 16, 10, 4);
-      g.strokeStyle = '#594134';
-      g.lineWidth = 2.5;
-      g.stroke();
-    }
-  }
-  for (let k = 0; k < 12; k++) {
-    g.save();
-    g.translate((k % 4) * 512, Math.floor(k / 4) * 256);
-    g.beginPath();
-    g.rect(0, 0, 512, 256);
-    g.clip();
-    if (k < 8) interior(k);
-    else wall(k - 8);
-    g.restore();
-  }
+  paintCoachInterior(g, rounded, roundedPath);
   g.save();
   g.translate(0, 768);
   rect('#151a19', 0, 0, 512, 256);

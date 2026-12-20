@@ -3,31 +3,48 @@ import { bodies, makeAtlas } from './coach.js';
 
 // WebGL2 can be available even when the 2D context lacks roundRect.
 function atlasPaths(native) {
-  const paths = [];
+  const paths = [], painting = [];
   const noop = () => {};
   const context = {
-    save: noop, restore: noop, translate: noop, scale: noop, rotate: noop,
+    save: noop, restore: noop,
+    translate: (...args) => painting.push(['translate', ...args]),
+    scale: (...args) => painting.push(['scale', ...args]),
+    rotate: (...args) => painting.push(['rotate', ...args]),
     rect: noop, clip: noop, fillRect: noop, fillText: noop, beginPath: noop,
     moveTo: noop, lineTo: noop, bezierCurveTo: noop, quadraticCurveTo: noop,
-    fill: noop, stroke: noop, closePath: noop,
+    fill: (path) => { if (path) painting.push(path.outline); },
+    stroke: noop, closePath: noop,
     createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
     arcTo: (...args) => paths.push(args),
   };
   if (native) context.roundRect = (...args) => paths.push(args);
   const original = globalThis.document;
+  const originalPath = globalThis.Path2D;
   try {
     globalThis.document = { createElement: () => ({ getContext: () => context }) };
+    globalThis.Path2D = class {
+      constructor(outline) { this.outline = outline; }
+    };
     const atlas = makeAtlas();
+    assert.equal(atlas.image.width, 2048);
+    assert.equal(atlas.image.height, 1024);
+    assert.equal(atlas.premultiplyAlpha, true);
     atlas.dispose();
-    return paths;
+    return { paths, painting };
   } finally {
+    if (originalPath === undefined) delete globalThis.Path2D;
+    else globalThis.Path2D = originalPath;
     if (original === undefined) delete globalThis.document;
     else globalThis.document = original;
   }
 }
-const nativePaths = atlasPaths(true);
+const { paths: nativePaths, painting } = atlasPaths(true);
 assert(nativePaths.length > 0);
-const arcs = atlasPaths(false);
+assert(painting.some((command) => typeof command === 'string'));
+const { paths: arcs, painting: fallbackPainting } = atlasPaths(false);
+assert.deepEqual(fallbackPainting, painting);
+assert.deepEqual(atlasPaths(true).painting, painting, 'the painted layout must be deterministic');
 assert.equal(arcs.length, 4 * nativePaths.length);
 for (const [i, [x, y, w, h, r]] of nativePaths.entries()) {
   const corners = arcs.slice(i * 4, i * 4 + 4).map(([cx, cy, , , radius]) => [cx, cy, radius]);
@@ -57,6 +74,8 @@ for (const body of [cab, car]) {
       close(normal.getZ(i), side);
       assert(Math.abs(dx) + 4 * 0.041 < 0.5, 'horizontal parallax crosses a tile');
       assert(Math.abs(dy) + 4 * 0.035 < 0.5, 'vertical parallax crosses a tile');
+      assert((0.5 - Math.abs(dx) - 4 * 0.041) * 512 > 8, 'horizontal mip gutter');
+      assert((0.5 - Math.abs(dy) - 4 * 0.035) * 256 > 8, 'vertical mip gutter');
       if (!bays.has(bay)) bays.set(bay, { cell, halves: new Set() });
       assert.equal(bays.get(bay).cell, cell, 'split interior');
       bays.get(bay).halves.add(Math.sign(dx));
