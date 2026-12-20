@@ -26,7 +26,7 @@ const black = 0x181821,
   white = 0xf4eee2;
 const vertex = `
   attribute vec3 pigment;
-  attribute float joint, finish;
+  attribute float joint, finish, armSurface;
   uniform mat4 rig[16];
   varying vec3 vN, vP, color, body;
   varying float gloss;
@@ -34,9 +34,20 @@ const vertex = `
     mat4 bone=rig[int(joint)];
     if(joint>0. && joint<1.) bone=rig[0]*(1.-joint)+rig[1]*joint;
     vec4 p=bone*vec4(position,1.);
+    vec3 n=mat3(bone)*normal;
+    if(armSurface>.5){
+      int shoulder=int(joint);
+      mat4 elbow=rig[shoulder+1], wrist=rig[shoulder+2];
+      float bend=1.-smoothstep(-.390,-.247,position.y);
+      float flex=1.-smoothstep(-.629,-.541,position.y);
+      p=mix(p,elbow*vec4(position+vec3(0.,.32,0.),1.),bend);
+      p=mix(p,wrist*vec4(position+vec3(0.,.584,0.),1.),flex);
+      n=mix(n,mat3(elbow)*normal,bend);
+      n=mix(n,mat3(wrist)*normal,flex);
+    }
     vec4 world=modelMatrix*p;
     vP=world.xyz; body=p.xyz;
-    vN=mat3(modelMatrix)*mat3(bone)*normal;
+    vN=mat3(modelMatrix)*n;
     color=pigment; gloss=finish;
     gl_Position=projectionMatrix*viewMatrix*world;
   }`;
@@ -77,18 +88,20 @@ const fragment = `
 
 // Lathe asymmetric sections around each bone. Uneven hems, fabric folds,
 // pockets and footwear share a single indexed draw per performer.
-function wardrobe(id) {
+function wardrobe(id, roof) {
   const [skin, shirt, pants, gold, hair, cut] = kit(id);
-  const femme = cut === 1 || cut === 3;
+  const femme = roof || cut === 1 || cut === 3;
   const positions = [],
     indices = [],
     colors = [],
     joints = [],
-    finishes = [];
-  function loft(j, c, rows, gloss = 0, n = 14, wrinkle = 0) {
+    finishes = [],
+    arms = [];
+  function loft(j, c, rows, gloss = 0, n = 14, wrinkle = 0, arm = false) {
     const start = joints.length;
     for (let l = 0; l < rows.length; l++) {
       const [y, rx, rz = rx, x = 0, z = 0] = rows[l];
+      const pigment = typeof c === 'function' ? c(y) : c;
       for (let k = 0; k < n; k++) {
         const t = (2 * pi * k) / n;
         const crease = wrinkle * (0.049 * sin(t * 5 + l * 0.68) + 0.026 * sin(9 * t - 1.6 * l));
@@ -99,12 +112,13 @@ function wardrobe(id) {
           z + rz * sin(t) * (1 + crease)
         );
         colors.push(
-          ((c >> 16) / 255) * light,
-          (((c >> 8) & 255) / 255) * light,
-          ((c & 255) / 255) * light
+          ((pigment >> 16) / 255) * light,
+          (((pigment >> 8) & 255) / 255) * light,
+          ((pigment & 255) / 255) * light
         );
         joints.push(typeof j === 'function' ? j(y) : j);
-        finishes.push(gloss);
+        finishes.push(typeof gloss === 'function' ? gloss(y) : gloss);
+        arms.push(Number(arm));
         const a = start + l * n + k,
           b = start + l * n + ((k + 1) % n);
         if (l) indices.push(a - n, a, b, b, b - n, a - n);
@@ -195,7 +209,7 @@ function wardrobe(id) {
       ball(1, scarf, 0, 0.454 - 0.004 * i, 0.131 + 0.005 * sin(i), 0.004, 0.003, 0.004, 1.8, 5);
     band(1, scarf, 0.536, 0.111, 0.093, 0.017);
   }
-  // Neck, tapered jaw, ears and a raised bridge under smoked lenses.
+  // Neck, tapered jaw, ears and nose.
   loft(
     1,
     skin,
@@ -226,16 +240,29 @@ function wardrobe(id) {
   ball(2, femme ? 0x8e4844 : 0x643a32, 0, -0.067, 0.101, 0.027, 0.005, 0.006);
   for (const side of [-1, 1]) {
     ball(2, skin, side * 0.091, -0.019, 0, 0.015, 0.029, 0.019, 1);
-    ball(2, black, side * 0.046, 0.002, 0.097, 0.052, 0.03, 0.021, 2, 12);
-    ball(2, gold, side * 0.09, 0.009, 0.057, 0.006, 0.007, 0.051, 2, 6);
+    if (roof) {
+      ball(2, 0xcda791, side * 0.034, 0.007, 0.094, 0.018, 0.007, 0.006);
+      ball(2, 0x33262b, side * 0.033, 0.008, 0.1, 0.006, 0.007, 0.002);
+      ball(2, hair, side * 0.036, 0.024, 0.092, 0.023, 0.004, 0.004);
+    } else {
+      ball(2, black, side * 0.046, 0.002, 0.097, 0.052, 0.03, 0.021, 2, 12);
+      ball(2, gold, side * 0.09, 0.009, 0.057, 0.006, 0.007, 0.051, 2, 6);
+    }
     ball(2, gold, side * 0.101, -0.053, 0.009, 0.006, femme ? 0.021 : 0.008, 0.007, 2, 6);
   }
-  band(2, gold, 0.009, 0.022, 0.005, 0.007, 0.116, 2);
-  // Independent silhouettes match the four dancers in the studio.
+  if (!roof) band(2, gold, 0.009, 0.022, 0.005, 0.007, 0.116, 2);
+  // Give the seven studio dancers distinct hair silhouettes.
   ball(2, hair, 0, 0.068, -0.01, 0.108, 0.085, 0.12);
   if (femme) {
     ball(2, hair, 0, 0.009, -0.071, 0.103, 0.119, 0.068);
-    if (cut === 3)
+    if (roof && (id === 2 || id === 4)) {
+      for (let i = 0; i < 19; i++) {
+        const angle = i * 2.4, rise = i / 19;
+        const radius = 0.104 * Math.sqrt(1 - rise * rise);
+        ball(2, hair, radius * cos(angle), -0.018 + 0.151 * rise, radius * sin(angle) - 0.029,
+          0.037, 0.047, 0.042, 0, 7);
+      }
+    } else if (cut === 3)
       for (const side of [-1, 1]) {
         ball(2, hair, side * 0.088, 0.127, -0.044, 0.061, 0.061, 0.059, 0, 12);
         ball(2, gold, side * 0.088, 0.1, -0.078, 0.038, 0.009, 0.035, 2);
@@ -246,8 +273,8 @@ function wardrobe(id) {
         3,
         hair,
         [
-          [-0.391, 0.012, 0.013, 0, -0.039],
-          [-0.312, 0.041, 0.045, 0, -0.055],
+          [-(roof && id === 1 ? 0.24 : 0.391), 0.012, 0.013, 0, -0.039],
+          [-(roof && id === 1 ? 0.205 : 0.312), 0.041, 0.045, 0, -0.055],
           [-0.19, 0.06, 0.054, 0, -0.065],
           [-0.074, 0.066, 0.059, 0, -0.053],
           [0.012, 0.041, 0.049],
@@ -367,73 +394,57 @@ function wardrobe(id) {
     ball(j + 5, gold, s * 0.067, -0.022, 0.052, 0.007, 0.009, 0.063, 1.8);
     for (let l = 0; l < 3; l++)
       ball(j + 5, white, 0, 0.028 - l * 0.013, 0.088 + l * 0.021, 0.041, 0.004, 0.007, 0, 7);
+    const cuff = femme ? -0.099 : -0.206;
+    // The sleeve, elbow, wrist and palm share one loft in shoulder space.
+    // Extra rings on either side of the hinges carry the skinning weights.
     loft(
       j,
-      skin,
+      (y) => y < cuff ? skin : shirt,
       [
-        [-0.363, 0.022, 0.022],
-        [-0.332, 0.042, 0.04],
-        [-0.304, 0.046, 0.046],
-        [-0.246, 0.048 * w, 0.048 * w],
-        [-0.164, 0.061 * w, 0.062 * w],
-        [-0.094, 0.067 * w, 0.064 * w],
-        [-0.035, 0.074 * w, 0.07 * w],
-        [0.017, 0.067 * w, 0.065 * w],
-        [0.051, 0.045, 0.045],
-        [0.064, 0, 0],
+        [-0.675, 0.005, 0.023, -s * 0.009, 0.007],
+        [-0.667, 0.015, 0.033, -s * 0.007, 0.006],
+        [-0.638, 0.019, 0.037, -s * 0.003, 0.005],
+        [-0.609, 0.020, 0.032, 0, 0.003],
+        [-0.584, 0.022, 0.027],
+        [-0.555, 0.025, 0.029],
+        [-0.506, 0.032 * w, 0.036 * w],
+        [-0.443, 0.041 * w, 0.046 * w],
+        [-0.391, 0.047 * w, 0.049 * w],
+        [-0.355, 0.046 * w, 0.045 * w, -s * 0.003],
+        [-0.32, 0.042 * w, 0.044 * w, -s * 0.006],
+        [-0.282, 0.046 * w, 0.047 * w],
+        [-0.237, 0.053 * w, 0.051 * w],
+        ...(femme ? [[-0.179, 0.061 * w, 0.059 * w]] : []),
+        [cuff - 0.003, (femme ? 0.068 : 0.057) * w, (femme ? 0.064 : 0.057) * w],
+        [cuff, (femme ? 0.078 : 0.069) * w, (femme ? 0.074 : 0.066) * w],
+        [cuff + 0.026, (femme ? 0.077 : 0.074) * w, (femme ? 0.074 : 0.072) * w],
+        [-0.037, 0.079 * w, 0.076 * w],
+        [0.012, 0.073 * w, 0.069 * w],
+        [0.052, 0.046 * w, 0.051 * w],
+        [0.074, 0, 0, -s * 0.012],
       ],
-      1
-    );
-    const reach = femme ? 0.097 : 0.244;
-    loft(
-      j,
-      shirt,
-      [
-        [-reach, 0.083 * w, 0.084 * w],
-        [-reach + 0.014, 0.087 * w, 0.09 * w],
-        [-reach + 0.04, 0.079 * w, 0.082 * w],
-        [-0.042, 0.085 * w, 0.088 * w],
-        [0.012, 0.079 * w, 0.083 * w],
-        [0.049, 0.056, 0.06],
-        [0.065, 0, 0],
-      ],
+      (y) => y < cuff ? 1 : 0,
+      16,
       0,
-      14,
-      0.68
+      true
     );
-    band(j, femme ? gold : shirt, -reach + 0.01, 0.087 * w, 0.089 * w, 0.014);
-    loft(
-      j + 1,
-      skin,
-      [
-        [-0.28, 0.027, 0.029],
-        [-0.254, 0.03, 0.033],
-        [-0.213, 0.033, 0.034],
-        [-0.127, 0.041 * w, 0.046 * w],
-        [-0.079, 0.049 * w, 0.051 * w],
-        [-0.035, 0.049 * w, 0.048 * w],
-        [0.01, 0.041, 0.04],
-        [0.039, 0, 0],
-      ],
-      1
-    );
-    band(j + 1, black, -0.233, 0.035, 0.038, 0.029);
-    band(j + 1, gold, -0.219, 0.036, 0.039, 0.011, 0, 2);
-    ball(j + 2, skin, 0, -0.035, 0, 0.031, 0.058, 0.046, 1);
-    ball(j + 2, skin, -s * 0.014, -0.047, 0.042, 0.017, 0.037, 0.018, 1);
-    for (let k = 0; k < 4; k++)
-      ball(
-        j + 2,
-        skin,
-        -s * 0.011,
-        -0.096 + 0.007 * Math.abs(k - 2),
-        -0.031 + 0.021 * k,
-        0.013,
-        0.043 - 0.004 * Math.abs(k - 2),
-        0.011,
-        1,
-        6
-      );
+    // Taper curved digits from the palm instead of capping them with spheres.
+    for (let k = 0; k < 4; k++) {
+      const z = -0.02 + 0.018 * k;
+      const length = [0.043, 0.059, 0.065, 0.057][k];
+      loft(j + 2, skin, [
+        [-0.077 - length, 0.002, 0.003, -s * 0.023, z * 1.16],
+        [-0.072 - length, 0.007, 0.0065, -s * 0.021, z * 1.14],
+        [-0.079 - length * 0.56, 0.008, 0.007, -s * 0.016, z * 1.06],
+        [-0.071, 0.009, 0.0085, -s * 0.008, z],
+      ], 1, 9);
+    }
+    loft(j + 2, skin, [
+      [-0.081, 0.002, 0.003, -s * 0.026, 0.045],
+      [-0.073, 0.008, 0.008, -s * 0.022, 0.045],
+      [-0.051, 0.01, 0.011, -s * 0.013, 0.034],
+      [-0.027, 0.011, 0.011, -s * 0.006, 0.018],
+    ], 1, 10);
   }
   const g = new T.BufferGeometry();
   for (const [name, array, size] of [
@@ -441,6 +452,7 @@ function wardrobe(id) {
     ['pigment', colors, 3],
     ['joint', joints, 1],
     ['finish', finishes, 1],
+    ['armSurface', arms, 1],
   ])
     g.setAttribute(name, new T.Float32BufferAttribute(array, size));
   g.setIndex(indices);
@@ -483,8 +495,10 @@ function local(matrix, base, x, y, z, yaw, pitch, roll) {
 // Solve a planted ankle and a pole-directed knee, never stretch the shin.
 function solveLeg(thigh, shin, side) {
   axis.subVectors(b, a);
-  const length = axis.length();
-  axis.multiplyScalar(1 / length);
+  const distance = axis.length();
+  const length = Math.min(distance, 0.879);
+  axis.multiplyScalar(1 / distance);
+  b.copy(a).addScaledVector(axis, length);
   const along = (length * length + 0.448 ** 2 - 0.434 ** 2) / (2 * length);
   pole.set(side * 0.28, 0, 1);
   pole.addScaledVector(axis, -pole.dot(axis)).normalize();
@@ -497,22 +511,23 @@ function solveLeg(thigh, shin, side) {
   spin.setFromUnitVectors(axisY, pole.subVectors(b, knee).normalize());
   shin.makeRotationFromQuaternion(spin).setPosition(knee);
 }
-export function dancerPose(rig, id, beat, energy, accent = 0) {
+export function dancerPose(rig, id, beat, energy, accent = 0, { roof, role, seatHeight } = {}) {
   const cut = kit(id)[5],
-    femme = cut === 1 || cut === 3;
+    femme = roof || cut === 1 || cut === 3;
   const phase = id * 2.39;
   const t = beat + 0.065 * sin(phase) - 0.04;
   const pulse = 2 * pi * t,
     bar = pi * t;
-  const weight = sin(bar * 0.5 + phase * 0.06),
+  const quiet = role === 'lounge' || role === 'dj';
+  const weight = sin(bar * 0.5 + phase * 0.06) * (quiet ? 0.28 : 1),
     groove = sin(bar - 0.44);
-  const drive = 0.74 + 0.25 * energy + 0.09 * accent;
-  const strike = (0.5 + 0.5 * cos(pulse - 0.15)) ** 1.5;
+  const drive = (0.74 + 0.25 * energy + 0.09 * accent) * (quiet ? 0.48 : 1);
+  const strike = (0.5 + 0.5 * cos(pulse - 0.42)) ** 2;
   const slide = (cut === 2 ? 0.18 : 0.127) * weight * drive + 0.027 * groove;
   const yaw =
     0.24 * sin(bar * 0.5 - 0.55) + 0.18 * sin(bar * 0.25 + phase) + 0.12 * sin(bar * 0.125);
-  const h =
-    0.913 - drive * (0.076 * strike + 0.032 * (1 + sin(0.5 * bar + phase)) + 0.013 * groove);
+  const h = seatHeight ??
+    (0.915 - drive * (0.046 * strike + 0.028 * (1 + sin(0.5 * bar + phase)) + 0.013 * groove));
   const dip =
     (cut === 0 ? 0.19 : 0.1) + 0.07 * drive * sin(pulse - 0.95) + 0.092 * cos(bar * 0.25 + 0.1);
   local(rig[0], null, slide, h, 0.031 * cos(bar + 0.4), yaw * 0.62, 0.018, 0.102 * weight);
@@ -550,36 +565,38 @@ export function dancerPose(rig, id, beat, energy, accent = 0) {
     const j = 4 + i * 6,
       s = i ? 1 : -1;
     const step = bar * 0.5 + (i ? 0 : pi) + phase * 0.06;
-    const lift = Math.max(0, cos(step)) ** 3;
+    const lift = quiet ? 0 : Math.max(0, cos(step)) ** 4;
     const tap = sin(step) * lift;
-    const heel = 0.137 * strike + 0.24 * lift;
-    const ankle = 0.085 + 0.106 * lift + 0.21 * sin(heel);
+    const heel = lift * (0.12 + 0.21 * sin(step + 0.62));
+    const ankle = 0.084 + 0.081 * lift + 0.16 * sin(heel);
     b.set(
       s * (0.19 + 0.051 * sin(phase) + 0.12 * tap),
       ankle,
-      0.055 * s + 0.114 * tap + 0.031 * lift
+      seatHeight ? 0.413 + 0.04 * s : 0.055 * s + 0.114 * tap + 0.031 * lift
     );
     a.set(s * 0.102, 0, 0).applyMatrix4(rig[0]);
     solveLeg(rig[j + 3], rig[j + 4], s);
     local(rig[j + 5], null, b.x, b.y, b.z, s * 0.144 + 0.21 * tap, heel, 0);
     const phrase = phrases[cut];
     const clock = t / 4 + id * 1.72 + (i ? 0.135 : 0) + 16;
-    const slot = Math.floor(clock),
-      idx = (slot % 8) * 2 + i;
-    const from = gestures[phrase[idx]],
-      to = gestures[phrase[(idx + 2) % 16]];
-    const mix = ease((clock - slot - 0.47) / 0.53);
-    const roll =
-      from[0] +
-      (to[0] - from[0]) * mix +
-      0.115 * sin(bar * 0.5 + s) +
-      0.098 * drive * sin(pulse - 0.97 + s * 0.29);
-    const elbow =
-      from[1] +
-      (to[1] - from[1]) * mix +
-      drive * (0.183 * cos(bar + s * 1.48) + 0.17 * sin(pulse - 1.2));
-    const reach = from[2] + (to[2] - from[2]) * mix + 0.12 * groove * s;
-    const swing = from[3] + (to[3] - from[3]) * mix;
+    const slot = Math.floor(clock);
+    const f = clock - slot;
+    const previous = gestures[phrase[((slot + 7) % 8) * 2 + i]];
+    const from = gestures[phrase[(slot % 8) * 2 + i]];
+    const to = gestures[phrase[((slot + 1) % 8) * 2 + i]];
+    const next = gestures[phrase[((slot + 2) % 8) * 2 + i]];
+    const left = (1 - f) ** 3 / 6;
+    const right = f ** 3 / 6;
+    const centre = (4 - 6 * f ** 2 + 3 * f ** 3) / 6;
+    const forward = 1 - left - right - centre;
+    const blend = (k) => previous[k] * left + from[k] * centre + to[k] * forward + next[k] * right;
+    const mixing = role === 'dj';
+    const roll = quiet ? 0.18 + 0.09 * groove : blend(0) + 0.125 * sin(bar * 0.5 + s) +
+      0.102 * drive * sin(pulse - 0.74 + s * 0.29);
+    const elbow = quiet ? 0.92 + 0.16 * sin(bar * 0.49 + s) :
+      blend(1) + drive * (0.22 * cos(bar + s * 1.12) + 0.128 * sin(pulse - 1.47));
+    const reach = quiet ? (mixing ? 0.48 : 0.24) + 0.073 * groove * s : blend(2) + 0.14 * groove * s;
+    const swing = quiet ? 0.04 : blend(3);
     local(
       rig[j],
       rig[1],
@@ -590,33 +607,45 @@ export function dancerPose(rig, id, beat, energy, accent = 0) {
       -reach,
       s * (roll + swing * 0.27 * cos(bar - 0.37))
     );
-    local(rig[j + 1], rig[j], 0, -0.32, 0, -s * 0.44, -Math.max(0.16, elbow), -s * 0.12);
+    local(rig[j + 1], rig[j], 0, -0.32, 0, -s * 0.26, -(0.18 + 1.45 * Math.tanh(Math.max(0, elbow) / 1.45)), -s * 0.075);
     local(
       rig[j + 2],
       rig[j + 1],
       0,
       -0.264,
       0,
-      0.24 * sin(bar + s),
-      -0.15 + 0.18 * cos(pulse - 1.56),
-      s * 0.17 * sin(bar - 0.84)
+      0.14 * sin(bar + s - 0.37),
+      -0.10 + 0.14 * cos(pulse - 1.85),
+      s * 0.12 * sin(bar - 1.08)
     );
   }
 }
-export function performer(id, uniforms, sharedGeometry) {
+export function performer(id, uniforms, { sharedGeometry, roof, role, seat } = {}) {
   const rig = Array.from({ length: 16 }, () => new M());
   const material = new T.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,
     uniforms: { ...uniforms, rig: { value: rig } },
   });
-  const mesh = new T.Mesh(sharedGeometry || wardrobe(id), material);
+  const mesh = new T.Mesh(sharedGeometry || wardrobe(id, roof), material);
+  const feet = [new V(), new V()];
+  const centre = new V();
+  const pose = { roof, role, seatHeight: undefined };
+  if (roof) mesh.name = 'Roof dancer ' + (id + 1);
   return {
     mesh,
     rig,
+    feet,
+    centre,
     update(beat, energy, accent, look) {
-      dancerPose(rig, id, beat, energy, accent);
-      mesh.rotation.y = look + 0.31 * sin(beat * 0.41 + id * 0.78) + 0.17 * sin(beat * 0.24 + id);
+      if (seat) pose.seatHeight = 0.724 / mesh.scale.y;
+      dancerPose(rig, id, beat, energy, accent, pose);
+      const turn = role === 'dj' || role === 'lounge' ? 0.25 : 1;
+      mesh.rotation.y = look + turn * (0.22 * sin(beat * 0.41 + id * 0.78) + 0.11 * sin(beat * 0.24 + id));
+      centre.set(0, 0.23, 0).applyMatrix4(rig[1]).applyQuaternion(mesh.quaternion);
+      for (let i = 0; i < feet.length; i++) {
+        feet[i].set(0, -0.084, 0.06).applyMatrix4(rig[9 + 6 * i]).applyQuaternion(mesh.quaternion);
+      }
     },
     dispose() {
       if (!sharedGeometry) mesh.geometry.dispose();

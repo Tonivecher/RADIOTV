@@ -1,3 +1,24 @@
+// Linear blend skinning shortens the cross section when an elbow or wrist
+// bends. Recover part of the radial volume around the bind joint.
+export const armVolume = `
+  vec3 roundJoint(mat3 skin, vec3 point, vec3 pivot, vec3 axis, float radius){
+    vec3 d=point-pivot;
+    float along=dot(d,axis);
+    vec3 radial=d-axis*along;
+    vec3 bent=skin*radial;
+    float restore=clamp(length(radial)/max(.0001,length(bent))-1.,0.,.66);
+    return bent*restore*(1.-smoothstep(.01,radius,abs(along)));
+  }
+  vec3 roundArm(mat3 skin, vec3 point){
+    if(abs(point.x)<.263) return vec3(0.);
+    float side=sign(point.x);
+    return roundJoint(skin,point,vec3(side*.3589,1.2098,-.0628),
+                      vec3(side*.754,-.651,.091),.116)
+          +roundJoint(skin,point,vec3(side*.5244,1.063,.0306),
+                      vec3(side*.556,-.762,.332),.067);
+  }
+`;
+
 export const costumeVertex = `
   attribute vec4 weights,joints;
   attribute float surface;
@@ -12,6 +33,7 @@ export const costumeVertex = `
   varying float type,occlusion;
   varying vec2 coord;
   float bell(float v){return exp(-v*v);}
+  ${armVolume}
   void main(){
     mat4 skin=rig[int(joints.x)]*weights.x+rig[int(joints.y)]*weights.y+
               rig[int(joints.z)]*weights.z+rig[int(joints.w)]*weights.w;
@@ -120,11 +142,7 @@ export const costumeVertex = `
       p+=sway;
     }
     if(surface==0.){
-      // Restore volume lost to linear skinning when the wrist twists.
-      vec3 arm=cut-vec3(sign(rest.x)*.5244,1.063,.0306);
-      float r=length(arm);
-      vec3 rolled=mat3(skin)*arm;
-      p+=rolled*clamp(r/max(.0001,length(rolled))-1.,0.,.65)*(1.-smoothstep(.015,.083,r));
+      p+=roundArm(mat3(skin),cut);
       p.z+=.003*motion.w*smoothstep(1.1,1.28,rest.y);
     }
     // Approximate contact shadows from the animated head, palms and forearms

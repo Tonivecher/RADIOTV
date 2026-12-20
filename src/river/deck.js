@@ -6,6 +6,120 @@ import { smokingGesture } from './gesture.js';
 import { partyMotion } from './partyMotion.js';
 import { partyEffects } from './partyEffects.js';
 import { floor } from './linerModel.js';
+import { armVolume } from './costume.js';
+
+// The source meshes retain the raised lip of their original sleeves. The
+// wardrobe can expose that skin, so fair the upper arm in bind space. Weld
+// by position for the calculation and keep per-island vertices and UVs.
+function refineArms(bytes, coords, triangles, style) {
+  const vertices = new Map(), nodes = new Map();
+  const axis = new T.Vector3(0.739, -0.674, -0.009).normalize();
+  const sample = new T.Vector3();
+  for (let i = 0; i < bytes.length; i += 22) {
+    const p = i / 2;
+    if (bytes[i + 9] || Math.abs(coords[p]) < 1340 || coords[p + 1] < 8400) continue;
+    const key = `${coords[p]},${coords[p + 1]},${coords[p + 2]}`;
+    let node = nodes.get(key);
+    if (!node) {
+      const point = new T.Vector3().fromArray(coords, p);
+      sample.set(Math.abs(point.x) - 1721, point.y - 13800, point.z + 605);
+      const t = sample.dot(axis) * 0.0001;
+      const trim = style < 4 ? 0.129 : 0.18;
+      const amount = T.MathUtils.smoothstep(t, 0.013, 0.055) *
+        (1 - T.MathUtils.smoothstep(t, trim, trim + 0.064)) *
+        T.MathUtils.smoothstep(Math.abs(point.x), 1540, 1890);
+      node = { point, next: point.clone(), amount, ids: [], edges: new Set(), normal: new T.Vector3() };
+      nodes.set(key, node);
+    }
+    node.ids.push(i);
+    vertices.set(i / 22, node);
+  }
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = vertices.get(triangles[i]), b = vertices.get(triangles[i + 1]), c = vertices.get(triangles[i + 2]);
+    if (a && b) { a.edges.add(b); b.edges.add(a); }
+    if (b && c) { b.edges.add(c); c.edges.add(b); }
+    if (c && a) { c.edges.add(a); a.edges.add(c); }
+  }
+  const moving = [...nodes.values()].filter((node) => node.amount > 0 && node.edges.size > 2);
+  // Alternating smoothing and inflation removes the local rim without
+  // steadily shrinking the shoulder across the passes.
+  for (const step of [0.76, -0.31, 0.76, -0.31, 0.76, -0.31, 0.76, -0.31]) {
+    for (const node of moving) {
+      sample.set(0, 0, 0);
+      for (const edge of node.edges) sample.add(edge.point);
+      sample.multiplyScalar(1 / node.edges.size).sub(node.point);
+      node.next.copy(node.point).addScaledVector(sample, node.amount * step);
+    }
+    for (const node of moving) node.point.copy(node.next);
+  }
+  const from = new T.Vector3(), edge = new T.Vector3();
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+    const v = vertices.get(a), w = vertices.get(b), x = vertices.get(c);
+    if (!v && !w && !x) continue;
+    if (v) sample.copy(v.point);
+    else sample.fromArray(coords, a * 11);
+    if (w) from.copy(w.point);
+    else from.fromArray(coords, b * 11);
+    if (x) edge.copy(x.point);
+    else edge.fromArray(coords, c * 11);
+    from.sub(sample);
+    edge.sub(sample).cross(from);
+    v?.normal.add(edge);
+    w?.normal.add(edge);
+    x?.normal.add(edge);
+  }
+  const normal = new T.Vector3();
+  for (const { ids, normal: surface, point, amount } of nodes.values()) {
+    if (ids.length === 1 && amount === 0) continue;
+    const first = ids[0];
+    const p = first / 2;
+    normal.set(0, 0, 0);
+    const directions = new Set(), influences = new Map();
+    for (const i of ids) {
+      const x = bytes[i + 6], y = bytes[i + 7], z = bytes[i + 8];
+      const direction = (x << 16) | (y << 8) | z;
+      if (!directions.has(direction)) {
+        directions.add(direction);
+        normal.x += x - 128;
+        normal.y += y - 128;
+        normal.z += z - 128;
+      }
+      for (let j = 0; j < 4; j++) {
+        const weight = bytes[i + 18 + j];
+        if (!weight) continue;
+        const joint = bytes[i + 14 + j];
+        influences.set(joint, (influences.get(joint) ?? 0) + weight);
+      }
+    }
+    normal.normalize();
+    surface.normalize();
+    if (surface.dot(normal) < 0) surface.negate();
+    if (surface.lengthSq()) normal.lerp(surface, amount * 0.88).normalize();
+    normal.multiplyScalar(127);
+    const ranked = [...influences].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const sum = ranked.reduce((total, [, weight]) => total + weight, 0);
+    let remaining = 255;
+    for (let j = 0; j < ranked.length; j++) {
+      const [joint, weight] = ranked[j];
+      const quantized = j === ranked.length - 1 ? remaining : Math.round((255 * weight) / sum);
+      bytes[first + 14 + j] = joint;
+      bytes[first + 18 + j] = quantized;
+      remaining -= quantized;
+    }
+    bytes.fill(0, first + 18 + ranked.length, first + 22);
+    bytes[first + 6] = Math.round(normal.x + 128);
+    bytes[first + 7] = Math.round(normal.y + 128);
+    bytes[first + 8] = Math.round(normal.z + 128);
+    coords[p] = Math.round(point.x);
+    coords[p + 1] = Math.round(point.y);
+    coords[p + 2] = Math.round(point.z);
+    for (const i of ids.slice(1)) {
+      bytes.copyWithin(i, first, first + 9);
+      bytes.copyWithin(i + 14, first + 14, first + 22);
+    }
+  }
+}
 
 // Seven adult Microsoft Rocketbox meshes (cast/LICENSE.txt). Skin weights
 // and bind space match the 42-joint train palette. All costumes share one UV atlas.
@@ -27,9 +141,13 @@ export function readDeck(data) {
     )
       throw Error('Bad guest mesh');
     const g = new T.BufferGeometry();
-    const bytes = new T.InterleavedBuffer(new Uint8Array(data, cursor, size * 22), 22);
-    const coords = new T.InterleavedBuffer(new Int16Array(data, cursor, size * 11), 11);
-    const tex = new T.InterleavedBuffer(new Uint16Array(data, cursor, size * 11), 11);
+    const vertices = new Uint8Array(data, cursor, size * 22).slice();
+    const positions = new Int16Array(vertices.buffer);
+    const triangles = new Uint16Array(data, cursor + size * 22, indices);
+    refineArms(vertices, positions, triangles, i);
+    const bytes = new T.InterleavedBuffer(vertices, 22);
+    const coords = new T.InterleavedBuffer(positions, 11);
+    const tex = new T.InterleavedBuffer(new Uint16Array(vertices.buffer), 11);
     for (const [name, source, n, offset, unit] of [
       ['position', coords, 3, 0, false],
       ['normal', bytes, 3, 6, false],
@@ -40,7 +158,7 @@ export function readDeck(data) {
     ])
       g.setAttribute(name, new T.InterleavedBufferAttribute(source, n, offset, unit));
     cursor += size * 22;
-    g.setIndex(new T.BufferAttribute(new Uint16Array(data, cursor, indices), 1));
+    g.setIndex(new T.BufferAttribute(triangles, 1));
     cursor += indices * 2;
     g.boundingSphere = new T.Sphere(new T.Vector3(0, 1.02, 0), 1.46);
     shapes.push(g);
@@ -56,20 +174,24 @@ const vertex = `
   varying vec2 tex;
   varying float part;
   varying vec3 normalW,world,rest;
+  ${armVolume}
   void main(){
     mat4 skin=rig[int(joints.x)]*weights.x+rig[int(joints.y)]*weights.y+
               rig[int(joints.z)]*weights.z+rig[int(joints.w)]*weights.w;
     rest=position*.0001;
     vec3 cut=rest;
+    vec3 n=normal-128.;
     if(style<4. && cloth>.5 && cloth<2.5){
       float ends=(1.-smoothstep(1.34,1.64,rest.y))*(1.-smoothstep(-.156,-.091,rest.z));
       float gust=time*(3.52+.37*style)+variant*1.73+rest.y*8.6;
       cut.x+=ends*(.018+.016*energy)*sin(gust);
       cut.z-=ends*.014*(.72+sin(gust*.84));
     }
-    vec4 p=modelMatrix*skin*vec4(cut,1.);
+    vec3 deformed=(skin*vec4(cut,1.)).xyz;
+    if(cloth<.5 || cloth>4.5 && cloth<5.5) deformed+=roundArm(mat3(skin),cut);
+    vec4 p=modelMatrix*vec4(deformed,1.);
     world=p.xyz;
-    normalW=mat3(modelMatrix)*mat3(skin)*(normal-128.);
+    normalW=mat3(modelMatrix)*mat3(skin)*n;
     tex=uv; part=cloth;
     gl_Position=projectionMatrix*viewMatrix*p;
   }
@@ -148,8 +270,8 @@ const fragment = `
         float navel=exp(-10600.*dot(vec2(x,y-1.082),vec2(x,y-1.082)))*front;
         tone*=1.-.153*exp(-780.*pow(abs(y-1.16),2.))*torso-.42*navel;
         tone*=1.-.16*exp(-900.*pow(abs(y-1.38),2.))*inside*front;
-        c=mix(c,tone*(.965+.035*shade),skin);
-        shine=.058*skin+top*.43+.29*seams+.24*boot+.16*bottom;
+        c=mix(c,tone*(.927+.073*shade),skin);
+        shine=.034*skin+top*.34+.21*seams+.24*boot+.16*bottom;
       }else{
         float jersey=step(waist,y);
         float tank=step(x,.118+.051*(1.-smoothstep(1.15,1.34,y)));
@@ -179,7 +301,7 @@ const fragment = `
         float muscle=front*torso*(.142*exp(-1450.*pow(abs(y-1.245),2.))+.161*exp(-900.*x*x));
         tone*=1.-muscle-.093*front*exp(-2860.*pow(abs(y-1.094),2.));
         c=mix(c,tone*(.965+.035*shade),skin);
-        shine=.092+.11*(1.-skin);
+        shine=.048+.12*(1.-skin);
       }
     }else if(part<2.5){
       float hair=step(1.5,part);
@@ -195,7 +317,7 @@ const fragment = `
     }else{
       c=coal;
       if(part>3.5&&part<4.5){c=metal;shine=.89;}
-      if(part>4.5&&part<5.5){c=tint;glow=.55+.19*energy;}
+      if(part>4.5&&part<5.5){c=mix(tint,coal,.14);glow=.26+.12*energy;}
       if(part>5.5&&part<6.5){c=mix(coal,tint,.27+.115*n.y);shine=1.04;}
       if(part>6.5)c=tone;
     }
@@ -636,8 +758,13 @@ export function deckParty(parent, light, invalidate) {
           files.atlas.dispose();
           return;
         }
-        atlas = files.atlas;
-        shapes = readDeck(files.data);
+        try {
+          shapes = readDeck(files.data);
+          atlas = files.atlas;
+        } catch (error) {
+          files.atlas.dispose();
+          throw error;
+        }
         invalidate?.();
       })
       .catch(() => {
@@ -662,9 +789,11 @@ export function deckParty(parent, light, invalidate) {
     actors = spots.map(({ x, y, z, style, take, scale }, i) => {
       let actor;
       const spot = spots[i];
-      if (fallback && spot.seat) return null;
       if (fallback) {
-        actor = performer(style, { ...light, energy, arrival: { value: 1 } }, shared[style]);
+        const { role, seat } = spot;
+        actor = performer(style, { ...light, energy, arrival: { value: 1 } }, {
+          sharedGeometry: shared[style], role, seat,
+        });
         shared[style] = actor.mesh.geometry;
       } else {
         const { rig, sample } = danceTrack(company, take);
@@ -740,7 +869,8 @@ export function deckParty(parent, light, invalidate) {
         if (!who) continue;
         const sway = Math.sin(0.14 * beat + i * 2.72);
         const groove = beat + phase + 0.083 * sway + 0.052 * Math.sin(Math.PI * beat + phase);
-        const turn = spots[i].partner ? 0.57 * Math.sin(0.82 * beat + phase) : 0.383 * sway;
+        const turn = spots[i].role === 'dj' ? 0 :
+          spots[i].partner ? 0.57 * Math.sin(0.82 * beat + phase) : 0.383 * sway;
         who.update(groove, energy.value, pulse, heading + turn, beat, distance);
         shadows.cast(who, fallback ? null : company.bind, y);
       }

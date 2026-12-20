@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { Group, Matrix4, Quaternion, Vector3 } from 'three';
+import { danceTrack, readCompany } from './company.js';
+import { guestList, readDeck } from './deck.js';
+import { partyMotion } from './partyMotion.js';
+import { performer } from './performer.js';
+
+function cast(name) {
+  const bytes = gunzipSync(readFileSync(new URL('./cast/' + name + '.bin', import.meta.url)));
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+const company = readCompany(cast('company'));
+const rest = Array.from({ length: 42 }, (_, i) =>
+  new Vector3().fromArray(company.bind, i * 3).multiplyScalar(0.0001)
+);
+const a = new Vector3(), b = new Vector3();
+function attachment(rig, parent, child) {
+  a.copy(rest[child]).applyMatrix4(rig[parent]);
+  b.copy(rest[child]).applyMatrix4(rig[child]);
+  assert(a.distanceTo(b) < 1e-8, `joint ${child} has separated from ${parent}`);
+}
+
+test('the seven takes wrap in both directions with attached wrists and digits', () => {
+  for (const [id, { size }] of company.tracks.entries()) {
+    const { rig, sample } = danceTrack(company, id);
+    const loop = size / company.rate;
+    sample(-0.034);
+    const hold = rig.map((bone) => bone.clone());
+    sample(loop - 0.034);
+    for (let i = 0; i < rig.length; i++) {
+      assert(rig[i].elements.every((x, j) => Math.abs(x - hold[i].elements[j]) < 1e-10));
+    }
+    for (let beat = 0; beat < loop; beat += 0.073) {
+      sample(beat);
+      for (let side = 0; side < 2; side++) {
+        const shoulder = 11 + 13 * side;
+        for (let i = shoulder; i < shoulder + 3; i++) attachment(rig, i - 1, i);
+        for (let i = 0; i < 5; i++) {
+          const root = shoulder + 3 + i;
+          attachment(rig, shoulder + 2, root);
+          attachment(rig, root, 32 + 5 * side + i);
+        }
+      }
+    }
+  }
+});
+
+test('deck dances stay attached through four phrase cycles at 60 fps', () => {
+  const motion = partyMotion(company.bind);
+  const arms = [11, 24];
+  const rotations = arms.flatMap(() => [new Quaternion(), new Quaternion()]);
+  const last = rotations.map(() => new Quaternion());
+  const upper = new Vector3(), lower = new Vector3(), elbow = new Vector3();
+  const elbowBendLimit = (145 * Math.PI) / 180;
+  const frameFlipLimit = Math.PI / 4;
+  for (const spot of guestList().filter(({ role }) => role === 'dance')) {
+    const model = new Group();
+    const { rig, sample } = danceTrack(company, spot.take);
+    for (let frame = 0; frame < 64 * 60; frame++) {
+      const beat = frame / 30;
+      const groove = beat + spot.phase + 0.083 * Math.sin(0.14 * beat + spot.index * 2.72)
+        + 0.052 * Math.sin(Math.PI * beat + spot.phase);
+      const energy = 0.49 * 0.71 + 0.31 * 0.41;
+      const accent = Math.max(0, Math.cos(beat * 2 * Math.PI)) ** 3 * (0.19 + 0.81 * energy);
+      sample(groove);
+      motion.dance(rig, model, spot, beat, energy, accent);
+      for (const [side, i] of arms.entries()) {
+        attachment(rig, i, i + 1);
+        attachment(rig, i + 1, i + 2);
+        elbow.copy(rest[i + 1]).applyMatrix4(rig[i + 1]);
+        upper.copy(rest[i]).applyMatrix4(rig[i]).negate().add(elbow);
+        lower.copy(rest[i + 2]).applyMatrix4(rig[i + 2]).sub(elbow);
+        assert(upper.angleTo(lower) < elbowBendLimit, 'forearm folds through bicep');
+        for (let link = 0; link < 2; link++) {
+          const index = side * 2 + link;
+          const current = rotations[index].setFromRotationMatrix(rig[i + 1 + link]);
+          if (frame) assert(current.angleTo(last[index]) < frameFlipLimit, 'abrupt wrist or elbow roll');
+          last[index].copy(current);
+        }
+      }
+    }
+  }
+});
+
+test('upper-arm fairing preserves UV seams and normalizes skin weights', () => {
+  const raw = cast('deck');
+  const source = new DataView(raw);
+  const shapes = readDeck(raw);
+  let cursor = 4;
+  for (const geometry of shapes) {
+    const { position, normal, weights, uv } = geometry.attributes;
+    const count = source.getUint32(cursor, true);
+    const indexCount = source.getUint32(cursor + 4, true);
+    cursor += 8;
+    const copies = new Map();
+    let moved = 0;
+    for (let i = 0; i < count; i++) {
+      const vertex = cursor + 22 * i;
+      const before = [0, 2, 4].map((j) => source.getInt16(vertex + j, true));
+      const after = [position.getX(i), position.getY(i), position.getZ(i)];
+      assert.equal(uv.getX(i), source.getUint16(vertex + 10, true) / 65535);
+      assert.equal(uv.getY(i), source.getUint16(vertex + 12, true) / 65535);
+      if (before.some((value, j) => value !== after[j])) moved++;
+      if (source.getUint8(vertex + 9) || Math.abs(before[0]) < 1340 || before[1] < 8400) continue;
+      const key = before.join();
+      const entry = [...after, normal.getX(i), normal.getY(i), normal.getZ(i),
+        weights.getX(i), weights.getY(i), weights.getZ(i), weights.getW(i)];
+      if (copies.has(key)) assert.deepEqual(entry, copies.get(key));
+      else copies.set(key, entry);
+    }
+    assert(moved > 30, 'source rim still uses its original positions');
+    cursor += 22 * count + 2 * indexCount;
+    geometry.dispose();
+  }
+});
+
+test('fallback skins an uninterrupted arm from sleeve to palm', () => {
+  const actor = performer(0, {}, { roof: true });
+  const { position, joint, armSurface } = actor.mesh.geometry.attributes;
+  const spans = new Map();
+  for (let i = 0; i < position.count; i++) {
+    if (!armSurface.getX(i)) continue;
+    const id = joint.getX(i);
+    const span = spans.get(id) ?? [0, 0];
+    span[0] = Math.min(span[0], position.getY(i));
+    span[1] = Math.max(span[1], position.getY(i));
+    spans.set(id, span);
+  }
+  assert.equal(spans.size, 2);
+  for (const [low, high] of spans.values()) {
+    assert(low < -0.66 && high > 0.06);
+  }
+  actor.update(7, 0.2, 0.1, 0);
+  const prior = actor.rig[6].clone();
+  actor.update(7.5, 0.9, 0.8, 0);
+  assert(!prior.equals(actor.rig[6]));
+  assert(actor.rig.every((joint) => joint instanceof Matrix4 && joint.elements.every(Number.isFinite)));
+  assert(actor.feet.some((foot) => Math.abs(foot.y) < 0.004));
+  actor.dispose();
+});

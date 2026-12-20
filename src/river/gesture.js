@@ -4,6 +4,36 @@ const { Vector3, Matrix4, Quaternion } = T;
 const smooth = T.MathUtils.smoothstep;
 const localJoint = (bind, index) => new Vector3().fromArray(bind, index * 3).multiplyScalar(0.0001);
 
+// Keep the line from elbow to wrist and soften the captured axial roll.
+// The rotation occurs about that line, so the wrist and digits stay planted.
+export function forearmRoll(bind) {
+  const arms = [11, 24].map((upper) => {
+    const elbow = localJoint(bind, upper + 1);
+    const axis = localJoint(bind, upper + 2).sub(elbow).normalize();
+    return { upper, elbow, axis };
+  });
+  const parent = new Quaternion(), actual = new Quaternion(), neutral = new Quaternion();
+  const change = new Quaternion(), roll = new Quaternion();
+  const from = new Vector3(), to = new Vector3();
+  const pivot = new Vector3(), offset = new Vector3();
+  return (rig) => {
+    for (const { upper, elbow, axis } of arms) {
+      const lower = rig[upper + 1];
+      parent.setFromRotationMatrix(rig[upper]);
+      actual.setFromRotationMatrix(lower);
+      from.copy(axis).applyQuaternion(parent);
+      to.copy(axis).applyQuaternion(actual);
+      neutral.setFromUnitVectors(from, to).multiply(parent);
+      change.copy(neutral).invert().multiply(actual);
+      const angle = 2 * Math.atan2(axis.x * change.x + axis.y * change.y + axis.z * change.z, change.w);
+      roll.setFromAxisAngle(to, 0.55 * Math.sin(angle) + 0.12 * Math.sin(2 * angle)).multiply(neutral);
+      pivot.copy(elbow).applyMatrix4(lower);
+      offset.copy(elbow).applyQuaternion(roll);
+      lower.makeRotationFromQuaternion(roll).setPosition(pivot.sub(offset));
+    }
+  };
+}
+
 // Orient a grip from two independent directions: the rolled paper and
 // the line from the wrist to the pinch between index and middle fingers.
 function gripFrame(axis, fingers) {

@@ -289,14 +289,13 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
     const windows = new T.Mesh(panel, glassMat);
     windows.position.y = clearance * 0.5;
     windows.renderOrder = 9;
-    const actor = castAssets ? dancer(i, castAssets, uniforms) : performer(i, uniforms);
+    const actor = castAssets ? dancer(i, castAssets, uniforms) : performer(i, uniforms, { roof: true });
     room.add(new T.Mesh(structure, frameMat), actor.mesh, windows);
     car.add(room);
     return { actor, frameMat, glassMat, room, uniforms };
   });
   const shoe = new T.Vector3(),
-    subject = new T.Vector3(),
-    defaultCentre = new T.Vector3(0, 1.08, 0);
+    subject = new T.Vector3();
   let cast = -1,
     company = castAssets;
   const controller = new AbortController();
@@ -368,16 +367,11 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
           attention ? Math.atan2(s.eye - floorHeight - 1.62, distance) : 0
         );
         if (attention) {
-          subject.copy(actor.centre || defaultCentre);
+          subject.copy(actor.centre);
           subject.applyMatrix4(room.matrix).applyMatrix4(coaches[i].matrix);
         }
         for (const side of [0, 1]) {
-          if (actor.feet) shoe.copy(actor.feet[side]);
-          else
-            shoe
-              .set(0, -0.08, 0.04)
-              .applyMatrix4(actor.rig[9 + side * 6])
-              .applyQuaternion(actor.mesh.quaternion);
+          shoe.copy(actor.feet[side]);
           uniforms.feet.value.setComponent(side * 2, shoe.x).setComponent(side * 2 + 1, shoe.z);
         }
       }

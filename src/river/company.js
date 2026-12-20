@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expression, carriageMotion } from './expression.js';
 import { hairGuides } from './hair.js';
-import { handGesture } from './gesture.js';
+import { forearmRoll, handGesture } from './gesture.js';
 import { costumeVertex, costumeFragment } from './costume.js';
 
 // Shared, retargeted female skeleton and seven dance takes, adapted from
@@ -136,7 +136,13 @@ export async function loadCompany(signal) {
   const files = await castFiles(shape, cloth, signal);
   if (!files) return;
   const { data, atlas } = files;
-  const group = readCompany(data);
+  let group;
+  try {
+    group = readCompany(data);
+  } catch (error) {
+    atlas.dispose();
+    throw error;
+  }
   return {
     ...group,
     atlas,
@@ -158,23 +164,47 @@ export function danceTrack(company, id) {
     next = new T.Quaternion(),
     before = new T.Quaternion(),
     after = new T.Quaternion(),
-    bindPoint = new T.Vector3();
+    bindPoint = new T.Vector3(),
+    anchor = new T.Vector3();
+  const rest = rig.map((_, i) => new T.Vector3().fromArray(bind, 3 * i).multiplyScalar(scale));
+  const parents = new Int8Array(joints).fill(-1);
+  const lag = new Float32Array(joints);
+  const upper = new T.Vector3(), forearm = new T.Vector3(), axis = new T.Vector3();
+  const shoulderPoint = new T.Vector3(), elbowPoint = new T.Vector3();
+  const bendRotation = new T.Quaternion(), bendMatrix = new T.Matrix4();
+  for (let side = 0; side < 2; side++) {
+    const clavicle = 10 + 13 * side;
+    const tips = 32 + 5 * side;
+    for (let i = clavicle + 1; i < clavicle + 9; i++) {
+      parents[i] = Math.min(i - 1, clavicle + 3);
+      lag[i] = Math.min(0.055, (i - clavicle - 1) * 0.023);
+    }
+    for (let i = 0; i < 5; i++) {
+      parents[tips + i] = clavicle + 4 + i;
+      lag[tips + i] = 0.055;
+    }
+  }
   function sample(t) {
-    const frame = (t * rate) % size;
-    const first = Math.floor(frame),
-      fraction = frame - first;
     // Uniform cubic splines reconstruct continuous velocity at the nine
     // motion samples per beat. Keep antipodal quaternions on the same arc.
     const width = joints * stride;
-    let a = first * width,
-      b = ((first + 1) % size) * width;
-    let lo = ((first + size - 1) % size) * width,
-      hi = ((first + 2) % size) * width;
-    const l = (1 - fraction) ** 3 / 6,
-      r = fraction ** 3 / 6;
-    const v = (4 - 6 * fraction ** 2 + 3 * fraction ** 3) / 6;
-    const w = 1 - l - v - r;
+    let a, b, lo, hi, l, r, v, w;
+    let delay = -1;
     for (let i = 0; i < joints; i++, lo += stride, a += stride, b += stride, hi += stride) {
+      if (lag[i] !== delay) {
+        delay = lag[i];
+        const frame = T.MathUtils.euclideanModulo((t - delay) * rate, size);
+        const first = Math.floor(frame), fraction = frame - first;
+        const offset = i * stride;
+        a = first * width + offset;
+        b = ((first + 1) % size) * width + offset;
+        lo = ((first + size - 1) % size) * width + offset;
+        hi = ((first + 2) % size) * width + offset;
+        l = (1 - fraction) ** 3 / 6;
+        r = fraction ** 3 / 6;
+        v = (4 - 6 * fraction ** 2 + 3 * fraction ** 3) / 6;
+        w = 1 - l - v - r;
+      }
       before.fromArray(clip, lo);
       q.fromArray(clip, a);
       next.fromArray(clip, b);
@@ -188,20 +218,39 @@ export function danceTrack(company, id) {
         before.z * u + q.z * v + next.z * s + after.z * h,
         before.w * u + q.w * v + next.w * s + after.w * h
       ).normalize();
-      bindPoint
-        .fromArray(bind, 3 * i)
-        .multiplyScalar(scale)
-        .applyQuaternion(q);
-      rig[i]
-        .makeRotationFromQuaternion(q)
-        .setPosition(
-          (clip[lo + 4] * l + clip[a + 4] * v + clip[b + 4] * w + clip[hi + 4] * r) * scale -
-            bindPoint.x,
-          (clip[lo + 5] * l + clip[a + 5] * v + clip[b + 5] * w + clip[hi + 5] * r) * scale -
-            bindPoint.y,
-          (clip[lo + 6] * l + clip[a + 6] * v + clip[b + 6] * w + clip[hi + 6] * r) * scale -
-            bindPoint.z
+      bindPoint.copy(rest[i]).applyQuaternion(q);
+      // Reconstruct the attachments from the parent transform. Independent
+      // captured origins can pull several centimetres apart across a blend.
+      if (parents[i] !== -1) anchor.copy(rest[i]).applyMatrix4(rig[parents[i]]);
+      else
+        anchor.set(
+          (clip[lo + 4] * l + clip[a + 4] * v + clip[b + 4] * w + clip[hi + 4] * r) * scale,
+          (clip[lo + 5] * l + clip[a + 5] * v + clip[b + 5] * w + clip[hi + 5] * r) * scale,
+          (clip[lo + 6] * l + clip[a + 6] * v + clip[b + 6] * w + clip[hi + 6] * r) * scale
         );
+      rig[i].makeRotationFromQuaternion(q).setPosition(anchor.sub(bindPoint));
+    }
+    // Soften the last part of flexion before the forearm can enter the bicep.
+    // Rotate the whole distal chain around the elbow to retain finger motion.
+    for (let start = 11; start <= 24; start += 13) {
+      shoulderPoint.copy(rest[start]).applyMatrix4(rig[start]);
+      elbowPoint.copy(rest[start + 1]).applyMatrix4(rig[start + 1]);
+      anchor.copy(rest[start + 2]).applyMatrix4(rig[start + 2]);
+      upper.subVectors(elbowPoint, shoulderPoint).normalize();
+      forearm.subVectors(anchor, elbowPoint).normalize();
+      const softLimit = 2.08;
+      const cosine = upper.dot(forearm);
+      if (cosine >= Math.cos(softLimit)) continue;
+      const bend = Math.acos(T.MathUtils.clamp(cosine, -1, 1));
+      const excess = bend - softLimit;
+      axis.crossVectors(upper, forearm);
+      if (axis.lengthSq() < 1e-8) continue;
+      bendRotation.setFromAxisAngle(axis.normalize(), 0.40 * Math.tanh(excess / 0.40) - excess);
+      anchor.copy(elbowPoint).applyQuaternion(bendRotation).negate().add(elbowPoint);
+      bendMatrix.makeRotationFromQuaternion(bendRotation).setPosition(anchor);
+      for (let i = start + 1; i < start + 8; i++) rig[i].premultiply(bendMatrix);
+      const tip = start === 11 ? 32 : 37;
+      for (let i = tip; i < tip + 5; i++) rig[i].premultiply(bendMatrix);
     }
   }
   return { rig, sample };
@@ -241,6 +290,7 @@ export function dancer(id, company, light) {
   const feet = [new T.Vector3(), new T.Vector3()];
   const centre = new T.Vector3();
   const gesture = handGesture(id, mesh, bind, rig);
+  const roll = forearmRoll(bind);
   function update(
     beat,
     energy,
@@ -269,6 +319,7 @@ export function dancer(id, company, light) {
     const bend = accent * weight * 0.013 + (0.45 + 0.55 * energy) * 0.008 * Math.cos(phase - 0.33);
     hair.update(time, mesh.quaternion, rig, distance);
     gesture.update(time, distance, bend, 0.003 * breathe);
+    roll(rig);
     centre
       .set(0, 1.08, -0.01)
       .applyMatrix4(rig[1])

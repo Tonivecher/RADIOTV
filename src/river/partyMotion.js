@@ -1,9 +1,10 @@
 import { Euler, Matrix4, Quaternion, Vector3, MathUtils } from 'three';
+import { forearmRoll } from './gesture.js';
 
-const { smoothstep, euclideanModulo } = MathUtils;
+const { euclideanModulo } = MathUtils;
 const tau = Math.PI * 2;
 const phrase = (x, start, end, fade) =>
-  smoothstep(x, start, start + fade) * (1 - smoothstep(x, end - fade, end));
+  MathUtils.smootherstep(x, start, start + fade) * (1 - MathUtils.smootherstep(x, end - fade, end));
 
 // All targets use the same metre-scale bind pose as the motion library.
 // Solve in character space, before the deck or the ship is transformed.
@@ -12,6 +13,7 @@ export function partyMotion(bind) {
     new Vector3().fromArray(bind, 3 * i).multiplyScalar(0.0001)
   );
   const lengths = rest.map((v, i) => (i === 0 ? 0 : v.distanceTo(rest[i - 1])));
+  const softenRoll = forearmRoll(bind);
   const origin = new Vector3(),
     reach = new Vector3(),
     pole = new Vector3(),
@@ -35,19 +37,14 @@ export function partyMotion(bind) {
     offset.copy(rest[i]).applyQuaternion(orientation).negate().add(anchor);
     matrix.makeRotationFromQuaternion(orientation).setPosition(offset);
   }
-  function aim(rig, i, anchor, target, blend, side) {
+  function aim(rig, i, anchor, target) {
     from.subVectors(rest[i + 1], rest[i]).transformDirection(rig[i]);
     to.subVectors(target, anchor).normalize();
-    // Travel forwards on a lift, even if the take has the arm pointing down.
-    const curve = smoothstep(-from.dot(to), 0.08, 0.94) * blend * (1 - blend) * 2.8;
-    to.lerp(from, 1 - blend);
-    to.x += side * 0.44 * curve;
-    to.z += curve;
-    rotation.setFromUnitVectors(from, to.normalize());
+    rotation.setFromUnitVectors(from, to);
     q.setFromRotationMatrix(rig[i]).premultiply(rotation);
     place(rig[i], i, anchor, q);
   }
-  function limb(rig, i, side, blend) {
+  function limb(rig, i) {
     at(rig, i, origin);
     reach.subVectors(goal, origin);
     const a = lengths[i + 1],
@@ -60,26 +57,32 @@ export function partyMotion(bind) {
       .copy(origin)
       .addScaledVector(reach, along)
       .addScaledVector(pole, Math.sqrt(Math.max(0, a * a - along * along)));
-    aim(rig, i, origin, mid, blend, side);
-    mid.copy(rest[i + 1]).applyMatrix4(rig[i]);
-    aim(rig, i + 1, mid, goal, blend, side);
+    aim(rig, i, origin, mid);
+    aim(rig, i + 1, mid, goal);
     end.copy(rest[i + 2]).applyMatrix4(rig[i + 1]);
   }
 
-  function arm(rig, side, blend, handX, handY, handZ) {
+  function arm(rig, side, handX, handY, handZ) {
     const i = side === 1 ? 11 : 24,
       wrist = i + 2;
-    limb(rig, i, side, blend);
+    limb(rig, i);
     // Keep the bases and tips of all five fingers attached as the palm turns.
     delta.copy(rig[wrist]).invert();
     from.subVectors(rest[wrist + 3], rest[wrist]).normalize();
-    rotation.setFromUnitVectors(from, to.set(handX, handY, handZ).normalize());
-    q.setFromRotationMatrix(rig[wrist]).slerp(rotation, blend);
+    q.setFromUnitVectors(from, to.set(handX, handY, handZ).normalize());
     place(rig[wrist], wrist, end, q);
     delta.premultiply(rig[wrist]);
     for (let j = wrist + 1; j <= wrist + 5; j++) rig[j].premultiply(delta);
     const tips = side === 1 ? 32 : 37;
     for (let j = tips; j < tips + 5; j++) rig[j].premultiply(delta);
+  }
+
+  function turnArm(rig, arm, start, pivot, rotation) {
+    offset.copy(pivot).applyQuaternion(rotation).negate().add(pivot);
+    m.makeRotationFromQuaternion(rotation).setPosition(offset);
+    for (let i = start; i < arm + 8; i++) rig[i].premultiply(m);
+    const tips = arm === 11 ? 32 : 37;
+    for (let i = tips; i < tips + 5; i++) rig[i].premultiply(m);
   }
 
   function lean(rig, x, y, z) {
@@ -90,38 +93,6 @@ export function partyMotion(bind) {
     for (let j = 1; j < 42; j++) {
       if (j === 6 || j === 19) j += 4;
       rig[j].premultiply(m);
-    }
-  }
-
-  // At the hand-off from mocap to an overhead pose the two rotations
-  // can be almost opposite. Limit the turn without shortening the arm.
-  const history = new WeakMap();
-  function follow(rig, beat) {
-    let pose = history.get(rig);
-    if (!pose) {
-      pose = { beat: -Infinity, angles: Array.from({ length: 6 }, () => new Quaternion()) };
-      history.set(rig, pose);
-    }
-    const dt = beat - pose.beat;
-    pose.beat = beat;
-    for (let s = 0; s < 2; s++) {
-      const start = 11 + 13 * s;
-      at(rig, start, pivot);
-      delta.copy(rig[start + 2]).invert();
-      for (let j = 0; j < 3; j++) {
-        const i = start + j;
-        const prev = pose.angles[3 * s + j];
-        q.setFromRotationMatrix(rig[i]);
-        if (dt >= 0 && dt < 0.32) prev.rotateTowards(q, dt * (j === 0 ? 5.8 : 7.6));
-        else prev.copy(q);
-        place(rig[i], i, pivot, prev);
-        pivot.copy(rest[i + 1]).applyMatrix4(rig[i]);
-      }
-      delta.premultiply(rig[start + 2]);
-      for (let j = 0; j < 5; j++) {
-        rig[start + 3 + j].premultiply(delta);
-        rig[32 + 5 * s + j].premultiply(delta);
-      }
     }
   }
 
@@ -136,68 +107,80 @@ export function partyMotion(bind) {
     for (let s = 1; s >= -1; s -= 2) {
       const hip = s === 1 ? 6 : 19;
       at(rig, hip, origin);
-      origin.y += amount;
       at(rig, hip + 2, goal);
       reach.subVectors(goal, origin).normalize();
       at(rig, hip + 1, pole).sub(origin);
       pole.addScaledVector(reach, -pole.dot(reach));
       pole.addScaledVector(from.set(0, 0, 1).transformDirection(rig[0]), 0.043);
-      limb(rig, hip, s, 1);
+      limb(rig, hip);
     }
   }
 
   function dance(rig, mesh, spot, beat, energy, accent) {
     const { index, phase, role } = spot;
-    const dj = role === 'dj',
-      bar = euclideanModulo(beat + (dj ? 1.67 : 0.28 * Math.sin(phase)), 16);
+    if (role === 'dj') return softenRoll(rig);
+    const bar = euclideanModulo(beat + 0.28 * Math.sin(phase), 16);
     const call = phrase(bar, 1, 9.3, 1.56);
     const local = euclideanModulo(beat + phase, 13);
     const answer = phrase(local, 1, 8.3, 1.48);
     const mode = index % 5;
-    let lift = Math.max(call * (mode === 3 ? 0.46 : 1), answer);
+    const groupLift = call * (mode === 3 ? 0.46 : 1);
+    let lift = groupLift + answer * (1 - groupLift);
     if (mode === 0) lift = answer;
-    if (dj || mode === 1) lift = call;
+    if (mode === 1) lift = call;
     const beatOffset = 0.056 * Math.cos(index * 1.14);
     const pulse = Math.sin(tau * (beat + beatOffset));
     const wave = Math.sin((beat + 0.19 * phase) * Math.PI * 0.5);
     const kick = 0.37 + 0.63 * energy;
-    if (!dj) {
-      const bouncing = mode === 2 || mode === 4;
-      const step = euclideanModulo(beat + beatOffset, bouncing ? 1 : 2);
-      const airborne = Math.sin(Math.PI * MathUtils.clamp((step - 0.08) / 0.78, 0, 1));
-      const load = 1 - smoothstep(Math.min(step, (bouncing ? 1 : 2) - step), 0, 0.211);
-      land(rig, load * lift * kick * (bouncing ? 0.068 : 0.035));
-      mesh.position.y =
-        spot.y + 0.008 + (bouncing ? 0.087 + 0.089 * kick : 0.05) * lift * airborne * airborne;
-      lean(
-        rig,
-        0.056 * pulse * kick - 0.069 * lift + 0.052 * accent,
-        0.115 * wave,
-        0.104 * wave * (0.51 + lift) * kick
-      );
-    }
-    if (lift < 0.001) return follow(rig, beat);
-    const clap = !dj && mode === 1;
-    const both = !dj && (clap || mode === 2 || mode === 3);
+    const bouncing = mode === 2 || mode === 4;
+    const step = euclideanModulo(beat + beatOffset, bouncing ? 1 : 2);
+    const airborne = Math.sin(Math.PI * MathUtils.clamp((step - 0.08) / 0.78, 0, 1)) ** 4;
+    const load = 1 - MathUtils.smootherstep(Math.min(step, (bouncing ? 1 : 2) - step), 0, 0.26);
+    land(rig, load * lift * kick * (bouncing ? 0.049 : 0.029));
+    mesh.position.y =
+      spot.y + 0.008 + (bouncing ? 0.032 + 0.054 * kick : 0.039) * lift * airborne;
+    lean(
+      rig,
+      0.056 * pulse * kick - 0.069 * lift + 0.052 * accent,
+      0.115 * wave,
+      0.104 * wave * (0.51 + lift) * kick
+    );
+    if (!lift) return softenRoll(rig);
+    const clap = mode === 1;
+    const both = clap || mode === 2 || mode === 3;
     const leader = index % 2 ? 1 : -1;
     for (let side = 1; side >= -1; side -= 2) {
       if (!both && side !== leader) continue;
+      const upper = side === 1 ? 11 : 24;
       const swing = side === leader ? pulse : -pulse;
-      const height = (0.08 + 0.053 * kick) * swing;
-      const spread = 0.204 + 0.095 * wave;
-      if (clap) {
-        const open = 0.5 - 0.5 * Math.cos(tau * (beat + beatOffset));
-        goal.set(side * (0.055 + 0.323 * open), 1.688 + 0.054 * open, 0.225 - 0.081 * open);
-      } else {
-        at(rig, side === 1 ? 11 : 24, goal);
-        goal.x += side * spread + 0.148 * wave;
-        goal.y += 0.36 + height + 0.03 * accent;
-        goal.z += 0.14 + 0.09 * Math.cos(beat * 1.56 + phase);
-      }
-      pole.set(side * 0.95, -0.46, -0.57);
-      arm(rig, side, lift, clap ? -side * 0.55 : 0.23 * wave, 0.87, 0.21);
+      const up = mode === 3 ? 2.11 : 2.29;
+      const close = 0.5 + 0.5 * Math.cos(tau * (beat + beatOffset) - 0.31);
+      const drive = lift * kick;
+      at(rig, upper, pivot);
+      q.setFromEuler(euler.set(
+        -drive * (clap ? 0.17 + 0.19 * close : 0.26 + 0.08 * swing),
+        -side * drive * (clap ? 0.39 * close : 0.119 * wave),
+        side * drive * (clap ? 2.06 + 0.33 * (1 - close) : up + 0.25 * swing),
+        'YXZ'
+      ));
+      turnArm(rig, upper, upper, pivot, q);
+
+      // Curl along the captured bend plane. The cross product approaches
+      // zero as the elbow opens, which also removes the procedural curl.
+      at(rig, upper, origin);
+      at(rig, upper + 1, pivot);
+      at(rig, upper + 2, end);
+      from.subVectors(pivot, origin).normalize();
+      to.subVectors(end, pivot).normalize();
+      const bend = from.angleTo(to);
+      const curl = drive * (clap ? -0.56 + 0.22 * close : -0.69 + 0.17 * swing);
+      reach.crossVectors(from, to);
+      const flex = curl * MathUtils.smoothstep(reach.length(), 0.06, 0.29) *
+        (1 - MathUtils.smoothstep(bend, 1.72, 2.26));
+      q.setFromAxisAngle(reach.normalize(), flex);
+      turnArm(rig, upper, upper + 1, pivot, q);
     }
-    follow(rig, beat);
+    softenRoll(rig);
   }
 
   // Curl each finger around the glass. The thumb opposes the other four.
@@ -240,7 +223,7 @@ export function partyMotion(bind) {
         const i = s === 1 ? 6 : 19;
         pole.set(0.12 * s, 0.13, 1);
         goal.set(s * 0.148, 0.294 / mesh.scale.y, 0.396 + 0.027 * s * listen);
-        limb(rig, i, s, 1);
+        limb(rig, i);
         offset.subVectors(end, rest[i + 2]);
         rig[i + 2].makeTranslation(offset.x, offset.y, offset.z);
         rig[i + 3].copy(rig[i + 2]);
@@ -271,7 +254,7 @@ export function partyMotion(bind) {
       0.178 + 0.146 * chat + 0.036 * talk
     );
     pole.set(-hand, -0.78, -0.31);
-    arm(rig, -hand, 1, -hand * 0.36, -0.85 + 1.43 * chat, 0.68);
+    arm(rig, -hand, -hand * 0.36, -0.85 + 1.43 * chat, 0.68);
 
     // Both glasses meet at the same point in ship space. Only the straw
     // goes to the lips. The wrist follows it, never the other way round.
@@ -291,8 +274,9 @@ export function partyMotion(bind) {
     goal.y -= 0.008;
     goal.z -= 0.078;
     pole.set(hand * 0.82, -1, 0.18);
-    arm(rig, hand, 1, hand * 0.025, 0.127, 1);
+    arm(rig, hand, hand * 0.025, 0.127, 1);
     grip(rig, hand);
+    softenRoll(rig);
     return cup.sub(goal).add(end);
   }
   return { dance, lounge };
