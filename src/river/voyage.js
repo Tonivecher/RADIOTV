@@ -95,6 +95,55 @@ function course(t, keys) {
 
 const bowFocus = new Vector3();
 const scooterFocus = {};
+const scooterViews = [
+  { dollyIn: 80.2, dollyOut: 84.9, panIn: 79.45, panOut: 83.65, panEnd: 89.25,
+    ahead: 5.2, side: 5.7, eye: 4.35, turnRoom: 6.9 },
+  { dollyIn: 111.05, dollyOut: 114.4, panIn: 109.75, panOut: 116.72, portraitHold: .48,
+    ahead: 6.8, side: 5.25, eye: 4.65, turnRoom: 1.6 },
+];
+const scooterSamples = [[-.44, 1], [-.22, 4], [0, 6], [.22, 4], [.44, 1]];
+
+function portLimit(z) {
+  const limit = -16.9;
+  const margin = 3;
+  const u = (limit - z + margin) / (2 * margin);
+  if (u <= 0) return limit;
+  if (u >= 1) return z;
+  // Integrate smoothstep so that velocity eases monotonically to zero.
+  return limit - margin * u ** 3 * (2 - u);
+}
+
+function scooterView(shot, a, portrait) {
+  const view = scooterViews[shot.id];
+  const weight = easeScooter((a - shot.inStart) / (view.dollyIn - shot.inStart)) *
+    (1 - easeScooter((a - view.dollyOut) / (shot.outEnd - view.dollyOut)));
+  const panOut = view.panOut + (view.portraitHold ?? 0) * portrait;
+  const panEnd = view.panEnd ?? shot.outEnd;
+  const follow = handoff((a - shot.inStart) / (view.panIn - shot.inStart)) *
+    (1 - easeScooter((a - panOut) / (panEnd - panOut)));
+
+  // Sample the contact trajectory, including the straight line in the air.
+  // The symmetric filter smooths the dolly through changes in track curvature
+  // and gives the same answer when paused or when a frame is reached by seeking.
+  let x = 0, z = 0, leadX = 0, leadZ = 0;
+  for (const [offset, share] of scooterSamples) {
+    const boat = scooterCourse.contact(shot.id, a + offset, 0, scooterFocus);
+    x += share * boat.x / 16;
+    z += share * (boat.z - lane) / 16;
+    leadX += share * boat.vx / 16;
+    leadZ += share * boat.vz / 16;
+  }
+  const turnRoom = view.turnRoom * easeScooter((a - shot.at - 1.1) / 2.45);
+  return {
+    weight, follow,
+    x: x + view.ahead + 1.65 * portrait,
+    y: view.eye + .84 * portrait,
+    z: portLimit(z - view.side - 1.05 * portrait - turnRoom),
+    lookX: x + leadX * .065,
+    lookZ: z + leadZ * .065,
+    lookY: 1.35 + .34 * portrait,
+  };
+}
 
 // Loop around the port side, then hold a diagonal over the forward skating
 // lane before clearing the liner. All coordinates remain in the ship frame.
@@ -127,7 +176,6 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
   // Changing aspect must never push a handheld camera into the next guest.
   // Widen the lens instead and let nearby shoulders pass the near plane.
   const aerial = portrait * (1 - aboard) * (1 - bowClose);
-  let scooterFrame;
   x += (x - lookX) * aerial * (0.78 - 0.48 * smooth((a - 2) / 11));
   z += (z - lookZ) * (0.11 * aerial + 0.03 * portrait * bowClose);
   y += aerial * (1.9 - 0.94 * smooth((a - 5) / 10)) + 0.055 * portrait * aboard;
@@ -146,29 +194,6 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     z += 1.5 * portrait * chase;
     fov += 2.6 * portrait * bowClose;
   }
-  if (foredeck) {
-    for (const shot of scooterShots) {
-      if (a <= shot.inStart || a >= shot.outEnd) continue;
-      const weight = easeScooter((a - shot.inStart) / (shot.inEnd - shot.inStart)) *
-        (1 - easeScooter((a - shot.outStart) / (shot.outEnd - shot.outStart)));
-      // Coast along the side after the landing, while the rider turns away.
-      const start = shot.at - 2.45, end = shot.at + 2.45;
-      const entry = a - start, exit = a - end;
-      let trackingTime = a;
-      if (entry < .8) trackingTime = start + Math.max(0, .8 + entry)**2 / 3.2;
-      if (exit > -.8) trackingTime = end - Math.max(0, .8 - exit)**2 / 3.2;
-      const boat = scooterCourse.heading(shot.id, trackingTime, scooterFocus);
-      const px = boat.x + (shot.id ? 6.6 : 4.8) + portrait * 1.76;
-      const pz = Math.min(-16.9, boat.z - lane - 5.2 + shot.id * .65 - portrait * (shot.id ? .25 : 1.42));
-      const py = 4.25 + .84 * portrait + shot.id * .45;
-      const dx = px - (boat.x - boat.nx * (.32 + shot.id * .5 - .32 * portrait));
-      const dz = pz - (boat.z - lane - boat.nz * .32);
-      const aim = 1.68 + shot.id * .21 - .51 * (1 - portrait);
-      scooterFrame = { x: px, y: py, z: pz, weight, bearing: Math.atan2(dx,dz),
-        pitch: Math.atan2(aim - py, Math.hypot(dx,dz)) };
-      fov = mix(fov, 49 + .65 * portrait, weight);
-    }
-  }
   const sway = shipMotion(ambient);
   const ride = Math.max(aboard, bowClose);
   const rise = ride * (sway.heave - x * sway.roll + z * sway.pitch);
@@ -176,14 +201,31 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
   let bearing = Math.atan2(x - lookX, z - lookZ);
   if (foredeck && bearing < 0) bearing += 2 * Math.PI;
   let pitch = Math.atan2(lookY - y, Math.hypot(x - lookX, z - lookZ)) + hand.tilt;
-  if (scooterFrame) {
-    const { weight, bearing: trackingBearing } = scooterFrame;
-    const angle = trackingBearing-bearing;
-    bearing += weight * Math.atan2(Math.sin(angle),Math.cos(angle));
-    pitch = mix(pitch,scooterFrame.pitch+hand.tilt,weight);
-    x = mix(x,scooterFrame.x,weight);
-    y = mix(y,scooterFrame.y,weight);
-    z = mix(z,scooterFrame.z,weight);
+  if (foredeck) {
+    const shot = scooterShots.find(({ inStart, outEnd }) => a > inStart && a < outEnd);
+    if (shot) {
+      const scooterFrame = scooterView(shot, a, portrait);
+      const { weight, follow } = scooterFrame;
+      x = mix(x, scooterFrame.x, weight);
+      y = mix(y, scooterFrame.y, weight);
+      z = mix(z, scooterFrame.z, weight);
+      // On the first dive use the approaching dolly for part of the sightline.
+      // On the second, pick up the rider at the bow and settle onto the hull
+      // once it has rounded the bow. At the stern the pan follows the wake.
+      const anticipate = shot.id === 0 ? .68 * (1 - easeScooter((a - 78.9) / 1.3)) : 0;
+      const dx = mix(x, scooterFrame.x, anticipate) - scooterFrame.lookX;
+      const dz = mix(z, scooterFrame.z, anticipate) - scooterFrame.lookZ;
+      const settle = shot.id === 1 ? easeScooter((a - 109.45) / 1.7) : 1;
+      const aim = mix((126 - 2 * portrait) * Math.PI / 180, Math.atan2(dx, dz), settle);
+      const stairs = shot.id === 0
+        ? .13 * portrait * easeScooter((a - 83.45) / 1.4) * (1 - easeScooter((a - 86) / 3.6))
+        : 0;
+      const offset = aim - stairs - bearing;
+      bearing += follow * Math.atan2(Math.sin(offset), Math.cos(offset));
+      const aimY = mix(y, scooterFrame.y, anticipate);
+      pitch = mix(pitch, Math.atan2(scooterFrame.lookY - aimY, Math.hypot(dx, dz)) + hand.tilt, follow);
+      fov = mix(fov, 49 + .65 * portrait, weight);
+    }
   }
   const yaw = bearing - lap * 6 * Math.PI + hand.yaw;
 

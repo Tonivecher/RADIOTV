@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MathUtils, PerspectiveCamera, Vector3 } from 'three';
+import { Group, MathUtils, PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { boothX, floorHeight } from './booth.js';
 import { followBooth, LAP, sequence } from './travelling.js';
-import { departure, voyage } from './voyage.js';
+import { departure, lane, scooterCourse, voyage, voyagePeriod } from './voyage.js';
 
 const fps = 60;
 const laps = 3;
@@ -74,6 +74,108 @@ test('the dolly has no acceleration step as it leaves the liner and catches the 
       const before = (centre - 2 * position(join - dt) + position(join - 2 * dt)) / dt ** 2;
       const after = (centre - 2 * position(join + dt) + position(join + 2 * dt)) / dt ** 2;
       assert(Math.abs(after - before) < 0.25);
+    }
+  }
+});
+
+const water = -9.6;
+const scooterViewports = [[1280, 720], [390, 844], [360, 900]];
+
+test('both scooter passes keep the rider and hull inside the frame through the turns', () => {
+  const run = sequence(21);
+  const craft = new Group();
+  const points = [
+    new Vector3(0, .28, 1.62),
+    new Vector3(.53, .3, -1.27),
+    new Vector3(-.53, .3, -1.27),
+    new Vector3(0, 1.76, -.22),
+  ];
+  const point = new Vector3();
+  for (const [width, height] of scooterViewports) {
+    const aspect = width / height;
+    const camera = new PerspectiveCamera(38, aspect, .95, 4500);
+    for (const lap of [0, 1, 3]) {
+      for (const [id, start, end] of [[0, 79.4, 84.6], [1, 109.5, 120.95]]) {
+        for (let frame = Math.ceil(start * fps); frame <= end * fps; frame++) {
+          const a = frame / fps;
+          const t = lap * voyagePeriod + a;
+          const s = voyage(run, t, aspect, 0, t, water);
+          const p = scooterCourse.pose(id, s.voyageTime, s.shipX, t, {});
+          camera.position.set(s.cameraX, s.eye, s.cameraZ);
+          camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+          camera.fov = s.fov;
+          camera.near = s.near;
+          camera.setViewOffset(width, height, 0, height * (.5 - s.horizon), width, height);
+          camera.updateMatrixWorld(true);
+          assert(s.cameraZ < lane - 15 && s.eye > water + 3.8, 'clear of the liner and water');
+
+          craft.position.set(p.x, water + p.height, p.z);
+          craft.rotation.set(-p.pitch, p.yaw, p.roll, 'YXZ');
+          craft.updateMatrixWorld(true);
+          for (const local of points) {
+            craft.localToWorld(point.copy(local)).project(camera);
+            assert(
+              Math.abs(point.x) < .94 && point.y > -.73 && point.y < .74 && point.z > 0 && point.z < 1,
+              `craft ${id} at ${a}s, ${width}×${height}, lap ${lap}: ${point.toArray()}`
+            );
+          }
+        }
+      }
+    }
+  }
+});
+
+test('scooter pans and dollies ease through the port limit and the handoffs at 60 Hz', () => {
+  const run = sequence(21);
+  const position = new Vector3(), velocity = new Vector3();
+  const previous = new Vector3(), previousVelocity = new Vector3();
+  const rotation = new Quaternion(), previousRotation = new Quaternion();
+  const camera = new PerspectiveCamera();
+  for (const [width, height] of scooterViewports) {
+    for (const [start, end, acceleration] of [[76, 91, 52], [105, 121, 30], [84.25, 84.5, 12]]) {
+      let previousSpeed;
+      const first = Math.ceil(start * fps);
+      for (let frame = first; frame <= end * fps; frame++) {
+        const time = frame / fps;
+        const s = voyage(run, time, width / height, 0, time, water);
+        position.set(s.cameraX, s.eye, s.cameraZ);
+        camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+        rotation.copy(camera.quaternion);
+        velocity.subVectors(position, previous).multiplyScalar(fps);
+        const speed = MathUtils.radToDeg(rotation.angleTo(previousRotation)) * fps;
+        if (frame > first + 1) {
+          assert(velocity.distanceTo(previousVelocity) * fps < acceleration, `dolly at ${time}s`);
+          assert(speed < 22 && Math.abs(speed - previousSpeed) < 1.2, `pan at ${time}s`);
+        }
+        previous.copy(position);
+        previousVelocity.copy(velocity);
+        previousRotation.copy(rotation);
+        previousSpeed = speed;
+      }
+    }
+  }
+});
+
+test('scooter framing is repeatable after seeks and respects manual yaw with the voyage paused', () => {
+  const run = sequence(21);
+  const pose = ({ cameraX, cameraZ, eye, pitch, angle, fov }) => [cameraX, cameraZ, eye, pitch, angle, fov];
+  for (const [width, height] of scooterViewports) {
+    const aspect = width / height;
+    for (const a of [79.4, 82.48, 84.36, 109.5, 113.5, 116.5]) {
+      const t = voyagePeriod * 3 + a;
+      const ambient = t + 52;
+      const first = voyage(run, t, aspect, 0, ambient, water);
+      voyage(run, 117, aspect, .4, ambient + 10, water);
+      voyage(run, t + 3, aspect, -.4, ambient + 8, water);
+      assert.deepEqual(pose(voyage(run, t, aspect, 0, ambient, water)), pose(first));
+      const tilted = voyage(run, t, aspect, .4, ambient, water);
+      assert(Math.abs(tilted.angle - first.angle - .4 * aspect * .18) < 1e-10);
+      assert.deepEqual(pose({ ...tilted, angle: first.angle }), pose(first));
+      const paused = voyage(run, t, aspect, 0, ambient + .7, water);
+      assert.equal(paused.voyageTime, first.voyageTime);
+      assert.equal(paused.shipX, first.shipX);
+      assert(Math.hypot(paused.cameraX - first.cameraX, paused.cameraZ - first.cameraZ,
+        paused.eye - first.eye) < .24, 'only ambient sway advances while the voyage is paused');
     }
   }
 });
