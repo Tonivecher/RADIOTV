@@ -44,12 +44,13 @@ const final = `
      float bg=smoothstep(.935,.982,texture2D(depthMap,coord).x);
      // Resolve subpixel highlights on hair and jewellery after MSAA. Only
      // sample sharp foreground edges, leaving face and fabric texture intact.
-     if(bg<=.01 && contrast>.075){
-       vec2 tap=pitch*.64;
+     float sharp=(1.-smoothstep(.0,.08,bg))*smoothstep(.09,.34,contrast);
+     if(sharp>.0){
+       vec2 tap=pitch*.52;
        vec3 corners=textureLod(plate,coord+tap,0.).rgb+textureLod(plate,coord-tap,0.).rgb
                    +textureLod(plate,coord+vec2(tap.x,-tap.y),0.).rgb
                    +textureLod(plate,coord+vec2(-tap.x,tap.y),0.).rgb;
-       rgb=mix(rgb,corners*.25,portrait*.34*smoothstep(.075,.34,contrast));
+       rgb=mix(rgb,corners*.25,portrait*.22*sharp);
      }
      if(bg>.01){
        vec2 ray=vec2(1.,0.);
@@ -78,7 +79,7 @@ const final = `
    rgb=rgb*(1.025+.021*night)+vec3(.003,.007,.015);
    rgb=mix(rgb,rgb*rgb*(3.-2.*rgb),.145);
    rgb*=1.-.33*dot(p,p);
-   rgb+=(random(gl_FragCoord.xy)-.5)*.012;
+   rgb+=(random(gl_FragCoord.xy)-.5)*mix(.012,.008,portrait);
    gl_FragColor=vec4(rgb,1.);
  }`;
 export function lens(renderer, light) {

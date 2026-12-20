@@ -305,9 +305,11 @@ export function sequence(firstTake = 0) {
       arcProgress = -1,
       lateral = 0,
       reveal = 0;
-    // Moving the orbit alone would keep the same apparent size through lens().
-    // Include the roof and the carriage sill, with extra room on narrow screens.
-    const framing = Math.max(6.32, 6.52 / Math.max(0.41, aspect));
+    // The projected glass is widest from the sides and obliques. Ease into
+    // the narrower end-on view with enough room for both near corners.
+    const narrowReserve = 0.22 * smooth((0.48 - aspect) / 0.09);
+    const framing = Math.max(6.13, (6.25 + narrowReserve) / Math.max(0.41, aspect));
+    const portraitFraming = 1 - smooth((aspect - 0.69) / 0.48);
     const lens = (distance, span = framing) => (360 / Math.PI) * Math.atan(span / (2 * distance));
     let fov = field;
     if (elapsed >= firstShot && elapsed < lastShot) {
@@ -319,23 +321,26 @@ export function sequence(firstTake = 0) {
       if (elapsed <= shot.end || i === 6) {
         const u = clamp((elapsed - shot.start) / shot.duration);
         arcProgress = u;
-        // Longer continuous sweeps use a shorter relative easing ramp.
-        // Match tangent speed at both ends, including the second window.
-        const ramp = sweep === 2 ? 0.095 : 0.165;
+        const full = sweep === 2;
+        const ramp = full ? 0.095 : 0.165;
         const scale = (sweep * Math.PI) / (1 - ramp);
-        // Spend less of a full turn behind the dancer. The sine retiming
-        // preserves both endpoints and the velocity at the hand-offs.
+        // The middle of a half turn and both ends of a full turn face the
+        // dancer. Ease through them and flatten the speed across the rear.
         const phase = scale * (integral(u, 0, ramp) - integral(u, 1 - ramp, 1));
-        const bias = sweep === 2 ? 0.59 : 0;
-        const alpha = phase - bias * Math.sin(phase);
+        const front = full ? -blend(0.58, 0.67, smooth((shot.duration - 13) / 1.7)) : 0;
+        const rate = scale / shot.duration;
+        const rampAcceleration = (1.5 * rate) / (shot.duration * ramp);
+        const bias = full
+          ? -0.12
+          : Math.max(0, Math.min(0.15, 0.602 / rate - 1, 0.866 / rampAcceleration - 1));
+        const alpha = phase + front * Math.sin(phase) + 0.5 * bias * Math.sin(2 * phase);
         const angular =
-          ((1 - bias * Math.cos(phase)) *
-            scale *
-            (smooth(u / ramp) - smooth((u - 1 + ramp) / ramp))) /
-          shot.duration;
+          (1 + front * Math.cos(phase) + bias * Math.cos(2 * phase)) *
+          rate *
+          (smooth(u / ramp) - smooth((u - 1 + ramp) / ramp));
         const wave = Math.sin(alpha),
           c = Math.cos(alpha);
-        const arcLift = sweep === 2 ? (1 - c) * 0.5 : wave * wave;
+        const arcLift = full ? (1 - c) * 0.5 : wave * wave;
         const bend = 0.26 + 0.14 * variation;
         const radial = radius + bend * wave * wave;
         cameraX = trainX - boothAt(i) - bank * direction * radial * wave + hand.x;
@@ -345,7 +350,9 @@ export function sequence(firstTake = 0) {
         eye = height + hand.y + shot.lift * arcLift + 0.105 * wave * wave;
         focus = 1;
         pitch = -0.043;
-        fov = lens(radial, framing + (0.128 + 0.11 * variation) * arcLift);
+        const endOn = wave ** 6;
+        const breathingRoom = (0.128 + 0.11 * variation) * arcLift;
+        fov = lens(radial, framing + breathingRoom - (0.69 * portraitFraming * endOn) / aspect);
       } else {
         const next = shots[i + 1];
         const f = clamp((elapsed - shot.end) / shot.transfer);
@@ -368,7 +375,7 @@ export function sequence(firstTake = 0) {
           angle = next.yaw + next.bank * view.yaw;
           pitch = blend(-0.043, view.pitch, view.swing);
           fov = blend(lens(distance), view.fov, reveal);
-          focus = 1 - smooth((Math.min(f, 1 - f) * shot.transfer) / 1.53);
+          focus = 1 - ease(clamp((Math.min(f, 1 - f) * shot.transfer) / 1.53));
         } else {
           cameraX = trainX + baseX + hand.x;
           cameraSpeed = speed + velocity;
@@ -451,15 +458,15 @@ export function followBooth(s, track, aspect, portrait, pan) {
   const dz = s.cameraZ - track.z;
   const distance = Math.hypot(dx, dz);
   const span = 2 * Math.tan((s.fov * Math.PI) / 360);
-  const panTo = Math.atan2(dx, dz) + span * aspect * (pan * 0.15 - portrait * 0.008);
+  const panTo = Math.atan2(dx, dz) + span * aspect * pan * 0.15;
   const error = Math.atan2(Math.sin(panTo - s.angle), Math.cos(panTo - s.angle));
   const limit = 0.092;
   const correction =
     Math.abs(error) < limit
       ? error
       : Math.sign(error) * (limit + 0.07 * Math.tanh((Math.abs(error) - limit) / 0.07));
-  const centre = floorHeight + 1.32 + 0.075 * (track.y - floorHeight - 1.08);
-  const screenY = 0.5 - portrait * 0.008;
+  const centre = floorHeight + 1.24 + 0.055 * (track.y - floorHeight - 1.08);
+  const screenY = 0.5 - portrait * 0.015;
   const rise = Math.atan2(centre - s.eye, distance) - Math.atan((s.horizon - screenY) * span);
   return { yaw: s.angle + s.focus * correction, pitch: blend(s.pitch, rise, s.focus) };
 }

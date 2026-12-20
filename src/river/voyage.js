@@ -22,6 +22,12 @@ const smooth = (x) => {
   x = Math.min(1, Math.max(0, x));
   return x * x * (3 - 2 * x);
 };
+// Round off acceleration at the joins without steepening the middle of
+// the blend, where the train and ship cameras are farthest apart.
+const handoff = (x) => {
+  x = Math.min(1, Math.max(0, x));
+  return x * x * (3 - 2 * x) + 3 * (x * (1 - x)) ** 2 * (2 * x - 1) ** 5;
+};
 
 // Metres in the ship's frame, measured aft, above the water and to starboard.
 // Time, camera XYZ, target XYZ, vertical field. The positive
@@ -58,11 +64,11 @@ const keys = [
   [78, 83, 23, -42, 3, 8, 0, 41],
   [82, 110, 24, -48, 0, 8, 0, 40],
 ];
-// Match both position and speed at the ends of the rail hold.
+// Match position, speed and acceleration at the ends of the rail hold.
 function ramp(t) {
   if (t <= 0) return 0;
   if (t >= 1) return t;
-  return t * t * (2 - t);
+  return t * t * t * (6 + t * (-8 + 3 * t));
 }
 function course(t) {
   let i = 1;
@@ -97,8 +103,8 @@ export function voyage(run, t, aspect, pan, ambient, water) {
   const hand = operator(ambient);
   const portrait = 1 - smooth((aspect - 0.5) / 0.83);
   let [x, y, z, lookX, lookY, lookZ, fov] = course(a);
-  const along = smooth((a - departure) / transfer);
-  const reveal = smooth((a + approach) / 9) * (1 - along);
+  const along = handoff((a - departure) / transfer);
+  const reveal = handoff((a + approach) / 9) * (1 - along);
   s.reveal = reveal;
   const aboard = smooth((a - 24) / 5) * (1 - smooth((a - 60) / 7));
   // Changing aspect must never push a handheld camera into the next guest.
