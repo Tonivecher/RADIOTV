@@ -1,6 +1,14 @@
 import * as T from 'three';
 import { Batch } from './coach.js';
 import { deckGlazing, shipQuad } from './linerModel.js';
+import {
+  trafficHullPoint,
+  trafficHullShape,
+  trafficHullSize,
+  trafficLowerHull,
+  trafficSheer,
+  wetHullPaint,
+} from './shipWater.js';
 
 const dark = 0x18202d,
   enamel = 0xe7ded0,
@@ -30,6 +38,7 @@ const fragment = `
   uniform vec3 haze,zenith,sun,warm;
   uniform float night,lamps,time,exposure,waterY;
   ${deckGlazing}
+  ${wetHullPaint}
   float roundedPanel(vec2 point,vec2 span,float radius){
     vec2 q=abs(point)-span+radius;
     return length(max(q,0.))+min(max(q.x,q.y),0.)-radius;
@@ -54,17 +63,17 @@ const fragment = `
       body=paint*(.86+.46*lamps);
     }else if(type>2.5&&type<3.5){
       body=paint*(.61+1.1*pow(.5+.5*cos(time*4.68),6.));
-    }else if(type>4.5&&type<5.5){
-      float ripple=.16*sin(P.x*(6.28318530718*830./3200.)+P.z*.53+time*1.18);
-      float height=P.y-waterY+ripple;
-      float wet=1.-smoothstep(.06,1.18,height);
-      body*=1.-.49*wet;
-      body+=sky*(.08+.18*edge)*(.3+.7*wet)+haze*.055*exp(-abs(height-.23)*2.1);
+    }else if((type>4.5&&type<5.5)||type>8.5){
+      float stem=type>8.5?13.9:22.9;
+      vec2 wet=wetHull(local,P.y-waterY,stem,.86);
+      body*=1.-.39*wet.x;
+      body+=sky*(.052+.25*edge)*wet.x+haze*.084*wet.y*(1.-.58*night);
+      body+=warm*wet.y*.27*pow(max(0.,dot(r,sun)),22.);
     }else if(type>5.5&&type<6.5){
       body*=.65+.35*smoothstep(0.,.72,abs(n.y));
       body+=sky*(.12+.32*edge)+warm*.48*pow(max(0.,dot(r,sun)),34.);
     }
-    if(type>7.5){
+    if(type>7.5&&type<8.5){
       float front=smoothstep(-.01,.016,local.x-.89+local.y*.52-abs(local.z)*.33);
       float chin=smoothstep(-.02,.024,local.y+.78+max(0.,local.x-2.)*.13);
       float divider=(1.-smoothstep(.026,.054,abs(local.z)))*smoothstep(1.55,2.49,local.x);
@@ -100,26 +109,16 @@ const fragment = `
 // Longitudinal sections of a displacement hull. Flare the rail above the
 // waterline and give the bow more sheer than the square transom.
 function hull(b, length, beam, y, depth, color, kind = 0) {
-  const shape = new T.Shape();
-  const half = length / 2,
-    z = beam / 2;
-  shape.moveTo(-half + 0.34, -z);
-  shape.lineTo(half * 0.45, -z);
-  shape.bezierCurveTo(half * 0.83, -z, half * 0.98, -z * 0.24, half, 0);
-  shape.bezierCurveTo(half * 0.98, z * 0.24, half * 0.83, z, half * 0.45, z);
-  shape.lineTo(-half + 0.34, z);
-  shape.quadraticCurveTo(-half, z, -half, z * 0.84);
-  shape.lineTo(-half, -z * 0.84);
-  shape.quadraticCurveTo(-half, -z, -half + 0.34, -z);
+  const shape = trafficHullShape(length, beam);
+  const half = length / 2;
   const geom = new T.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 9 });
   geom.rotateX(-Math.PI / 2);
   const attr = geom.getAttribute('position');
   for (let i = 0; i < attr.count; i++) {
-    const u = attr.getX(i) / half,
-      v = attr.getY(i) / depth;
-    attr.setZ(i, attr.getZ(i) * (0.95 + 0.05 * v));
-    attr.setX(i, attr.getX(i) - 0.19 * depth * (1 - v) * u);
-    attr.setY(i, attr.getY(i) + 0.51 * Math.max(0, u) ** 4);
+    const u = attr.getX(i) / half;
+    const v = attr.getY(i) / depth;
+    const [x, z] = trafficHullPoint(attr.getX(i), attr.getZ(i), half, depth, v);
+    attr.setXYZ(i, x, attr.getY(i) + trafficSheer(u), z);
   }
   geom.computeVertexNormals();
   b.add(geom, 0, y, 0, 1, 1, 1, color, kind);
@@ -128,10 +127,11 @@ function hull(b, length, beam, y, depth, color, kind = 0) {
 
 function vessel(yacht) {
   const b = new Batch();
-  const L = yacht ? 28 : 46,
-    W = yacht ? 6.6 : 8.7;
-  hull(b, L - 0.12, W - 0.3, -1.2, 1.56, red, 5);
-  hull(b, L, W, 0.24, 1.27, yacht ? enamel : dark, 5);
+  const [L, W] = trafficHullSize[yacht ? 1 : 0];
+  const { lengthInset, beamInset, bottom, depth } = trafficLowerHull;
+  const wetPaint = yacht ? 9 : 5;
+  hull(b, L - lengthInset, W - beamInset, bottom, depth, red, wetPaint);
+  hull(b, L, W, 0.24, 1.27, yacht ? enamel : dark, wetPaint);
   hull(b, L + 0.17, W + 0.12, 1.49, 0.18, brass, 6);
   hull(b, L, W, 1.66, 0.19, yacht ? 0xb9a893 : 0xb6b8b2);
 

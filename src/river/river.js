@@ -2,6 +2,7 @@ import * as T from 'three';
 import { contactUniforms, createDolphins } from './dolphins.js';
 import { trailLifetime } from './dolphinMotion.js';
 import { scooterCrestProfile, swellPhase } from './scooterMotion.js';
+import { shipContourTexture, shipSurface, shipWash } from './shipWater.js';
 
 // Periodic slopes instead of screen-space grain. Mips progressively remove waves
 // that are too small for a pixel, notably at the opposite bank.
@@ -11,9 +12,13 @@ function waveSlopes() {
     length = n * n;
   const field = new Float32Array(length),
     tmp = new Float32Array(length);
+  const bytes = new Uint8Array(length * 4);
   let seed = 72663;
-  for (let i = 0; i < length; i++)
+  for (let i = 0; i < length; i++) {
     field[i] = (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+    // Unfiltered grains for the ship foam. RGB still carries the wave field.
+    bytes[4 * i + 3] = Math.round((field[i] + 0.5) * 255);
+  }
   for (let k = 0; k < 4; k++) {
     for (let i = 0; i < length; i++) {
       const row = i & ~mask;
@@ -24,14 +29,12 @@ function waveSlopes() {
       field[i] = (tmp[(i - n) & (length - 1)] + 2 * tmp[i] + tmp[(i + n) & (length - 1)]) * 0.25;
     }
   }
-  const bytes = new Uint8Array(length * 4);
   const channel = (x) => Math.round(Math.min(255, Math.max(0, 127.5 + x * 840)));
   for (let i = 0; i < length; i++) {
     const row = i & ~mask;
     bytes[4 * i] = channel(field[row | ((i + 1) & mask)] - field[row | ((i - 1) & mask)]);
     bytes[4 * i + 1] = channel(field[(i + n) & (length - 1)] - field[(i - n) & (length - 1)]);
     bytes[4 * i + 2] = channel(field[i]);
-    bytes[4 * i + 3] = 255;
   }
   const tex = new T.DataTexture(bytes, n, n);
   tex.wrapS = tex.wrapT = T.RepeatWrapping;
@@ -100,10 +103,11 @@ const vertexShader = `
   varying vec4 projected;
   ${riverSwell}
   ${scooterSurface}
+  ${shipSurface}
   void main(){
     vec4 p=modelMatrix*vec4(position,1.);
     vec3 wave=waterSwell(p.xz);
-    p.y+=wave.x;
+    p.y+=wave.x+shipLift(p.xz,distance(p.xyz,cameraPosition));
     gradient=wave.yz;
     pos=p.xyz;
     projected=mirrorVP*p;
@@ -114,7 +118,6 @@ const vertexShader = `
 const fragmentShader = `
   uniform sampler2D planar, ripples;
   uniform vec3 warm,zenith,haze,sun;
-  uniform vec4 ships[3];
   uniform float time,night,waterY,bank,origin;
   ${contactUniforms}
   uniform vec4 skiShadows[2],skiLandings[2];
@@ -125,6 +128,8 @@ const fragmentShader = `
   varying vec2 gradient;
   varying vec4 projected;
   vec3 layer(vec2 uv){return texture2D(ripples,uv).rgb*2.-1.;}
+  ${shipSurface}
+  ${shipWash}
   float sq(float x){return x*x;}
   float skiCells(vec2 p){
     vec2 i=floor(p),f=fract(p);
@@ -230,6 +235,8 @@ const fragmentShader = `
     }
     float eddy=contact*sin(7.*wall-2.6*time+b.z*2.);
     ripple+=.19*eddy*normalize(pier+vec2(.0001));
+    float hullShade,hullFoam,hullChurn;
+    shipWater(p,d,f,b,ripple,hullShade,hullFoam,hullChurn);
     vec3 N=normalize(vec3(.039*ripple.x,1.,.039*ripple.y));
     vec3 R=reflect(-V,N);
     vec2 slope=(mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y)).xz;
@@ -278,31 +285,11 @@ const fragmentShader = `
       float froth=wake(p,497.,5.4,-95.,f.z)+wake(p,858.,-4.7,-68.,f.z)+wake(p,256.,6.2,-114.,f.z);
       result+=froth*mix(vec3(.44,.418,.392),vec3(.16,.211,.32),night);
     }
-    for(int i=0;i<3;i++){
-      vec4 hull=ships[i];
-      vec2 uv=vec2((hull.x-p.x)*hull.z,abs(p.y-hull.y));
-      float side=hull.w*.19;
-      float travel=uv.x+hull.w;
-      if(travel>0.&&travel<157.&&uv.y<51.){
-        float spread=travel*.234;
-        float crest=uv.y-spread-.83*f.z;
-        float foam=exp(-abs(crest)/(.5+travel*.016))*(.67+.33*sin(crest*4.8+a.z));
-        foam+=exp(-uv.y*.39)*smoothstep(hull.w*1.52,hull.w*2.15,travel)*1.41;
-        if(i==2){
-          float bow=smoothstep(1.7,22.,travel);
-          float keel=8.36*sqrt(bow);
-          float contact=(1.-smoothstep(keel,keel+1.85,uv.y))*smoothstep(1.,8.,travel);
-          result*=1.-.41*contact*(1.-smoothstep(73.,84.,travel));
-          foam+=.64*exp(-abs(uv.y-keel-.56*f.z)*1.44)*smoothstep(2.,6.,travel)*(1.-smoothstep(15.,34.,travel));
-          float prop=smoothstep(79.,89.,travel)*(1.-smoothstep(104.,157.,travel));
-          float edge=abs(uv.y-3.74-.051*(travel-82.)-.84*f.z);
-          foam+=prop*exp(-edge*.49)*(.86+.41*sin(uv.x*2.3+time*4.1+b.x));
-          foam+=.65*exp(-abs(uv.y-side-.7*f.z)*1.35)*smoothstep(18.,30.,travel)*(1.-smoothstep(64.,90.,travel));
-          result+=prop*vec3(.043,.12,.143)*exp(-edge*.6);
-        }else result*=1.-.49*(1.-smoothstep(side,side+1.24,uv.y))*(1.-smoothstep(hull.w,hull.w+2.,abs(uv.x)));
-        result+=foam*(.85+.36*f.z)*(1.-smoothstep(18.,144.,travel))*mix(vec3(.48,.46,.43),vec3(.18,.24,.31),night);
-      }
-    }
+    result*=1.-min(.42,hullShade);
+    vec3 wash=mix(vec3(.20,.33,.365),haze*.63,.26+.29*night)*(1.-.49*night);
+    result=mix(result,wash,min(.49,.62*hullChurn));
+    vec3 aerated=mix(vec3(.68,.76,.76),haze,.27+.26*night)*(1.-.48*night);
+    result=mix(result,aerated,min(.69,hullFoam));
     vec3 froth=mix(vec3(.74,.87,.93),warm,.24)*(1.-.56*night);
     result*=1.-min(.6,skiShadow);
     result=mix(result,froth,min(.92,spray));
@@ -322,13 +309,15 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
     clip = new T.Vector4(),
     corner = new T.Vector4(),
     dolphins = createDolphins(scene, light, wakes[2], riverSwell),
-    waves = waveSlopes();
+    waves = waveSlopes(),
+    contours = shipContourTexture();
   const uniforms = {
     ...light,
     ...dolphins.contacts,
     ...scooters,
     planar: { value: target.texture },
     ships: { value: wakes },
+    shipContours: { value: contours },
     mirrorVP: { value: vp },
     ripples: { value: waves },
   };
@@ -427,6 +416,7 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
       material.dispose();
       target.dispose();
       waves.dispose();
+      contours.dispose();
     },
   };
 }

@@ -5,6 +5,7 @@ import { lane, shipMotion } from './voyage.js';
 import { skatepark } from './skatepark.js';
 import { park } from './skateTerrain.js';
 import { passengers } from './passengers.js';
+import { wetHullPaint } from './shipWater.js';
 
 const vertex = `
   attribute vec3 base;
@@ -39,6 +40,7 @@ const fragment = `
   const vec3 brass=vec3(1.,.64,.32);
   const vec3 blue=vec3(.17,.75,.91);
   ${deckGlazing}
+  ${wetHullPaint}
   void main(){
     vec3 n=normalize(N), eye=cameraPosition-P, v=normalize(eye);
     vec3 r=reflect(-v,n);
@@ -138,15 +140,11 @@ const fragment = `
     }else if(type>13.5){
       c=deckGlass(surfaceUV,P,n,v,paint,smoothstep(.062,.35,paint.r),0.);
     }else if(type>12.5){
-      float phase=P.x*(6.28318530718/3200.);
-      float ripple=.23*sin(phase*830.+P.z*.53+time*1.18)+.08*sin(phase*2195.+P.z-time*1.7);
-      float height=P.y-waterY+ripple;
-      float wet=1.-smoothstep(.07,1.33,height);
-      float waterGlow=exp(-abs(height-.28)*1.95);
+      vec2 wet=wetHull(local,P.y-waterY,39.6,1.);
       float strake=rule(local.y-.39,.025)+.45*rule(local.y-1.11,.018);
-      c*=1.-.52*wet;
-      c+=sky*(.07+.15*fresnel)*(.3+.7*wet);
-      c+=haze*waterGlow*(.043+.045*ripple)+warm*sunspot*(.43+.64*wet);
+      c*=1.-.43*wet.x;
+      c+=sky*(.06+.29*fresnel)*wet.x;
+      c+=haze*wet.y*.114*(1.-.52*night)+warm*sunspot*(.43+.58*wet.y);
       c+=strake*(.054+.11*fresnel)*sky;
     }else if(type>11.5){
       // Gain scales and a ten-segment level meter beside each channel fader.

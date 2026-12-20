@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { Batch } from './coach.js';
 import { stair } from './passengerRoutes.js';
 import { parkRim } from './skateTerrain.js';
+import { linerAtWater, linerBelowWater, linerPerimeter as perimeter } from './shipWater.js';
 
 export const floor = 5;
 const ivory = 0xf4eee1,
@@ -35,24 +36,6 @@ const platter = new T.CylinderGeometry(1, 1, 1, 48);
 const shoulder = new T.CylinderGeometry(0.42, 1, 1, 12);
 const barrel = new T.CylinderGeometry(1, 1, 1, 12),
   globe = new T.SphereGeometry(1, 20, 12);
-
-// Clockwise in plan, from the port quarter around the stem. The stern is
-// almost square, while the foredeck runs to a fine, raked cutwater.
-function perimeter(a, b, r, corner, bow) {
-  const p = [];
-  function arc(x, z, rx, rz, start, n) {
-    for (let j = 0; j <= n; j++) {
-      const u = start + (j * pi) / (2 * n);
-      p.push([x + rx * Math.cos(u), z + rz * Math.sin(u)]);
-    }
-  }
-  arc(a + corner, -r + corner, corner, corner, pi, 7);
-  arc(b - bow, 0, bow, r, -pi / 2, 18);
-  arc(b - bow, 0, bow, r, 0, 18);
-  arc(a + corner, r - corner, corner, corner, pi / 2, 7);
-  p.splice(27, 1);
-  return p;
-}
 
 // Each pane carries its own UVs so the cabin behind it can shift with the view.
 export function shipQuad(
@@ -335,8 +318,8 @@ function boardingPlatform(b) {
 
 function hull(b) {
   const ribs = [
-    [-1.4, -32.8, 37.5, 7.53, 3.8, 21, 0x293740],
-    [0.17, -33.5, 39.6, 8.35, 3.5, 22, navy],
+    [...linerBelowWater, 0x293740],
+    [...linerAtWater, navy],
     [0.31, -33.57, 39.8, 8.39, 3.5, 22, 0xc5854a],
     [1.01, -33.9, 40.5, 8.72, 3.3, 22, navy],
     [4.1, -35.1, 43.2, 9.79, 2.95, 23, navy],
