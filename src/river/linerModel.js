@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Batch } from './coach.js';
+import { stair } from './passengerRoutes.js';
 
 export const floor = 5;
 const ivory = 0xf4eee1,
@@ -166,8 +167,8 @@ function join(b, [x, y, z], [u, v, w], thick, c, k = metal) {
   ]);
 }
 
-function promenade(b, path, y, height = 1.03) {
-  for (let i = 0; i < path.length; i++) {
+function promenade(b, path, y, height = 1.03, closed = true) {
+  for (let i = 0; i < path.length - Number(!closed); i++) {
     const [x, z] = path[i],
       [u, w] = path[(i + 1) % path.length];
     const d = Math.hypot(x - u, z - w);
@@ -288,30 +289,39 @@ function hullWindows(b, lower, upper, cutEdges) {
 
 function boardingPlatform(b) {
   // The cantilever is tied into the transom below the teak decking.
-  b.bevel(-36.014, 0.78, 0, 6.492, 0.53, 14.2, 0.24, navy, wetPaint);
-  b.bevel(-36.057, 1.086, 0, 6.407, 0.11, 14.08, 0.04, teak, wood);
-  b.box(-39.2175, 0.92, 0, 0.12, 0.1, 13.23, steel, metal);
-  b.box(-39.253, 0.807, 0, 0.027, 0.052, 12.98, ice, lamp);
+  b.bevel(-36.664, 0.78, 0, 7.792, 0.53, 14.2, 0.24, navy, wetPaint);
+  b.bevel(-36.707, 1.086, 0, 7.707, 0.11, 14.08, 0.04, teak, wood);
+  b.box(-40.5175, 0.92, 0, 0.12, 0.1, 13.23, steel, metal);
+  b.box(-40.553, 0.807, 0, 0.027, 0.052, 12.98, ice, lamp);
+  promenade(b, [[-39.27, -6.94], [-40.39, -6.73], [-40.39, 6.73], [-39.27, 6.94]],
+    stair.landingY, 0.95, false);
   b.bevel(-34.75, 2.98, 0, 1.23, 2.28, 8.45, 0.17, navy, enamel);
   b.box(-35.37, 2.04, 0, 0.036, 0.034, 8.39, brass, metal);
   for (const z of [-5.65, -2.35, 2.35, 5.65]) {
     join(b, [-33.41, -0.43, z], [-38.57, 0.575, z], 0.36, navy, wetPaint);
   }
   for (const side of [-1, 1]) {
-    const z = 5.53 * side;
+    const z = stair.sideZ * side;
+    const lastX = stair.firstX + (stair.count - 1) * stair.run;
+    const bridgeWidth = stair.bridgeEnd - stair.bridgeStart;
+    b.box(stair.bridgeStart + bridgeWidth / 2, 4.938, z, bridgeWidth, 0.124, 2.19, teak, wood);
     for (const offset of [-0.98, 0.98]) {
-      join(b, [-38.71, 1.08, z + offset], [-34.83, 4.83, z + offset], 0.235, navy, enamel);
+      join(b, [stair.firstX - 0.10, 1.08, z + offset], [lastX + 0.02, 4.83, z + offset], 0.235, navy, enamel);
     }
-    for (let j = 0; j < 20; j++) {
-      const x = -38.61 + j * 0.198,
-        y = 1.175 + j * 0.192;
+    for (let j = 0; j < stair.count; j++) {
+      const x = stair.firstX + j * stair.run,
+        y = stair.firstY + j * stair.rise;
       b.box(x, y - 0.11, z, 0.27, 0.21, 2.15, ivory);
       b.box(x - 0.025, y, z, 0.26, 0.052, 2.18, teak, wood);
       b.box(x - 0.151, y - 0.034, z, 0.021, 0.034, 1.89, amber, lamp);
-      if (j % 4 === 0 || j === 19)
-        b.box(x, y + 0.42, z + side * 1.05, 0.047, 0.89, 0.05, steel, metal);
+      if (j % 4 === 0 || j === stair.count - 1)
+        for (const rail of [-1.05, 1.05])
+          b.box(x, y + 0.42, z + rail, 0.047, 0.89, 0.05, steel, metal);
     }
-    join(b, [-38.61, 2.04, z + 1.05 * side], [-34.848, 5.688, z + 1.05 * side], 0.072, brass);
+    for (const rail of [-1.05, 1.05]) {
+      join(b, [stair.firstX, 2.04, z + rail], [lastX, 5.688, z + rail], 0.072, brass);
+      join(b, [lastX, 5.688, z + rail], [-35.31, 6.03, z + rail], 0.072, brass);
+    }
   }
 }
 
@@ -355,7 +365,12 @@ function hull(b) {
     last = edge;
   }
   section(b, last, last, 4.92, 0.08, teak, wood, true);
-  promenade(b, perimeter(-35.31, 43.45, 9.81, 2.85, 22.94), floor);
+  const rail = perimeter(-35.31, 43.45, 9.81, 2.85, 22.94);
+  promenade(b, rail, floor, 1.03, false);
+  // Keep the transom rail between and outside the two gangways.
+  const [stern, port] = rail[0];
+  for (const [a, end] of [[-port, 6.62], [4.44, -4.44], [-6.62, port]])
+    promenade(b, [[stern, a], [stern, end]], floor, 1.03, false);
   boardingPlatform(b);
   for (const side of [-1, 1]) {
     for (let j = 0; j < 5; j++) {

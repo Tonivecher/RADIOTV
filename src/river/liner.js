@@ -4,6 +4,7 @@ import { deckParty } from './deck.js';
 import { lane, shipMotion } from './voyage.js';
 import { skatepark } from './skatepark.js';
 import { park } from './skateMotion.js';
+import { passengers } from './passengers.js';
 
 const vertex = `
   attribute vec3 base;
@@ -345,7 +346,8 @@ export function cruiseLiner(scene, light, invalidate) {
   scene.add(group);
   const party = deckParty(group, uniforms, invalidate),
     lights = clubLights(group, uniforms),
-    skating = skatepark(group, uniforms);
+    skating = skatepark(group, uniforms),
+    walkers = passengers(group, uniforms);
   return {
     wake,
     update(s, company, radio, height) {
@@ -356,6 +358,7 @@ export function cruiseLiner(scene, light, invalidate) {
       wake.set(x, lane, -1, 43);
       if (!group.visible) {
         skating.update(s.skateTime ?? t, Infinity, false);
+        walkers.update(s.skateTime ?? t, 0, 0, 0, false);
         return;
       }
       const motion = shipMotion(t);
@@ -365,6 +368,7 @@ export function cruiseLiner(scene, light, invalidate) {
       uniforms.resolution.value = height;
       deck.visible = name.visible = dist < 167;
       party.update(company, dist, radio);
+      walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ, dist < 155);
       lights.update(t, dist);
       const dx = s.shipX - park.center - s.cameraX, dz = lane - s.cameraZ;
       const bowDistance = Math.hypot(dx, dz);
@@ -382,6 +386,7 @@ export function cruiseLiner(scene, light, invalidate) {
       party.dispose();
       lights.dispose();
       skating.dispose();
+      walkers.dispose();
       name.material.map.dispose();
       name.geometry.dispose();
       name.material.dispose();
