@@ -92,7 +92,13 @@ export function scooterWaterUniforms() {
   return {
     skiCrests: { value: [new T.Vector4(), new T.Vector4()] },
     skiHeadings: { value: [new T.Vector2(), new T.Vector2()] },
-    skiShadows: { value: [new T.Vector4(), new T.Vector4()] },
+    skiShadows: { value: [new T.Vector4(0,0,0,0), new T.Vector4(0,0,0,0)] },
+    skiShadowContact: { value: new Float32Array(2) },
+    skiShadowHull: { value: [new T.Vector4(), new T.Vector4()] },
+    skiShadowRider: { value: [new T.Vector4(), new T.Vector4()] },
+    skiShadowHullShape: { value: [new T.Vector3(), new T.Vector3()] },
+    skiShadowRiderShape: { value: [new T.Vector3(), new T.Vector3()] },
+    skiShadowProjection: { value: [new T.Vector3(), new T.Vector3()] },
     skiLandings: { value: [new T.Vector4(), new T.Vector4()] },
     skiWake: { value: null },
     skiWakeCenter: { value: new T.Vector2() },
@@ -137,6 +143,9 @@ const fragmentShader = `
   uniform float time,night,waterY,bank,origin;
   ${contactUniforms}
   uniform vec4 skiShadows[2],skiLandings[2];
+  uniform float skiShadowContact[2];
+  uniform vec4 skiShadowHull[2],skiShadowRider[2];
+  uniform vec3 skiShadowHullShape[2],skiShadowRiderShape[2],skiShadowProjection[2];
   uniform sampler2D skiWake;
   uniform vec2 skiWakeCenter;
   uniform float skiWakeActive;
@@ -147,6 +156,12 @@ const fragmentShader = `
   ${shipSurface}
   ${shipWash}
   float sq(float x){return x*x;}
+  float skiCast(vec2 p,vec4 spot,vec3 shape){
+    vec2 q=p-spot.xy;
+    if(max(abs(q.x),abs(q.y))>=spot.w) return 0.;
+    vec2 elliptical=vec2(q.x*shape.x,dot(q,shape.yz));
+    return spot.z*(1.-smoothstep(.15,1.,dot(elliptical,elliptical)));
+  }
   ${scooterWakeNoise}
   const vec2 skiTexel=1./vec2(${scooterWakeMap.width}.,${scooterWakeMap.height}.);
   vec2 skiFoam(vec2 uv){
@@ -194,7 +209,7 @@ const fragmentShader = `
     vec2 waves=(.56*a.xy+.79*b.xy+.67*c.xy+.52*f.xy)*vec2(.59,1.);
     vec2 ripple=waves*axes-gradient*12.;
     float spray=0.;
-    float skiShadow=0.;
+    float skiContact=0.,skiShadow=0.;
     if(skiWakeActive>0.){
       vec2 uv=(p-skiWakeCenter)/vec2(${scooterWakeMap.spanX}.,-${scooterWakeMap.spanZ}.)+.5;
       vec2 world=p+vec2(origin,0.);
@@ -221,12 +236,22 @@ const fragmentShader = `
     for(int i=0;i<2;i++){
       vec4 c=skiShadows[i];
       vec2 q=p-c.xy;
-      if(c.w>0. && dot(q,q)<56.){
+      float range=dot(q,q);
+      float contactStrength=skiShadowContact[i];
+      if(contactStrength>0. && range<3.6){
         vec2 axis=vec2(sin(c.z),cos(c.z));
-        float shift=(1.-c.w)*1.5;
-        q+=sun.xz*shift;
-        vec2 local=vec2(dot(q,axis)*.61,dot(q,vec2(axis.y,-axis.x))*2.1);
-        skiShadow+=.44*c.w*exp(-dot(local,local)*c.w);
+        vec2 local=vec2((dot(q,axis)+.18)*.69,dot(q,vec2(axis.y,-axis.x))*1.78);
+        skiContact+=contactStrength*(1.-smoothstep(.18,1.,dot(local,local)));
+      }
+      if(skiShadowHull[i].z>0. && range<324.){
+        vec3 projection=skiShadowProjection[i];
+        float rise=pos.y-waterY-projection.z;
+        // The displaced surface intercepts the ray sooner on a crest. The
+        // existing fine wave slopes break up the edge between grid vertices.
+        vec2 surface=p-projection.xy*rise+.045*waves*axes;
+        float hull=skiCast(surface,skiShadowHull[i],skiShadowHullShape[i]);
+        float rider=skiCast(surface,skiShadowRider[i],skiShadowRiderShape[i]);
+        skiShadow+=(max(hull,rider)+.19*min(hull,rider))*(1.-smoothstep(196.,324.,range));
       }
       vec4 hit=skiLandings[i];
       vec2 delta=p-hit.xy;
@@ -305,7 +330,8 @@ const fragmentShader = `
     float shadeZ=p.y+sun.z*(-waterY)/max(.045,sun.y);
     float castShadow=1.-smoothstep(.7,10.,abs(shadeZ));
     float under=1.-smoothstep(1.1,8.4,abs(p.y));
-    result+=mix(warm,vec3(1.,.95,.87),.18)*daylight*(1.-.94*castShadow)*
+    result*=1.-min(.52,skiContact+skiShadow*mix(.86,.43,fresnel));
+    result+=mix(warm,vec3(1.,.95,.87),.18)*daylight*(1.-.94*castShadow)*(1.-.74*skiShadow)*
       (lit*(disc*.56+halo*.19)+(.03+.06*lit)*diffusePath);
     result*=1.-(.18*under+.12*castShadow*daylight)*corridor;
     result*=1.-.30*contact-.15*(1.-smoothstep(0.,.24,wall));
@@ -321,7 +347,6 @@ const fragmentShader = `
     vec3 aerated=mix(vec3(.68,.76,.76),haze,.27+.26*night)*(1.-.48*night);
     result=mix(result,aerated,min(.69,hullFoam));
     vec3 froth=mix(vec3(.74,.87,.93),warm,.24)*(1.-.56*night);
-    result*=1.-min(.6,skiShadow);
     result=mix(result,froth,min(.92,spray));
     gl_FragColor=vec4(result,1.);
   }

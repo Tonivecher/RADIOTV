@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { riverSwell, scooterSurface, scooterWakeMap, scooterWakeNoise, scooterWaterUniforms } from './river.js';
 import { createScooter } from './scooterModel.js';
+import { createScooterShadows } from './scooterLighting.js';
 import { easeScooter, wakeLife } from './scooterMotion.js';
 import { scooterCourse } from './voyage.js';
 
@@ -352,6 +353,7 @@ export function createScooters(scene, light) {
   group.name = 'Liner water scooters';
   scene.add(group);
   const water = scooterWaterUniforms();
+  const updateShadow = createScooterShadows(water, light);
   const { width, height: wakeHeight, spanX, spanZ } = scooterWakeMap;
   const wakeMap = new T.WebGLRenderTarget(width, wakeHeight, { depthBuffer: false, stencilBuffer: false });
   wakeMap.texture.name = 'Watercraft foam and wake slopes';
@@ -422,10 +424,8 @@ export function createScooters(scene, light) {
       const packet = water.skiCrests.value[id];
       const heading = water.skiHeadings.value[id];
       const hit = water.skiLandings.value[id];
-      const shade = water.skiShadows.value[id];
       packet.set(0,0,0,1);
       hit.set(0,0,0,0);
-      shade.set(p.x-origin, p.z, p.yaw, model.visible ? 1 / (1 + 2.8 * Math.max(0, p.height-p.water)) : 0);
       for (const event of scooterCourse.events) {
         if (event.id !== id) continue;
         if (a > event.at - 2.1 && a < event.at + 3.11) {
@@ -446,6 +446,7 @@ export function createScooters(scene, light) {
         boat.pose(p, a);
         boat.posed = a;
       }
+      updateShadow(id, p, model, boat.rig);
       const dirty = boat.last !== a || boat.ship !== ship || boat.origin !== origin;
       if (visible && (dirty || !boat.wet)) trailAt(boat.trail,id,a,ship,origin);
       if (boat.spray.visible && (dirty || !boat.spraying))

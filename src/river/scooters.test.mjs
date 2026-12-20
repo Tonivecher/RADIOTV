@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Group, PerspectiveCamera, Scene, Vector3 } from 'three';
+import { Group, Matrix4, PerspectiveCamera, Scene, Vector3, Vector4 } from 'three';
 import { breaches, jumpPose } from './dolphinMotion.js';
 import { illumination } from './illumination.js';
+import { createRiver, scooterWaterUniforms } from './river.js';
+import { createScooterShadows } from './scooterLighting.js';
 import { createScooter } from './scooterModel.js';
 import { backgroundSwell, crestHeight, scooterShots } from './scooterMotion.js';
 import { createScooters } from './scooters.js';
@@ -135,8 +137,95 @@ test('rider joints, palms and feet maintain contact at speed, in turns and under
   }
 });
 
-test('pause, seeks, rebase and teardown update only bounded world-space buffers', () => {
+test('water shadows separate from the craft, soften and rejoin at the local waterline', () => {
   const { u } = illumination(0);
+  const params = scooterWaterUniforms();
+  const shadow = createScooterShadows(params, u);
+  const model = new Group();
+  const rig = [null, new Matrix4().makeTranslation(0, 1, -.4)];
+  const p = { x: 880, z: 92, yaw: 0, height: .11, water: .04 };
+  const [packet] = params.skiShadows.value;
+  const contact = params.skiShadowContact.value;
+  const [hull] = params.skiShadowHull.value;
+  const [rider] = params.skiShadowRider.value;
+  const [shape] = params.skiShadowHullShape.value;
+  u.solar.value.set(-.6,.8,0);
+  u.night.value = 0;
+  shadow(0,p,model,rig);
+  const docked = hull.clone(), closeContact = contact[0], narrow = shape.x;
+  const nearWeight = packet.w;
+  assert(closeContact > .3 && rider.x > hull.x);
+
+  p.height += 1.5;
+  shadow(0,p,model,rig);
+  assert.equal(contact[0],0);
+  assert(packet.w > 0 && packet.w < nearWeight);
+  assert(hull.x - docked.x > 1 && hull.z > 0 && hull.z < docked.z);
+  assert(shape.x < narrow);
+  const airborne = hull.clone();
+  p.water += 1.5;
+  shadow(0,p,model,rig);
+  near(hull.x,docked.x,1e-8);
+  near(hull.z,docked.z,1e-8);
+  near(contact[0],closeContact,1e-8);
+
+  p.water -= 1.5;
+  u.solar.value.x *= -1;
+  shadow(0,p,model,rig);
+  near(hull.x - p.x,p.x - airborne.x,1e-8);
+  model.rotation.y = Math.PI / 2;
+  shadow(0,p,model,rig);
+  assert(shape.x < narrow / 2, 'the hull footprint turns with the body');
+  const turned = hull.clone();
+  const torso = rider.clone();
+  u.origin.value = 3200;
+  shadow(0,p,model,rig);
+  near(hull.x + 3200,turned.x,1e-8);
+  near(rider.x + 3200,torso.x,1e-8);
+  near(packet.x + 3200,p.x,1e-8);
+  assert.deepEqual(hull.toArray().slice(1),turned.toArray().slice(1));
+  assert.deepEqual(rider.toArray().slice(1),torso.toArray().slice(1));
+
+  const setSun = y => u.solar.value.set(Math.sqrt(1-y*y),y,0);
+  setSun(.085);
+  shadow(0,p,model,rig);
+  assert(hull.x < turned.x - 3200 && hull.z > 0 && hull.z < turned.z * .4);
+  setSun(.013);
+  shadow(0,p,model,rig);
+  assert(hull.z > 0 && hull.z < .001);
+  setSun(-.05);
+  u.moon.value.set(1,-.01,0);
+  u.night.value = .4;
+  shadow(0,p,model,rig);
+  assert.equal(hull.z,0);
+  assert.equal(rider.z,0);
+
+  u.night.value = 1;
+  u.moon.value.set(-Math.sqrt(.96),.2,0);
+  shadow(0,p,model,rig);
+  assert(hull.z > 0 && hull.z < turned.z * .15 && hull.x > packet.x);
+  model.visible = false;
+  shadow(0,p,model,rig);
+  assert.equal(packet.w,0);
+  assert.equal(contact[0],0);
+  assert.equal(hull.z,0);
+  assert.equal(rider.z,0);
+});
+
+test('a river without watercraft starts with all scooter shadow layers inactive', () => {
+  const { u } = illumination(0);
+  const scene = new Scene();
+  const river = createRiver(scene,u,[new Vector4(),new Vector4(),new Vector4()]);
+  const { uniforms } = scene.getObjectByName('River').material;
+  assert(uniforms.skiShadows.value.every(p => p.w === 0));
+  assert(uniforms.skiShadowContact.value.every(strength => strength === 0));
+  assert(uniforms.skiShadowHull.value.every(p => p.z === 0));
+  assert(uniforms.skiShadowRider.value.every(p => p.z === 0));
+  river.dispose();
+});
+
+test('pause, seeks, rebase and teardown update only bounded world-space buffers', () => {
+  const { u, advance } = illumination(0);
   const scene = new Scene();
   const scooters = createScooters(scene,u);
   const camera = new PerspectiveCamera(49,16/9,.95,4500);
@@ -145,10 +234,10 @@ test('pause, seeks, rebase and teardown update only bounded world-space buffers'
   const spray = root.getObjectByName('Watercraft bow, jet and landing spray 1');
   const sheets = root.getObjectByName('Watercraft chine spray sheets 1');
   const sprayPosition = spray.geometry.attributes.position;
-  function update(t,ambient=t,origin=0) {
+  function update(t,ambient=t,origin=0,sky=94) {
     const s = voyage(run,t,16/9,0,ambient,water);
     u.origin.value=origin;
-    u.time.value=ambient;
+    advance(0,ambient,0,0,sky);
     camera.position.set(s.cameraX-origin,s.eye,s.cameraZ);
     camera.rotation.set(s.pitch,s.angle,s.roll,'YXZ');
     camera.updateMatrixWorld(true);
@@ -161,6 +250,13 @@ test('pause, seeks, rebase and teardown update only bounded world-space buffers'
   update(81.77,85);
   assert.equal(sprayPosition.version,version);
   assert.equal(sheets.material.uniforms.route.value,81.77);
+  const boat = root.getObjectByName('Sport watercraft · Coral');
+  const position = boat.position.clone();
+  const daytime = scooters.water.skiShadowHull.value[0].clone();
+  update(81.77,85,0,32);
+  assert.deepEqual(boat.position.toArray(),position.toArray());
+  assert(scooters.water.skiShadowHull.value[0].z < daytime.z*.2);
+  assert.equal(sprayPosition.version,version);
   const before = trail.geometry.attributes.position.getX(20);
   update(81.77,85,-3200);
   near(trail.geometry.attributes.position.getX(20)-before,3200,.001);
@@ -173,8 +269,12 @@ test('pause, seeks, rebase and teardown update only bounded world-space buffers'
   assert(trail.geometry.attributes.wakeData.getZ(0)>0);
   update(82.54);
   assert.equal(scooters.water.skiLandings.value[0].w,0);
+  const flight = scooters.water.skiShadowHull.value[0].clone().sub(new Vector4(boat.position.x,boat.position.z,0,0));
   update(82.54+voyagePeriod,82.54+voyagePeriod,6400);
   assert(trail.visible && trail.geometry.drawRange.count<trail.geometry.index.count+1);
+  const next = scooters.water.skiShadowHull.value[0];
+  near(next.x-boat.position.x,flight.x,.003);
+  near(next.y-boat.position.z,flight.y,.003);
   update(voyagePeriod/2+4);
   assert(!trail.visible && !spray.visible);
   const resources = new Set();

@@ -1,27 +1,70 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { performer } from './performer.js';
+import { scooterDirectLight } from './scooterLighting.js';
 import { easeScooter } from './scooterMotion.js';
 
 const vertex = `
-  varying vec3 pigment, N, W;
+  attribute vec3 surfaceFinish;
+  varying vec3 pigment, N, W, local, finish;
   void main(){
     pigment=color;
+    local=position;
+    finish=surfaceFinish;
     N=mat3(modelMatrix)*normal;
     W=(modelMatrix*vec4(position,1.)).xyz;
     gl_Position=projectionMatrix*viewMatrix*vec4(W,1.);
   }`;
 const fragment = `
-  uniform vec3 warm,zenith,haze,sun;
+  uniform vec3 warm,zenith,haze,solar,moon;
   uniform float night;
-  varying vec3 pigment,N,W;
+  varying vec3 pigment,N,W,local,finish;
+  float lobe(vec2 p){return 1.-smoothstep(.08,1.,dot(p,p));}
+  float glint(vec3 n,vec3 h,float gloss){
+    return pow(max(0.,dot(n,h))*inversesqrt(max(.002,dot(h,h))),gloss);
+  }
   void main(){
     vec3 n=normalize(N), v=normalize(cameraPosition-W);
-    float diffuse=max(0.,dot(n,sun)), grazing=pow(1.-abs(dot(n,v)),3.);
-    vec3 key=normalize(vec3(-.44,.72,-.51));
-    vec3 c=pigment*(.39+.22*n.y+warm*diffuse*.66+max(0.,dot(n,key))*.32);
-    c*=1.-.33*night;
-    c+=zenith*grazing*.18+warm*pow(max(0.,dot(n,normalize(sun+v))),48.)*.45;
+    vec3 reflected=reflect(-v,n);
+    float rough=finish.x, metal=finish.y;
+    ${scooterDirectLight}
+    float openSky=mix(.28,1.,smoothstep(-.19,.25,solar.y));
+    vec3 skyFill=mix(vec3(.43,.47,.54),haze*haze,.34)*openSky;
+    vec3 waterFill=mix(vec3(.23,.35,.47),vec3(.11,.20,.31),night)*mix(.53,1.,openSky);
+    vec3 ambient=mix(waterFill,skyFill,.5+.5*n.y);
+    vec3 sunColor=warm*warm;
+    vec3 moonColor=vec3(.46,.64,.94);
+    vec3 direct=sunColor*(.53*sunlight*max(0.,dot(n,solar)))+
+                moonColor*(.56*moonlight*max(0.,dot(n,moon)));
+    float ao=1.;
+    if(finish.z>.5 && local.y>.24){
+      float footZ=local.x<0.?-.47:-.34;
+      float feet=lobe(vec2((abs(local.x)-.408)*5.8,(local.z-footZ)*3.3));
+      float seat=lobe(vec2(local.x*3.1,(local.z+.53)*1.44));
+      float steering=lobe(vec2(local.x*5.,(local.z-.37)*3.5));
+      ao-=smoothstep(.24,.34,local.y)*(.29*feet*(1.-smoothstep(.38,.57,local.y))+
+          .32*seat*(1.-smoothstep(.36,.60,local.y))+
+          .23*steering*smoothstep(.45,.80,local.y));
+    }
+
+    // Broad sky and water reflections separate at the horizon on the wet chines.
+    float horizon=1.-smoothstep(.02,.12+.30*rough,abs(reflected.y));
+    vec3 upper=mix(haze*haze,zenith*zenith,smoothstep(.01,.80,reflected.y));
+    vec3 lower=waterFill*.72;
+    vec3 environment=mix(lower,upper,smoothstep(-.24,.13,reflected.y));
+    environment+=haze*haze*horizon*(.38+.10*sunlight)*(1.-.66*rough);
+    float grazing=pow(1.-clamp(dot(n,v),0.,1.),5.);
+    vec3 base=pigment*pigment;
+    vec3 f0=mix(vec3(.045),base,metal);
+    vec3 fresnel=mix(f0,vec3(.70),grazing*(1.-.80*rough));
+    float gloss=mix(160.,6.,rough);
+    float solarGlint=glint(n,solar+v,gloss);
+    float lunarGlint=glint(n,moon+v,gloss);
+    vec3 highlight=(sunColor*(sunlight*solarGlint)+moonColor*(moonlight*lunarGlint))*
+                   (1.1-.94*rough);
+    vec3 c=(base*(1.-.68*metal)*(ambient+direct)+fresnel*(environment+highlight*3.6))*ao;
+    float peak=max(c.r,max(c.g,c.b));
+    c=sqrt(c/(1.+.47*max(0.,peak-.48)));
     c=mix(c,haze,1.-exp(-.0038*max(0.,length(cameraPosition-W)-26.)));
     gl_FragColor=vec4(c,1.);
   }`;
@@ -31,23 +74,32 @@ const liveries = [
   { title: 'Lagoon', paint: 0x22dbd7, stripe: 0xe9f9e8, insert: 0x087895, vest: 0xf55735, rider: 4 },
 ];
 const rubber = 0x30313a, graphite = 0x202c36, silver = 0x9caab1;
+const paint = [.20, 0], chine = [.32, 0], trim = [.48, 0], vinyl = [.68, 0];
+const grip = [.86, 0], steel = [.28, .76], cloth = [.85, 0];
 const down = new T.Vector3(0, -1, 0), up = new T.Vector3(0, 1, 0);
 const spin = new T.Quaternion(), euler = new T.Euler();
 const start = new T.Vector3(), end = new T.Vector3(), hinge = new T.Vector3();
 const axis = new T.Vector3(), pole = new T.Vector3(), origin = new T.Vector3();
 
-function tint(parts, source, shade) {
+function tint(parts, source, shade, surface = shade === silver ? steel : shade === rubber ? grip : trim, recess = 0) {
   const shape = source.index ? source.toNonIndexed() : source;
   if (shape !== source) source.dispose();
   const c = new T.Color(shade).convertLinearToSRGB();
   const colors = new Float32Array(shape.attributes.position.count * 3);
-  for (let i = 0; i < colors.length; i += 3) c.toArray(colors, i);
+  const finishes = new Float32Array(colors.length);
+  for (let i = 0; i < colors.length; i += 3) {
+    c.toArray(colors, i);
+    finishes[i] = surface[0];
+    finishes[i + 1] = surface[1];
+    finishes[i + 2] = recess;
+  }
   shape.deleteAttribute('uv');
   shape.setAttribute('color', new T.BufferAttribute(colors, 3));
+  shape.setAttribute('surfaceFinish', new T.BufferAttribute(finishes, 3));
   parts.push(shape);
 }
-function box(parts, color, x, y, z, w, h, d) {
-  tint(parts, new T.BoxGeometry(w, h, d).translate(x, y, z), color);
+function box(parts, color, x, y, z, w, h, d, surface, recess) {
+  tint(parts, new T.BoxGeometry(w, h, d).translate(x, y, z), color, surface, recess);
 }
 function tube(parts, color, a, b, radius, endRadius = radius) {
   start.fromArray(a);
@@ -58,7 +110,7 @@ function tube(parts, color, a, b, radius, endRadius = radius) {
   tint(parts, new T.CylinderGeometry(endRadius, radius, axis.length(), 10)
     .applyQuaternion(spin).translate(start.x, start.y, start.z), color);
 }
-function fairing(parts, rows, colors) {
+function fairing(parts, rows, colors, surfaces) {
   // Stations run stern to bow. Each station traces the keel, chines,
   // rub strip and the crown of the moulded deck.
   const profiles = rows.map(([z, width, keel, chine, lip, crown]) => [
@@ -71,10 +123,14 @@ function fairing(parts, rows, colors) {
   const stations = Array.from({ length: 1 + (rows.length-1)*4 }, (_, j) =>
     tracks.map(line => line.getPoint(j / ((rows.length-1)*4)).toArray()));
   const finish = colors.map((color) => new T.Color(color).convertLinearToSRGB());
-  const xyz = [], shades = [], norms = [];
-  function triangle(a, b, c, pigment, normals) {
+  const xyz = [], shades = [], norms = [], finishes = [];
+  function triangle(a, b, c, band, normals) {
+    const pigment = finish[band], surface = surfaces[band];
     xyz.push(...a, ...b, ...c);
-    for (let i = 0; i < 3; i++) shades.push(pigment.r, pigment.g, pigment.b);
+    for (let i = 0; i < 3; i++) {
+      shades.push(pigment.r, pigment.g, pigment.b);
+      finishes.push(surface[0], surface[1], 1);
+    }
     if (normals) for (const n of normals) norms.push(...n);
     else {
       axis.fromArray(b).sub(start.fromArray(a));
@@ -97,11 +153,11 @@ function fairing(parts, rows, colors) {
     const low = stations[row - 1], high = stations[row];
     for (let side = 0; side < low.length; side++) {
       const next = (side + 1) % low.length;
-      const color = finish[Math.min(side, low.length - 1 - side)];
+      const band = Math.min(side, low.length - 1 - side);
       const a = surfaceNormal(row-1,side,side), b = surfaceNormal(row-1,next,side);
       const c = surfaceNormal(row,next,side), d = surfaceNormal(row,side,side);
-      triangle(low[side], low[next], high[next], color, [a,b,c]);
-      triangle(low[side], high[next], high[side], color, [a,c,d]);
+      triangle(low[side], low[next], high[next], band, [a,b,c]);
+      triangle(low[side], high[next], high[side], band, [a,c,d]);
     }
   }
   const ends = [stations[0], stations.at(-1)];
@@ -109,13 +165,14 @@ function fairing(parts, rows, colors) {
     const middle = [0, (ring[2][1] + ring[4][1]) / 2, ring[2][2]];
     for (let side = 0; side < ring.length; side++) {
       const next = ring[(side + 1) % ring.length];
-      triangle(middle, i ? ring[side] : next, i ? next : ring[side], finish[2]);
+      triangle(middle, i ? ring[side] : next, i ? next : ring[side], 2);
     }
   }
   const shape = new T.BufferGeometry();
   shape.setAttribute('position', new T.Float32BufferAttribute(xyz, 3));
   shape.setAttribute('color', new T.Float32BufferAttribute(shades, 3));
   shape.setAttribute('normal', new T.Float32BufferAttribute(norms,3));
+  shape.setAttribute('surfaceFinish', new T.Float32BufferAttribute(finishes,3));
   parts.push(shape);
 }
 function solid(parts, material, name) {
@@ -133,27 +190,27 @@ function buildHull(kit, material, id) {
     [-.72, .61, -.25, -.115, .29, .34], [.08, .63, -.235, -.10, .31, .36],
     [.71, .59, -.19, -.06, .34, id ? .55 : .47], [1.18, .49, -.09, .065, .37, .49],
     [1.53, .30, .055, .185, .36, .445], [1.76, .066, .24, .287, .35, .375],
-  ], [graphite, 0x293943, kit.paint, kit.paint]);
+  ], [graphite, 0x293943, kit.paint, kit.paint], [chine, chine, paint, paint]);
   fairing(parts, [
     [-1.43, .52, .267, .274, .30, .307], [-.72, .613, .269, .279, .30, .312],
     [.13, .629, .29, .301, .324, .336], [.74, .59, .317, .327, .350, .361],
     [1.21, .492, .35, .36, .383, .389], [1.54, .30, .347, .356, .374, .38],
     [1.72, .095, .338, .348, .362, .365],
-  ], [kit.insert, rubber, kit.stripe, kit.insert]);
+  ], [kit.insert, rubber, kit.stripe, kit.insert], [trim, grip, paint, trim]);
   fairing(parts, [
     [-1.18, .24, .321, .34, .48, .55], [-.93, .285, .325, .36, .59, .665],
     [-.33, .244, .33, .38, .58, .651], [.09, .218, .35, .46, .62, .72],
     [.35, .16, .40, .49, .63, .67],
-  ], [graphite, graphite, rubber, id ? 0x284653 : 0x38333e]);
+  ], [graphite, graphite, rubber, id ? 0x284653 : 0x38333e], [trim, vinyl, vinyl, vinyl]);
   fairing(parts, [
     [.19, .23, .36, .50, .79, .93], [.43, .35, .36, .54, .78, .87],
     [.76, .40, .38, .46, .63, .74], [1.17, .30, .40, .428, .52, .59],
     [1.49, .13, .38, .40, .446, .485],
-  ], [graphite, kit.insert, kit.paint, kit.paint]);
+  ], [graphite, kit.insert, kit.paint, kit.paint], [trim, chine, paint, paint]);
   for (const side of [-1, 1]) {
     const x = side * .406;
-    box(parts, rubber, x, .349, -.52, .242, .034, 1.18);
-    for (let j = 0; j < 5; j++) box(parts, 0x515764, x, .37, -.19 - j * .155, .13, .009, .021);
+    box(parts, rubber, x, .349, -.52, .242, .034, 1.18, grip, 1);
+    for (let j = 0; j < 5; j++) box(parts, 0x515764, x, .37, -.19 - j * .155, .13, .009, .021, grip, 1);
     tube(parts, graphite, [side * .23,.42,-1.47],[side * .33,.48,-1.25],.032);
     tube(parts, graphite, [side * .33,.48,-1.25],[side * .25,.47,-1.04],.032);
     tube(parts, kit.stripe, [side * .17,.557,1.21],[side * .31,.574,1.04],.018,.021);
@@ -171,7 +228,7 @@ function buildHull(kit, material, id) {
     [.208,.153,.804,.821,.855,.927],
     [.32,.178,.797,.835,.884,.951],
     [.42,.139,.805,.829,.869,.918],
-  ], [graphite, graphite, rubber, graphite]);
+  ], [graphite, graphite, rubber, graphite], [trim, trim, grip, trim]);
   tube(parts, silver, [0,.061,-1.52],[0,.044,-1.72],.131,.103);
   tube(parts, graphite, [0,.044,-1.72],[0,.04,-1.735],.079);
   tube(parts, graphite, [0,.69,.52],[0,1.06,.38],.074,.042);
@@ -205,7 +262,7 @@ function buildVest(kit, material) {
     pos.setXYZ(i, pos.getX(i) * .205, pos.getY(i), pos.getZ(i) * d + .01);
   }
   vest.computeVertexNormals();
-  tint(parts, vest, kit.vest);
+  tint(parts, vest, kit.vest, cloth);
   for (const y of [.218,.322]) {
     for (const s of [-1,1]) {
       tube(parts, rubber, [s*.082,y,.156],[s*.198,y,.071],.012);
