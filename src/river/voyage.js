@@ -1,5 +1,6 @@
 import { Vector3 } from 'three';
 import { runPhase, skateLine } from './skateRuns.js';
+import { createScooterCourse, easeScooter, scooterShots } from './scooterMotion.js';
 import { LAP, STRIDE, operator, trackingTime } from './travelling.js';
 
 export const lane = 84;
@@ -12,6 +13,7 @@ const opening = trackingTime(7.24);
 // Dolphin crossings use this same signed liner velocity to recover the
 // world position of a breach when opening the panorama mid-flight.
 const shipSpeed = 2.41;
+export const scooterCourse = createScooterCourse(voyagePeriod, shipSpeed, lane);
 
 export function shipMotion(t) {
   return {
@@ -92,6 +94,7 @@ function course(t, keys) {
 }
 
 const bowFocus = new Vector3();
+const scooterFocus = {};
 
 // Loop around the port side, then hold a diagonal over the forward skating
 // lane before clearing the liner. All coordinates remain in the ship frame.
@@ -124,6 +127,7 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
   // Changing aspect must never push a handheld camera into the next guest.
   // Widen the lens instead and let nearby shoulders pass the near plane.
   const aerial = portrait * (1 - aboard) * (1 - bowClose);
+  let scooterFrame;
   x += (x - lookX) * aerial * (0.78 - 0.48 * smooth((a - 2) / 11));
   z += (z - lookZ) * (0.11 * aerial + 0.03 * portrait * bowClose);
   y += aerial * (1.9 - 0.94 * smooth((a - 5) / 10)) + 0.055 * portrait * aboard;
@@ -142,14 +146,46 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     z += 1.5 * portrait * chase;
     fov += 2.6 * portrait * bowClose;
   }
+  if (foredeck) {
+    for (const shot of scooterShots) {
+      if (a <= shot.inStart || a >= shot.outEnd) continue;
+      const weight = easeScooter((a - shot.inStart) / (shot.inEnd - shot.inStart)) *
+        (1 - easeScooter((a - shot.outStart) / (shot.outEnd - shot.outStart)));
+      // Coast along the side after the landing, while the rider turns away.
+      const start = shot.at - 2.45, end = shot.at + 2.45;
+      const entry = a - start, exit = a - end;
+      let trackingTime = a;
+      if (entry < .8) trackingTime = start + Math.max(0, .8 + entry)**2 / 3.2;
+      if (exit > -.8) trackingTime = end - Math.max(0, .8 - exit)**2 / 3.2;
+      const boat = scooterCourse.heading(shot.id, trackingTime, scooterFocus);
+      const px = boat.x + (shot.id ? 6.6 : 4.8) + portrait * 1.76;
+      const pz = Math.min(-16.9, boat.z - lane - 5.2 + shot.id * .65 - portrait * (shot.id ? .25 : 1.42));
+      const py = 4.25 + .84 * portrait + shot.id * .45;
+      const dx = px - (boat.x - boat.nx * (.32 + shot.id * .5 - .32 * portrait));
+      const dz = pz - (boat.z - lane - boat.nz * .32);
+      const aim = 1.68 + shot.id * .21 - .51 * (1 - portrait);
+      scooterFrame = { x: px, y: py, z: pz, weight, bearing: Math.atan2(dx,dz),
+        pitch: Math.atan2(aim - py, Math.hypot(dx,dz)) };
+      fov = mix(fov, 49 + .65 * portrait, weight);
+    }
+  }
   const sway = shipMotion(ambient);
   const ride = Math.max(aboard, bowClose);
   const rise = ride * (sway.heave - x * sway.roll + z * sway.pitch);
   const drift = 1 - 0.56 * ride;
   let bearing = Math.atan2(x - lookX, z - lookZ);
   if (foredeck && bearing < 0) bearing += 2 * Math.PI;
+  let pitch = Math.atan2(lookY - y, Math.hypot(x - lookX, z - lookZ)) + hand.tilt;
+  if (scooterFrame) {
+    const { weight, bearing: trackingBearing } = scooterFrame;
+    const angle = trackingBearing-bearing;
+    bearing += weight * Math.atan2(Math.sin(angle),Math.cos(angle));
+    pitch = mix(pitch,scooterFrame.pitch+hand.tilt,weight);
+    x = mix(x,scooterFrame.x,weight);
+    y = mix(y,scooterFrame.y,weight);
+    z = mix(z,scooterFrame.z,weight);
+  }
   const yaw = bearing - lap * 6 * Math.PI + hand.yaw;
-  const pitch = Math.atan2(lookY - y, Math.hypot(x - lookX, z - lookZ)) + hand.tilt;
 
   // On departure catch the train with a single accelerating dolly.
   // Interpolating directly to the moving train adds its speed twice.
@@ -186,6 +222,7 @@ export function voyage(run, t, aspect, pan, ambient, water) {
   const s = run(railStart + ramp(a - departure), aspect, pan, ambient);
   const shipX = lap * STRIDE - 109.8 - shipSpeed * (a + approach);
   s.shipX = shipX;
+  s.voyageTime = a;
   s.skateTime = t;
   if (a <= -approach || a >= departure + transfer) return s;
 

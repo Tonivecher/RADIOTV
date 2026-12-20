@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { contactUniforms, createDolphins } from './dolphins.js';
 import { trailLifetime } from './dolphinMotion.js';
+import { scooterCrestProfile, swellPhase } from './scooterMotion.js';
 
 // Periodic slopes instead of screen-space grain. Mips progressively remove waves
 // that are too small for a pixel, notably at the opposite bank.
@@ -44,17 +45,41 @@ function waveSlopes() {
 
 // Deep-water dispersion (omega² = g |k|). Displace the near field and use
 // the same analytic derivatives for the mirror, glints and dolphin waterline.
-const surface = `
+export const riverSwell = `
   vec3 swell(vec2 p){
     vec2 world=p+vec2(origin,0.);
-    vec3 kx=vec3(.396,.589,-.363),kz=vec3(.192,-.416,.973);
-    vec3 phase=world.x*kx+world.y*kz-time*vec3(2.078,2.66,3.192);
-    vec3 amp=vec3(.033,.016,.009);
+    ${swellPhase}
     vec3 slope=cos(phase)*amp;
     return vec3(dot(sin(phase),amp),dot(slope,kx),dot(slope,kz))*
       (1.-smoothstep(54.,104.,distance(p,cameraPosition.xz)));
   }
 `;
+export const scooterSurface = `
+  uniform vec4 skiCrests[2];
+  uniform vec2 skiHeadings[2];
+  ${scooterCrestProfile}
+  vec3 waterSwell(vec2 p){
+    vec3 wave=swell(p);
+    for(int i=0;i<2;i++){
+      vec2 q=p-skiCrests[i].xy;
+      if(skiCrests[i].z>0. && dot(q,q)<324.)
+        wave+=skiCrest(p,skiCrests[i],skiHeadings[i]);
+    }
+    return wave;
+  }
+`;
+
+export function scooterWaterUniforms() {
+  return {
+    skiCrests: { value: [new T.Vector4(), new T.Vector4()] },
+    skiHeadings: { value: [new T.Vector2(), new T.Vector2()] },
+    skiShadows: { value: [new T.Vector4(), new T.Vector4()] },
+    skiLandings: { value: [new T.Vector4(), new T.Vector4()] },
+    skiWake: { value: null },
+    skiWakeCenter: { value: new T.Vector2() },
+    skiWakeActive: { value: 0 },
+  };
+}
 
 function surfaceGrid() {
   // Keep the dense patch around the camera and stretch only the outer
@@ -73,10 +98,11 @@ const vertexShader = `
   varying vec3 pos;
   varying vec2 gradient;
   varying vec4 projected;
-  ${surface}
+  ${riverSwell}
+  ${scooterSurface}
   void main(){
     vec4 p=modelMatrix*vec4(position,1.);
-    vec3 wave=swell(p.xz);
+    vec3 wave=waterSwell(p.xz);
     p.y+=wave.x;
     gradient=wave.yz;
     pos=p.xyz;
@@ -91,11 +117,21 @@ const fragmentShader = `
   uniform vec4 ships[3];
   uniform float time,night,waterY,bank,origin;
   ${contactUniforms}
+  uniform vec4 skiShadows[2],skiLandings[2];
+  uniform sampler2D skiWake;
+  uniform vec2 skiWakeCenter;
+  uniform float skiWakeActive;
   varying vec3 pos;
   varying vec2 gradient;
   varying vec4 projected;
   vec3 layer(vec2 uv){return texture2D(ripples,uv).rgb*2.-1.;}
   float sq(float x){return x*x;}
+  float skiCells(vec2 p){
+    vec2 i=floor(p),f=fract(p);
+    vec2 v=f*f*(3.-2.*f);
+    vec4 k=fract(sin(dot(i,vec2(17.31,97.33))+vec4(0.,17.31,97.33,114.64))*4273.81);
+    return mix(mix(k.x,k.y,v.x),mix(k.z,k.w,v.x),v.y);
+  }
   float wake(vec2 point,float phase,float speed,float lane,float foam){
     float stern=cameraPosition.x+mod(time*speed+phase+122.-bank,1664.)-832.;
     float aft=(stern-point.x)*sign(speed);
@@ -128,6 +164,45 @@ const fragmentShader = `
     vec2 waves=(.56*a.xy+.79*b.xy+.67*c.xy+.52*f.xy)*vec2(.59,1.);
     vec2 ripple=waves*axes-gradient*12.;
     float spray=0.;
+    float skiShadow=0.;
+    if(skiWakeActive>0.){
+      vec2 uv=(p-skiWakeCenter)/vec2(180.,-106.)+.5;
+      if(all(greaterThan(uv,vec2(.004))) && all(lessThan(uv,vec2(.996)))){
+        vec2 wet=texture2D(skiWake,uv).rg;
+        if(wet.r>.002){
+          vec2 world=p+vec2(origin,0.);
+          float cloud=skiCells(world*4.2);
+          float grains=skiCells(world*19.+vec2(cloud*1.6));
+          float focus=1.-smoothstep(.2,.8,max(length(dFdx(world)),length(dFdy(world)))*10.);
+          float cell=smoothstep(.22,.78,.56*cloud+.38*mix(.5,grains,focus)+.17*wet.r);
+          spray+=wet.r*(.39+1.23*cell);
+          vec2 offset=vec2(1./640.,1./384.);
+          vec2 slope=vec2(texture2D(skiWake,uv+vec2(offset.x,0.)).g,
+            texture2D(skiWake,uv+vec2(0.,offset.y)).g)-wet.g;
+          ripple+=slope*5.2;
+        }
+      }
+    }
+    for(int i=0;i<2;i++){
+      vec4 c=skiShadows[i];
+      vec2 q=p-c.xy;
+      if(c.w>0. && dot(q,q)<56.){
+        vec2 axis=vec2(sin(c.z),cos(c.z));
+        float shift=(1.-c.w)*1.5;
+        q+=sun.xz*shift;
+        vec2 local=vec2(dot(q,axis)*.61,dot(q,vec2(axis.y,-axis.x))*2.1);
+        skiShadow+=.44*c.w*exp(-dot(local,local)*c.w);
+      }
+      vec4 hit=skiLandings[i];
+      vec2 delta=p-hit.xy;
+      if(hit.w>0. && dot(delta,delta)<81.){
+        float r=length(delta);
+        float front=r-.42-hit.z*2.7+.13*f.z;
+        float ring=hit.w*exp(-abs(front)*2.1);
+        ripple+=delta/max(r,.01)*ring*cos(front*9.5)*1.5;
+        spray+=ring*(.28+.47*smoothstep(-.19,.25,f.z));
+      }
+    }
     if(impactCount>0 && d<152.){
       for(int i=0;i<impactCount;i++){
         vec4 hit=impacts[i];
@@ -229,12 +304,13 @@ const fragmentShader = `
       }
     }
     vec3 froth=mix(vec3(.74,.87,.93),warm,.24)*(1.-.56*night);
+    result*=1.-min(.6,skiShadow);
     result=mix(result,froth,min(.92,spray));
     gl_FragColor=vec4(result,1.);
   }
 `;
 
-export function createRiver(scene, light, wakes) {
+export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms()) {
   const target = new T.WebGLRenderTarget(1, 1, {
     depthBuffer: true,
     stencilBuffer: false,
@@ -245,11 +321,12 @@ export function createRiver(scene, light, wakes) {
     vp = new T.Matrix4(),
     clip = new T.Vector4(),
     corner = new T.Vector4(),
-    dolphins = createDolphins(scene, light, wakes[2], surface),
+    dolphins = createDolphins(scene, light, wakes[2], riverSwell),
     waves = waveSlopes();
   const uniforms = {
     ...light,
     ...dolphins.contacts,
+    ...scooters,
     planar: { value: target.texture },
     ships: { value: wakes },
     mirrorVP: { value: vp },

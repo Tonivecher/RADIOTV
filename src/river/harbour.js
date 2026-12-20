@@ -9,6 +9,7 @@ import { sequence, followBooth } from './travelling.js';
 import { voyage } from './voyage.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
+import { createScooters } from './scooters.js';
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 
@@ -113,7 +114,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     fleet = createFleet(scene, u, watch('train'));
   const traffic = harbourTraffic(scene, u);
   const ship = cruiseLiner(scene, u, watch('party'));
-  const river = createRiver(scene, u, [...traffic.wakes, ship.wake]),
+  const scooters = createScooters(scene, u);
+  const river = createRiver(scene, u, [...traffic.wakes, ship.wake], scooters.water),
     lights = lamps(fleet),
     post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
@@ -185,6 +187,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     city.update(camera);
     traffic.update(s);
     ship.update(s, fleet.company, radio, h);
+    scooters.update(s, camera, h);
     orb.visible = ui.showForm;
     const pos = fx.position(fx.time, w, h);
     // Give the skyline room on a wide shot. Keep the pointer target
@@ -209,6 +212,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     orb.quaternion.copy(camera.quaternion);
     orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
+    scooters.renderWake(renderer);
     river.reflect(renderer, camera, w, h, t);
     post.render(scene, camera, s.focus);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
@@ -229,6 +233,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
       disposeSky();
       lights.dispose();
       river.dispose();
+      scooters.dispose();
       ship.dispose();
       traffic.dispose();
       city.dispose();
