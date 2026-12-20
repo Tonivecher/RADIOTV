@@ -1,14 +1,15 @@
 import { LAP, STRIDE, operator, trackingTime } from './travelling.js';
 
 export const lane = 84;
-// Hold the rail clock between takes. Keep both hand-off positions on the
-// river, even with the extra time spent down on the dance floor.
-export const departure = 70;
+const dolphinDeparture = 70;
+export const departure = 121;
 const approach = 10;
 const transfer = 12;
 export const voyagePeriod = LAP + approach + departure;
 const opening = trackingTime(7.24);
-const shipSpeed = 192.8 / (approach + departure);
+// Dolphin crossings use this same signed liner velocity to recover the
+// world position of a breach when opening the panorama mid-flight.
+const shipSpeed = 2.41;
 
 export function shipMotion(t) {
   return {
@@ -32,7 +33,7 @@ const handoff = (x) => {
 // Metres in the ship's frame, measured aft, above the water and to starboard.
 // Time, camera XYZ, target XYZ, vertical field. The positive
 // side of the dance floor in model space is starboard-negative here.
-const keys = [
+const sternKeys = [
   [-10, 86, 17, -71, 3, 7, 0, 45],
   [-5, 89, 29, -18, 8, 7.8, 0, 43],
   [0, 56, 20.5, 65, 3, 8.35, 0, 43],
@@ -70,7 +71,7 @@ function ramp(t) {
   if (t >= 1) return t;
   return t * t * t * (6 + t * (-8 + 3 * t));
 }
-function course(t) {
+function course(t, keys) {
   let i = 1;
   while (i < keys.length - 1 && t > keys[i][0]) i++;
   const a = keys[i - 1],
@@ -88,53 +89,106 @@ function course(t) {
   });
 }
 
-// Stretch the empty interval just after the underpass. Carriage shots and
-// their sound cues still use the original rail clock. No wall-clock timers.
-export function voyage(run, t, aspect, pan, ambient, water) {
-  const lap = Math.floor(t / voyagePeriod + 0.5);
-  const a = t - lap * voyagePeriod;
-  // End the insert exactly at the start of the next take. The first
-  // itinerary must never request a negative train index on initial load.
-  const rail = lap * LAP - opening - ramp(-a - approach) + ramp(a - departure);
-  const s = run(rail, aspect, pan, ambient);
-  s.shipX = lap * STRIDE - 109.8 - shipSpeed * (a + approach);
+// Loop around the port side, then hold a diagonal over the forward skating
+// lane before clearing the liner. All coordinates remain in the ship frame.
+const bowKeys = [
+  [70, 48, 14, -25, 16, 5.5, 0, 46],
+  [75, 65, 17.8, -35, 18, 5, 1, 45],
+  [79, 45, 18.3, -37, 17, 7, 0, 45],
+  [84, 5, 18.2, -35, -13, 7.8, 0, 44],
+  [89, -23.5, 14.4, -26, -32, 6.7, 0, 43],
+  [93, -31, 11.6, -13, -35.6, 6.85, -0.5, 41],
+  [97, -32.4, 10.65, -10.6, -36.1, 6.85, -0.6, 40],
+  [101, -34.2, 10.56, -10.9, -36.6, 6.75, -0.4, 41],
+  [104, -36, 11.6, -14.1, -37, 6.6, -0.05, 42],
+  [108, -26, 15, -23, -29, 7, 0, 44],
+  [112, 11, 18.5, -31, -15.5, 7.6, 0, 45],
+  [116, 66, 21, -37, -2, 8, 0, 45],
+  [121, 171, 23, -41, 3, 8, 0, 43],
+  [127, 333, 24, -44, 3, 8, 0, 41],
+  [133, 515, 24, -48, 0, 8, 0, 40],
+];
 
-  if (a <= -approach || a >= departure + transfer) return s;
+function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) {
   const hand = operator(ambient);
   const portrait = 1 - smooth((aspect - 0.5) / 0.83);
-  let [x, y, z, lookX, lookY, lookZ, fov] = course(a);
-  const along = handoff((a - departure) / transfer);
+  let [x, y, z, lookX, lookY, lookZ, fov] = course(a, foredeck ? bowKeys : sternKeys);
+  const along = handoff((a - end) / transfer);
   const reveal = handoff((a + approach) / 9) * (1 - along);
-  s.reveal = reveal;
   const aboard = smooth((a - 24) / 5) * (1 - smooth((a - 60) / 7));
+  const bowClose = foredeck ? smooth((a - 86) / 8) * (1 - smooth((a - 104) / 8)) : 0;
   // Changing aspect must never push a handheld camera into the next guest.
   // Widen the lens instead and let nearby shoulders pass the near plane.
-  const aerial = portrait * (1 - aboard);
+  const aerial = portrait * (1 - aboard) * (1 - bowClose);
   x += (x - lookX) * aerial * (0.78 - 0.48 * smooth((a - 2) / 11));
-  z += (z - lookZ) * 0.11 * aerial;
+  z += (z - lookZ) * (0.11 * aerial + 0.03 * portrait * bowClose);
   y += aerial * (1.9 - 0.94 * smooth((a - 5) / 10)) + 0.055 * portrait * aboard;
-  s.near = mix(0.95, 0.085, aboard);
+  if (bowClose > 0) {
+    // Open the right side of the portrait during the roll-away.
+    const lead = smooth((a - 94.55) / 1.3) * (1 - 0.53 * smooth((a - 96.2) / 1.7));
+    lookX -= portrait * bowClose * (0.25 + 1.65 * lead);
+    fov += 5 * portrait * bowClose;
+  }
   const sway = shipMotion(ambient);
-  const rise = aboard * (sway.heave - x * sway.roll + z * sway.pitch);
-  const drift = 1 - 0.56 * aboard;
-  const yaw = Math.atan2(x - lookX, z - lookZ) - lap * 6 * Math.PI + hand.yaw;
+  const ride = Math.max(aboard, bowClose);
+  const rise = ride * (sway.heave - x * sway.roll + z * sway.pitch);
+  const drift = 1 - 0.56 * ride;
+  let bearing = Math.atan2(x - lookX, z - lookZ);
+  if (foredeck && bearing < 0) bearing += 2 * Math.PI;
+  const yaw = bearing - lap * 6 * Math.PI + hand.yaw;
   const pitch = Math.atan2(lookY - y, Math.hypot(x - lookX, z - lookZ)) + hand.tilt;
 
   // On departure catch the train with a single accelerating dolly.
   // Interpolating directly to the moving train adds its speed twice.
   const coasting = s.cameraX + 69 * Math.sin(Math.PI * along);
-  s.cameraX = mix(coasting, s.shipX + x + hand.x * drift + aboard * y * sway.roll, reveal);
-  s.cameraZ = mix(s.cameraZ, lane + z + hand.z * drift - aboard * y * sway.pitch, reveal);
-  s.eye = mix(s.eye, water + y + hand.y * drift + rise, reveal);
-  s.angle = mix(s.angle, yaw + pan * aspect * 0.18, reveal);
-  s.pitch = mix(s.pitch, pitch, reveal);
-  s.fov = mix(s.fov, fov + portrait * (7 + aboard * 4), reveal);
-  s.roll = mix(
-    s.roll,
-    hand.roll + 0.006 * Math.sin(a * 0.51) + aboard * 0.009 * Math.sin(a * 0.84),
-    reveal
-  );
-  s.horizon = mix(s.horizon, 0.447 + 0.047 * portrait + 0.028 * aboard * (1 - portrait), reveal);
-  s.cameraSpeed = mix(s.cameraSpeed, -shipSpeed, reveal);
+  return {
+    reveal,
+    near: mix(0.95, 0.085, ride),
+    cameraX: mix(coasting, shipX + x + hand.x * drift + ride * y * sway.roll, reveal),
+    cameraZ: mix(s.cameraZ, lane + z + hand.z * drift - ride * y * sway.pitch, reveal),
+    eye: mix(s.eye, water + y + hand.y * drift + rise, reveal),
+    angle: mix(s.angle, yaw + pan * aspect * 0.18, reveal),
+    pitch: mix(s.pitch, pitch, reveal),
+    fov: mix(s.fov, fov + portrait * (7 + aboard * 4 - 1.5 * bowClose), reveal),
+    roll: mix(
+      s.roll,
+      hand.roll + 0.006 * Math.sin(a * 0.51) + aboard * 0.009 * Math.sin(a * 0.84),
+      reveal
+    ),
+    horizon: mix(
+      s.horizon,
+      mix(0.447 + 0.047 * portrait + 0.028 * aboard * (1 - portrait), 0.416, bowClose),
+      reveal
+    ),
+    cameraSpeed: mix(s.cameraSpeed, -shipSpeed, reveal),
+  };
+}
+
+// Hold the rail clock until the end of the foredeck shot. The liner keeps
+// its original velocity, including through the two dolphin breaches.
+export function voyage(run, t, aspect, pan, ambient, water) {
+  const lap = Math.floor(t / voyagePeriod + 0.5);
+  const a = t - lap * voyagePeriod;
+  const railStart = lap * LAP - opening - ramp(-a - approach);
+  const s = run(railStart + ramp(a - departure), aspect, pan, ambient);
+  const shipX = lap * STRIDE - 109.8 - shipSpeed * (a + approach);
+  s.shipX = shipX;
+  s.skateTime = t;
+  if (a <= -approach || a >= departure + transfer) return s;
+
+  // Follow the original dolphin framing through the second landing, then
+  // peel off the rail hand-off and fly forward along the ship instead.
+  const turn = handoff((a - 72.55) / 4.8);
+  const foredeck = turn > 0
+    ? shipView(s, a, departure, lap, aspect, pan, ambient, water, shipX, true)
+    : null;
+  if (turn < 1) {
+    const dolphinRail = a > dolphinDeparture
+      ? run(railStart + ramp(a - dolphinDeparture), aspect, pan, ambient)
+      : s;
+    const tail = shipView(dolphinRail, a, dolphinDeparture, lap, aspect, pan, ambient, water, shipX, false);
+    for (const key of Object.keys(tail)) s[key] = foredeck ? mix(tail[key], foredeck[key], turn) : tail[key];
+    if (a > dolphinDeparture) s.reveal = 1;
+  } else Object.assign(s, foredeck);
   return s;
 }

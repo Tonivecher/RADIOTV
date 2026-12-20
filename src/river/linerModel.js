@@ -384,10 +384,12 @@ function hull(b) {
       );
     }
   }
-  for (const x of [33.3, 37.55]) {
-    b.add(barrel, x, 5.36, 0, 1.21, 0.69, 1.21, ivory);
-    b.add(barrel, x, 5.799, 0, 0.92, 0.19, 0.92, navy, metal);
-    for (const z of [-1.93, 1.93]) b.add(barrel, x, 5.28, z, 0.19, 0.56, 0.19, brass, metal);
+  // Move both windlasses outboard, clear of the skating surface and rail.
+  for (const side of [-1, 1]) {
+    const x = 33.25, z = 5.24 * side;
+    b.add(barrel, x, 5.36, z, 1.21, 0.69, 1.21, ivory);
+    b.add(barrel, x, 5.799, z, 0.92, 0.19, 0.92, navy, metal);
+    for (const dx of [-1.68, 1.68]) b.add(barrel, x + dx, 5.28, z, 0.19, 0.56, 0.19, brass, metal);
   }
 }
 

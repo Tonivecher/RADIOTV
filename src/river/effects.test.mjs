@@ -4,7 +4,7 @@ import { Group } from 'three';
 import { partyEffects } from './partyEffects.js';
 import { wheelSparks } from './sparks.js';
 import { LAP, sequence, trackingTime } from './travelling.js';
-import { voyage } from './voyage.js';
+import { departure, voyage } from './voyage.js';
 
 test('foil waits for the beat cue, keeps its phase on hold and fades at the range limit', () => {
   const stage = new Group();
@@ -39,7 +39,8 @@ test('a resumed spark burst keeps its seeded trajectories and ends within its cu
   const effect = wheelSparks(train, 20.25);
   const mesh = train.getObjectByName('Wheel contact sparks');
   const { flight, timing } = mesh.geometry.attributes;
-  const state = voyage(sequence(21), 87.6, 16 / 9, 0, 87.6, 0);
+  const cue = departure + 17.6;
+  const state = voyage(sequence(21), cue, 16 / 9, 0, cue, 0);
   effect.update(state, 1);
   assert.equal(mesh.visible, true);
   const original = flight.array.slice();

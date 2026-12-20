@@ -2,6 +2,8 @@ import * as T from 'three';
 import { buildLiner, deckGlazing } from './linerModel.js';
 import { deckParty } from './deck.js';
 import { lane, shipMotion } from './voyage.js';
+import { skatepark } from './skatepark.js';
+import { park } from './skateMotion.js';
 
 const vertex = `
   attribute vec3 base;
@@ -342,7 +344,8 @@ export function cruiseLiner(scene, light, invalidate) {
   group.add(hull, deck, name);
   scene.add(group);
   const party = deckParty(group, uniforms, invalidate),
-    lights = clubLights(group, uniforms);
+    lights = clubLights(group, uniforms),
+    skating = skatepark(group, uniforms);
   return {
     wake,
     update(s, company, radio, height) {
@@ -351,7 +354,10 @@ export function cruiseLiner(scene, light, invalidate) {
         dist = Math.hypot(s.shipX + 22 - s.cameraX, lane - s.cameraZ);
       group.visible = dist < 655;
       wake.set(x, lane, -1, 43);
-      if (!group.visible) return;
+      if (!group.visible) {
+        skating.update(s.skateTime ?? t, Infinity, false);
+        return;
+      }
       const motion = shipMotion(t);
       group.position.set(x, light.waterY.value + motion.heave, lane);
       group.rotation.set(motion.pitch, Math.PI, motion.roll, 'YXZ');
@@ -360,11 +366,22 @@ export function cruiseLiner(scene, light, invalidate) {
       deck.visible = name.visible = dist < 167;
       party.update(company, dist, radio);
       lights.update(t, dist);
+      const dx = s.shipX - park.center - s.cameraX, dz = lane - s.cameraZ;
+      const bowDistance = Math.hypot(dx, dz);
+      const forward = -dx * Math.sin(s.angle) - dz * Math.cos(s.angle);
+      // From the stern interior the superstructure hides the entire foredeck.
+      const behindCabins = s.cameraX - s.shipX > 14 && Math.abs(dz) < 10;
+      skating.update(
+        s.skateTime ?? t,
+        bowDistance,
+        !behindCabins && forward > Math.max(0, bowDistance * 0.42 - 8)
+      );
     },
     dispose() {
       group.removeFromParent();
       party.dispose();
       lights.dispose();
+      skating.dispose();
       name.material.map.dispose();
       name.geometry.dispose();
       name.material.dispose();
