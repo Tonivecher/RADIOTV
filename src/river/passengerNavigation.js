@@ -1,9 +1,10 @@
 import { MathUtils, Vector3 } from 'three';
 import { passengerRoutes, stair, stairGrade } from './passengerRoutes.js';
+import { promenadeMeetings, promenadeSignal } from './socialPromenade.js';
 
 const hz = 24;
 const dt = 1 / hz;
-const channels = 12;
+const channels = 18;
 const arrival = 0.0001;
 const rampIn = 19.5; // Each voyage starts walking before the liner enters the shot.
 const headway = 0.79;
@@ -11,6 +12,17 @@ const angle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = MathUtils.clamp;
 const lerp = MathUtils.lerp;
 const approach = (a, b, delta) => a + clamp(b - a, -delta, delta);
+const smooth = (x) => MathUtils.smoothstep(x, 0, 1);
+
+function tangent(before, after) {
+  // At a pause or reversal the interpolation has a horizontal tangent.
+  return before * after > 0 ? 2 * before * after / (before + after) : 0;
+}
+function interpolate(a, b, c, d, u) {
+  const x = c - b;
+  const m = tangent(b - a, x), n = tangent(x, d - c);
+  return b + u * (m + u * (3 * x - 2 * m - n + u * (m + n - 2 * x)));
+}
 
 function makeRandom(seed) {
   return () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
@@ -39,7 +51,7 @@ function shortest(route, from, to, preference) {
   throw new Error('Unreachable passenger destination');
 }
 
-export function passengerWalk(period) {
+export function passengerWalk(period, social = false) {
   const agents = [];
   for (const route of passengerRoutes) {
     for (let i = 0; i < route.count; i++) {
@@ -60,6 +72,7 @@ export function passengerWalk(period) {
         cruise: 0.94 + random() * 0.38, stride: 0.52 + random() * 0.115,
         speed: 0.72 + 0.2 * random(), pace: 0.26 + random() * 1.7,
         goal: -1, plan: [], stop: 0, distance: 0, yielding: false, nextNode: to,
+        settling: null, blockedFor: 0, turn: 0,
         frames: new Float32Array((Math.ceil((period + 4.2) * hz) + 1) * channels),
       });
     }
@@ -73,6 +86,7 @@ export function passengerWalk(period) {
   }
   // Start out on different sections of each promenade, already en route.
   for (const person of agents) choose(person, person.nextNode);
+  const meet = social ? promenadeMeetings(agents, rampIn + 77) : null;
   let frame = -1;
   const forecast = new Vector3(), nose = new Vector3(), candidate = new Vector3();
 
@@ -105,9 +119,11 @@ export function passengerWalk(period) {
     const ideal = Math.hypot(nose.x - p.x, nose.z - p.z) > 0.006
       ? Math.atan2(nose.x - p.x, nose.z - p.z) : person.yaw;
     const anticipation = angle(look - ideal);
+    const signal = person.signal = social ? promenadeSignal(person, now) : null;
     const onStairs = route.stairs ? Math.exp(-(((p.x + 37.63) / 2.40) ** 8)) : 0;
     const bend = 1 - 0.41 * clamp(Math.abs(anticipation), 0, 1);
     let speed = lerp(person.cruise, 0.37 + 0.05 * (person.id % 2), onStairs) * bend;
+    if (signal) speed = lerp(speed + 0.21 * signal.catchingUp, signal.pace, signal.weight);
     const destination = person.plan.length ? Infinity : e.length - person.offset;
     speed = Math.min(speed, Math.sqrt(2 * 1.12 * destination));
     person.yielding = false;
@@ -142,7 +158,26 @@ export function passengerWalk(period) {
       e = route.edges[person.edge];
     }
     person.distance += advance;
-    person.pace += advance / lerp(person.stride, stair.run, onStairs);
+    const stepSpeed = Math.max(advance / dt, person.speed * 0.68);
+    const step = person.stride * lerp(0.52, 0.89, smooth((stepSpeed - 0.26) / 0.76));
+    person.pace += advance / lerp(step, stair.run, onStairs);
+    // A traffic stop can happen halfway through swing. Finish only the
+    // airborne step at the current position. Restart from its contact,
+    // with the other shoe still on its original mark.
+    if (advance < 0.00036) {
+      person.blockedFor += dt;
+      const fraction = person.pace - Math.floor(person.pace);
+      if (!person.settling && person.blockedFor >= 2 * dt && fraction > (route.stairs ? 0.17 : 0.10) && fraction < 0.9998) {
+        person.settling = { from: person.pace, to: Math.ceil(person.pace), start: now };
+      }
+      if (person.settling) {
+        const { from, to, start } = person.settling;
+        person.pace = lerp(from, to, smooth((now - start) / (0.25 + 0.13 * (to - from))));
+      }
+    } else {
+      person.blockedFor = 0;
+      person.settling = null;
+    }
     if (!person.stop && !person.plan.length && e.length - person.offset <= arrival) {
       person.stop = now + 0.42 + 1.9 * random() ** 2;
       person.speed = 0;
@@ -150,7 +185,9 @@ export function passengerWalk(period) {
     e.path.sample(e.start + person.offset, p);
     person.yaw += clamp(angle(ideal - person.yaw) * dt * 10, -2.55 * dt, 2.55 * dt);
     const scan = (person.stop ? 0.34 : 0.10) * Math.sin(now * (0.77 + 0.023 * person.id) + person.id * 2.19);
-    person.look = approach(person.look, clamp(anticipation * 0.69 + scan, -0.75, 0.75), dt * 1.75);
+    const glance = clamp(anticipation * 0.69 + scan, -0.75, 0.75);
+    person.look = approach(person.look, signal ? lerp(glance, signal.look, signal.weight) : glance, dt * 1.75);
+    person.turn = approach(person.turn, signal ? signal.yaw * signal.weight : 0, dt * 2.2);
     person.actual = advance / dt;
   }
 
@@ -160,6 +197,7 @@ export function passengerWalk(period) {
       frame++;
       const now = frame * dt;
       const base = frame * channels;
+      meet?.(now);
       for (const person of agents) {
         if (frame) tick(person, now);
         const { frames, p, route } = person;
@@ -175,26 +213,70 @@ export function passengerWalk(period) {
         frames[base + 9] = +!!person.stop;
         frames[base + 10] = +person.yielding;
         frames[base + 11] = person.distance;
+        frames[base + 12] = person.turn || 0;
+        frames[base + 13] = person.signal?.hand || 0;
+        frames[base + 14] = person.signal?.nod || 0;
+        frames[base + 15] = person.signal?.open || 0;
+        frames[base + 16] = person.signal?.partner || 0;
+        frames[base + 17] = person.signal?.size || 0;
       }
     }
   }
-  function sample(agent, t, out) {
-    const i = Math.floor(t * hz), f = t * hz - i;
-    const a = i * channels, b = Math.min(i + 1, frame) * channels;
+  function sample(agent, t, out, contactOnly = false) {
+    const i = Math.floor(t * hz), u = t * hz - i;
+    const a = Math.max(0, i - 1) * channels;
+    const b = i * channels, c = Math.min(i + 1, frame) * channels;
+    const d = Math.min(i + 2, frame) * channels;
     const data = agent.frames;
-    out.x = lerp(data[a], data[b], f);
-    out.y = lerp(data[a + 1], data[b + 1], f);
-    out.z = lerp(data[a + 2], data[b + 2], f);
-    out.yaw = lerp(data[a + 3], data[b + 3], f);
-    out.look = lerp(data[a + 4], data[b + 4], f);
-    out.speed = lerp(data[a + 5], data[b + 5], f);
-    out.pace = lerp(data[a + 6], data[b + 6], f);
-    out.edge = data[a + 7];
-    out.goal = data[a + 8];
-    out.wait = !!data[a + 9];
-    out.yielding = !!data[a + 10];
-    out.distance = lerp(data[a + 11], data[b + 11], f);
+    const curve = (j) => interpolate(data[a + j], data[b + j], data[c + j], data[d + j], u);
+    const filtered = (j, radius, continuous = true) => {
+      const weight = (radius + 1) ** 2;
+      let a = 0, b = 0, c = 0, d = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const mass = radius + 1 - Math.abs(k);
+        const n = i + k;
+        b += mass * data[clamp(n, 0, frame) * channels + j];
+        c += mass * data[clamp(n + 1, 0, frame) * channels + j];
+        if (continuous) {
+          a += mass * data[clamp(n - 1, 0, frame) * channels + j];
+          d += mass * data[clamp(n + 2, 0, frame) * channels + j];
+        }
+      }
+      return (continuous ? interpolate(a, b, c, d, u) : lerp(b, c, u)) / weight;
+    };
+    out.x = curve(0);
+    out.y = curve(1);
+    out.z = curve(2);
+    out.yaw = filtered(3, 2, false);
+    if (contactOnly) return out;
+    out.look = filtered(4, 3);
+    out.speed = lerp(data[b + 5], data[c + 5], u);
+    out.drive = filtered(5, 3);
+    out.pace = curve(6);
+    out.edge = data[b + 7];
+    out.goal = data[b + 8];
+    out.wait = !!data[b + 9];
+    out.yielding = !!data[b + 10];
+    out.distance = curve(11);
+    out.turn = filtered(12, 3);
+    out.hand = filtered(13, 2);
+    out.nod = filtered(14, 2);
+    out.open = filtered(15, 2);
+    out.partner = data[b + 16];
+    out.meetingSize = data[b + 17];
     return out;
+  }
+
+  function phaseTime(frames, phase, limit) {
+    let low = 0, high = limit;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (frames[mid * channels + 6] < phase) low = mid + 1;
+      else high = mid;
+    }
+    const a = frames[Math.max(0, low - 1) * channels + 6];
+    const b = frames[low * channels + 6];
+    return (low - (b > a ? clamp((b - phase) / (b - a), 0, 1) : 0)) * dt;
   }
   return {
     agents,
@@ -206,17 +288,12 @@ export function passengerWalk(period) {
     },
     sample,
     contact(agent, phase, time, out) {
-      const { frames } = agent;
-      let low = 0, high = Math.min(frame, Math.floor((time + 3.95) * hz));
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (frames[mid * channels + 6] < phase) low = mid + 1;
-        else high = mid;
-      }
-      const a = frames[Math.max(0, low - 1) * channels + 6];
-      const b = frames[low * channels + 6];
-      const t = (low - (b > a ? clamp((b - phase) / (b - a), 0, 1) : 0)) * dt;
-      return sample(agent, t, out);
+      const { frames, route } = agent;
+      const limit = Math.min(frame, Math.floor((time + 3.95) * hz));
+      const landing = phaseTime(frames, phase - (route.stairs ? 0.44 : 0.63), limit);
+      const mark = phaseTime(frames, phase, limit);
+      // A late restart must not pull a planted shoe toward the next goal.
+      return sample(agent, Math.min(mark, landing + 0.76), out, true);
     },
   };
 }

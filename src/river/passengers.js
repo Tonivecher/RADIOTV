@@ -4,6 +4,7 @@ import { performer } from './performer.js';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
 import { voyagePeriod } from './voyage.js';
+import { deckActivities, socialGuests } from './socialDeck.js';
 
 function distantGeometry(geometry) {
   const { position, normal, joint, armSurface, digitSkin } = geometry.attributes;
@@ -31,13 +32,17 @@ function distantGeometry(geometry) {
 export function passengers(parent, light) {
   const root = new T.Group();
   root.name = 'Walking passengers';
-  parent.add(root);
-  const walk = passengerWalk(voyagePeriod);
+  const socialGroup = new T.Group();
+  socialGroup.name = 'Social guests';
+  parent.add(root, socialGroup);
+  const walk = passengerWalk(voyagePeriod, true);
+  const activities = deckActivities(voyagePeriod);
   const pose = passengerPoser();
-  const wardrobe = new Map(), camera = new T.Vector3(), state = {};
+  const wardrobe = new Map(), camera = new T.Vector3();
   const lighting = { ...light, energy: { value: 0 }, arrival: { value: 1 } };
   let closed = false;
-  const figures = walk.agents.map((person) => {
+  const people = [...walk.agents, ...socialGuests];
+  const figures = people.map((person) => {
     const shared = wardrobe.get(person.style);
     const actor = performer(person.style, lighting, { sharedGeometry: shared?.near });
     const costume = shared ?? { near: actor.mesh.geometry, far: null };
@@ -45,10 +50,11 @@ export function passengers(parent, light) {
     actor.update(0, 0, 0, 0);
     const digits = actor.mesh.material.uniforms.digitRig.value;
     const curl = digits.map((finger, i) => actor.rig[6 + 6 * Math.floor(i / 10)].clone().invert().multiply(finger));
-    actor.mesh.name = 'Walking passenger ' + (person.id + 1);
+    const social = !!person.name;
+    actor.mesh.name = person.name ?? ('Walking passenger ' + (person.id + 1));
     actor.mesh.scale.setScalar(person.scale);
-    root.add(actor.mesh);
-    return { actor, digits, curl, costume };
+    (social ? socialGroup : root).add(actor.mesh);
+    return { actor, digits, curl, costume, person, social, state: {} };
   });
   if (MeshoptSimplifier.supported) MeshoptSimplifier.ready.then(() => {
     if (closed) return;
@@ -78,18 +84,25 @@ export function passengers(parent, light) {
   root.add(shadows);
   const dummy = new T.Object3D();
   const sole = new T.Vector3();
+  const finger = new T.Matrix4(), open = new T.Quaternion(), closedFinger = new T.Quaternion();
+  const relaxed = new T.Vector3(), relaxedScale = new T.Vector3(1, 1, 1);
 
   return {
-    update(time, cameraX, cameraY, cameraZ, inView) {
-      root.visible = inView;
+    update(time, cameraX, cameraY, cameraZ, inView, radio) {
+      root.visible = socialGroup.visible = inView;
       if (!inView) return;
       camera.set(cameraX, cameraY, cameraZ);
       parent.worldToLocal(camera);
       const localTime = walk.at(time);
       let contacts = 0;
-      for (const person of walk.agents) {
-        const { actor, digits, curl, costume } = figures[person.id];
-        walk.sample(person, localTime, state);
+      const beat = radio?.beat ?? time * 2;
+      const energy = Math.min(1, 0.71 * (radio?.bass || 0) + 0.41 * (radio?.mid || 0));
+      for (const { actor, digits, curl, costume, person, social, state } of figures) {
+        if (social) activities.sample(person, time, state, beat, energy);
+        else {
+          walk.sample(person, localTime, state);
+          state.yaw += state.turn;
+        }
         const mesh = actor.mesh;
         mesh.position.set(state.x, state.y, state.z);
         const distance = mesh.position.distanceTo(camera);
@@ -100,9 +113,21 @@ export function passengers(parent, light) {
         // A little hysteresis avoids switching twice as the liner rolls.
         const near = mesh.geometry === costume.near ? detailed : distance < 50;
         mesh.geometry = near || !costume.far ? costume.near : costume.far;
-        const feet = pose(actor.rig, walk, person, state, localTime);
-        for (let i = 0; i < digits.length; i++)
-          digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], curl[i]);
+        const feet = pose(actor.rig, social ? activities : walk, person, state, social ? time : localTime);
+        for (let i = 0; i < digits.length; i++) {
+          const side = i < 10 ? -1 : 1;
+          const amount = state.hand * side > 0 ? state.open : 0;
+          let shape = curl[i];
+          if (amount > 0) {
+            // Recover the finger's hinge translation while opening the
+            // joint, then parent it back onto the animated wrist.
+            closedFinger.setFromRotationMatrix(shape);
+            open.identity().slerp(closedFinger, 1 - amount);
+            relaxed.setFromMatrixPosition(shape).multiplyScalar(1 - amount);
+            shape = finger.compose(relaxed, open, relaxedScale);
+          }
+          digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], shape);
+        }
         if (detailed) for (const foot of feet) {
           if (!foot.planted) continue;
           sole.copy(foot.sole).multiplyScalar(person.scale).applyQuaternion(mesh.quaternion);
@@ -120,6 +145,7 @@ export function passengers(parent, light) {
     dispose() {
       closed = true;
       root.removeFromParent();
+      socialGroup.removeFromParent();
       for (const { actor } of figures) actor.mesh.material.dispose();
       for (const { near, far } of wardrobe.values()) {
         far?.dispose();

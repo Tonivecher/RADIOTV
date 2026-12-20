@@ -25,8 +25,11 @@ export function stairFooting(x, yaw, scale) {
 
 export function stairGrade(x) {
   const a = stair.firstX - 0.22, b = stair.bridgeStart + 0.07;
-  // The pelvis follows the mean grade. Shoe contacts use the actual treads.
-  return stair.landingY + (5 - stair.landingY) * Math.max(0, Math.min(1, (x - a) / (b - a)));
+  // Round the approach to the mean grade over roughly one tread.
+  // The shoes still use the discrete surfaces and nosings.
+  const rounding = 0.23;
+  const ramp = (d) => d < -rounding ? 0 : d > rounding ? d : (d + rounding) ** 2 / (4 * rounding);
+  return stair.landingY + (5 - stair.landingY) * (ramp(x - a) - ramp(x - b)) / (b - a);
 }
 
 function loop(side) {

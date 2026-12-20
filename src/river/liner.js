@@ -368,7 +368,7 @@ export function cruiseLiner(scene, light, invalidate) {
       uniforms.resolution.value = height;
       deck.visible = name.visible = dist < 167;
       party.update(company, dist, radio);
-      walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ, dist < 155);
+      walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ, dist < 155, radio);
       lights.update(t, dist);
       const dx = s.shipX - park.center - s.cameraX, dz = lane - s.cameraZ;
       const bowDistance = Math.hypot(dx, dz);
