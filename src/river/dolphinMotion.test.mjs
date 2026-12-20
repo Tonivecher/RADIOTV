@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { Group, PerspectiveCamera, Scene, Vector3, Vector4 } from 'three';
+import test from 'node:test';
+import { Euler, Group, PerspectiveCamera, Scene, Vector3, Vector4 } from 'three';
+import { dolphinGeometry } from './dolphinModel.js';
 import { breaches, crossing, jumpPose, trailLifetime } from './dolphinMotion.js';
 import { illumination } from './illumination.js';
 import { createRiver } from './river.js';
@@ -8,6 +10,7 @@ import { lane, voyage, voyagePeriod } from './voyage.js';
 
 const run = sequence(0);
 const waterY = -9.6;
+const viewports = [[360, 900], [390, 844], [1280, 720], [1440, 900]];
 const route = (t, aspect = 16 / 9) => voyage(run, t, aspect, 0, t, waterY);
 const wake = (t, origin = 0) => new Vector4(route(t).shipX - origin, lane, -1, 43);
 const close = (x, y) => assert(Math.abs(x - y) < 1e-7, `${x} != ${y}`);
@@ -62,6 +65,74 @@ for (const aspect of [16 / 9, 390 / 844]) {
     assert(Math.abs(p.x) < 0.85 && p.y > -0.51 && p.y < 0 && p.z < 1, 'jump out of shot');
   }
 }
+
+test('all seven jumps keep the above-water silhouette in the panorama through entry and dive', () => {
+  const geometry = dolphinGeometry();
+  const vertices = geometry.getAttribute('position');
+  const camera = new PerspectiveCamera(38, 1, 0.95, 4500);
+  const point = new Vector3();
+  const orientation = new Euler(0, 0, 0, 'YZX');
+  const liner = new Vector4();
+  const course = sequence(21);
+  for (const [width, height] of viewports) {
+    const aspect = width / height;
+    for (const [index, cue] of breaches.entries()) {
+      for (const lap of [0, 1, 8]) {
+        const sample = crossing(cue);
+        for (let frame = -60; frame <= 84; frame++) {
+          const age = frame / 60;
+          const t = lap * voyagePeriod + cue.at + age;
+          const s = voyage(course, t, aspect, 0, t, waterY);
+          const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
+          const state = sample(t, t, liner.set(s.shipX - origin, lane, -1, 43), origin);
+          if (!state?.pose) continue;
+
+          camera.position.set(s.cameraX - origin, s.eye, s.cameraZ);
+          camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+          camera.near = s.near;
+          camera.fov = s.fov;
+          camera.setViewOffset(width, height, 0, height * (0.5 - s.horizon), width, height);
+          camera.updateMatrixWorld(true);
+
+          const { bend, kick, fluke, roll, yaw, pitch, y } = state.pose;
+          orientation.set(roll, yaw, pitch);
+          const label = `${cue.at}s + ${age.toFixed(3)}s, ${width}×${height}, lap ${lap}`;
+          const lowerEdge = index >= 4 ? -0.48 : -0.72;
+          for (let i = 0; i < vertices.count; i++) {
+            // Apply the vertex shader's axial bend to the nose, tail and fins.
+            const x = vertices.getX(i), localY = vertices.getY(i);
+            const tail = Math.max(0, -0.13 - x), tip = Math.max(0, -1.29 - x);
+            const b = -bend * x * x + kick * tail * tail + fluke * tip * tip;
+            const slope = -2 * (bend * x + kick * tail + fluke * tip);
+            const normalY = localY / Math.hypot(1, slope);
+            point.set(x - slope * normalY, b + normalY, vertices.getZ(i));
+            point.multiplyScalar(cue.scale).applyEuler(orientation);
+            point.x += state.x;
+            point.y += waterY + y;
+            point.z += state.z;
+            if (point.y < waterY - 0.12) continue;
+            const { x: worldX, y: worldY, z: worldZ } = point;
+            point.project(camera);
+            assert(Math.abs(point.x) < 0.98 && point.y > lowerEdge &&
+              point.y < 0.75 && point.z > 0 && point.z < 1, label);
+            point.set(worldX, 2 * waterY - worldY, worldZ).project(camera);
+            assert(Math.abs(point.x) < 0.98 && point.y > lowerEdge && point.y < 0.75, label);
+          }
+          for (const hit of state.hits) {
+            if (hit.age <= 0 || hit.age > 0.42) continue;
+            const radius = 0.34 + 2.14 * hit.age;
+            for (let i = 0; i < 12; i++) {
+              const angle = i * Math.PI / 6;
+              point.set(hit.x + radius * Math.cos(angle), waterY, hit.z + radius * Math.sin(angle)).project(camera);
+              assert(Math.abs(point.x) < 0.98 && point.y > lowerEdge && point.y < 0.75, `contact ring at ${label}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  geometry.dispose();
+});
 
 const hero = breaches[3];
 const stopped = crossing(hero);

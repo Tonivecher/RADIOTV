@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { MathUtils, Vector3 } from 'three';
 import { runPhase, skateLine } from './skateRuns.js';
 import { createScooterCourse, easeScooter, scooterShots } from './scooterMotion.js';
 import { LAP, STRIDE, operator, trackingTime } from './travelling.js';
@@ -23,6 +23,7 @@ export function shipMotion(t) {
   };
 }
 const mix = (a, b, f) => a + (b - a) * f;
+const { smootherstep } = MathUtils;
 const smooth = (x) => {
   x = Math.min(1, Math.max(0, x));
   return x * x * (3 - 2 * x);
@@ -282,5 +283,19 @@ export function voyage(run, t, aspect, pan, ambient, water) {
     for (const key of Object.keys(tail)) s[key] = foredeck ? mix(tail[key], foredeck[key], turn) : tail[key];
     if (a > dolphinDeparture) s.reveal = 1;
   } else Object.assign(s, foredeck);
+
+  // Follow the water on either side of the stern with an eased pan and tilt.
+  // The dolly and lens keep their course, and drag remains additive.
+  const portrait = 1 - smooth((aspect - 0.5) / 0.83);
+  const starboard = smootherstep(a, 4.1, 8.15) * (1 - smootherstep(a, 9.55, 13));
+  const landing = smootherstep(a, 8.12, 9.38);
+  const port = smootherstep(a, 65.85, 69.85) * (1 - smootherstep(a, 70.7, 72.4));
+  const portTilt = smootherstep(a, 66.3, 70.2) * (1 - smootherstep(a, 73.45, 76.4));
+  // Hold enough water in frame for the next breach during the foredeck turn.
+  const turnTilt = smootherstep(a, 69.65, 71.82) * (1 - smootherstep(a, 71.78, 74.9));
+  s.angle += (mix(0.21, 0.34, portrait) + mix(0.025, 0.12, portrait) * landing) * starboard -
+    mix(0.25, 0.36, portrait) * port;
+  s.pitch -= (mix(0.17, 0.09, portrait) + 0.025 * landing) * starboard +
+    mix(0.16, 0.12, portrait) * portTilt + mix(0.17, 0.055, portrait) * turnTilt;
   return s;
 }
