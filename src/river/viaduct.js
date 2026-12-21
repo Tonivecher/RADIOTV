@@ -230,29 +230,77 @@ export function createBridge(scene, light, invalidate) {
       consist: { value: range },
     },
   });
-  const parts = [span(true), span(false)].map((g, i) => {
-    const m = new T.InstancedMesh(g, mat, i ? 62 : 10);
-    m.frustumCulled = false;
-    scene.add(m);
-    return m;
+  let anchor = 0;
+  const parts = [span(true), span(false)].map((geometry, i) => {
+    const capacity = i ? 62 : 10;
+    const mesh = new T.InstancedMesh(geometry, mat, capacity);
+    const matrices = mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    geometry.computeBoundingBox();
+    // Include wire overhangs and allow for rounding in the GPU transforms.
+    const { min, max } = geometry.boundingBox.clone().expandByScalar(0.002);
+
+    function packSpans(left, right) {
+      let count = 0;
+      let changed = false;
+      for (let j = 0; j < capacity; j++) {
+        const index = i === 0 ? j - 4 : j < 31 ? -5 - j : j - 25;
+        const x = (anchor + index) * 32;
+        if (x < left || x > right) continue;
+        // The constructor fills the matrices with identities. Only X moves.
+        const slot = count * 16 + 12;
+        if (matrices.array[slot] !== x) {
+          matrices.array[slot] = x;
+          changed = true;
+        }
+        count++;
+      }
+      mesh.count = count;
+      if (changed) matrices.needsUpdate = true;
+      return count > 0;
+    }
+
+    // WebGLRenderer calls this before uploading instanceMatrix, for each pass.
+    mesh.intersectsFrustum = (frustum) => {
+      if (mesh.boundingSphere === null) {
+        // Keep the original full batch's sort center across camera passes.
+        packSpans(-Infinity, Infinity);
+        mesh.computeBoundingSphere();
+      }
+      const planes = frustum.planes;
+      // Keep the full batch for an array camera with multiple frusta.
+      if (!planes) return packSpans(-Infinity, Infinity);
+      let left = -Infinity;
+      let right = Infinity;
+      // Each plane restricts X using the AABB corner farthest into the frustum.
+      // All spans in this batch share that box and differ only by X translation.
+      for (let j = 0; j < planes.length; j++) {
+        const { normal, constant } = planes[j];
+        const x = normal.x;
+        const support =
+          x * (x > 0 ? max.x : min.x) +
+          normal.y * (normal.y > 0 ? max.y : min.y) +
+          normal.z * (normal.z > 0 ? max.z : min.z) + constant;
+        if (x > 0) left = Math.max(left, -support / x);
+        else if (x < 0) right = Math.min(right, -support / x);
+        else if (support < 0) {
+          mesh.count = 0;
+          return false;
+        }
+      }
+      if (left > right) {
+        mesh.count = 0;
+        return false;
+      }
+      return packSpans(left, right);
+    };
+    scene.add(mesh);
+    return mesh;
   });
-  const matrix = new T.Matrix4();
   return {
     update(x, front, length, focus) {
       mat.uniforms.closeUp.value = 19 * T.MathUtils.smoothstep(focus, 0.012, 0.22);
       range.set(front - length, front);
-      const anchor = Math.floor(x / 32);
-      for (let i = 0; i < parts.length; i++) {
-        const m = parts[i];
-        if (m.userData.anchor === anchor) continue;
-        m.userData.anchor = anchor;
-        // Detail follows the camera. Extend the approach in both directions.
-        for (let j = 0; j < m.count; j++) {
-          const index = i === 0 ? j - 4 : j < 31 ? -5 - j : j - 25;
-          m.setMatrixAt(j, matrix.makeTranslation((anchor + index) * 32, 0, 0));
-        }
-        m.instanceMatrix.needsUpdate = true;
-      }
+      anchor = Math.floor(x / 32);
     },
     dispose() {
       disposed = true;
