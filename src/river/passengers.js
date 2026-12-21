@@ -5,6 +5,7 @@ import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
 import { passengerPhone } from './passengerPhone.js';
 import { passengerGrip } from './passengerGrip.js';
+import { passengerShadows } from './passengerShadows.js';
 import { boardingPause, foredeckGuest, passengerReactions, photoVisit } from './passengerReactions.js';
 import { voyagePeriod } from './voyage.js';
 import { deckActivities, socialGuests } from './socialDeck.js';
@@ -71,28 +72,7 @@ export function passengers(parent, light) {
   }).catch(() => {
     // Keep the full meshes on WebGL clients where the optional WASM LOD fails.
   });
-  const shadowGeometry = new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-  const shadowMaterial = new T.ShaderMaterial({
-    transparent: true, depthWrite: false,
-    vertexShader: `
-      varying vec2 uv0;
-      void main() {
-        uv0 = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.);
-      }`,
-    fragmentShader: `
-      varying vec2 uv0;
-      void main() {
-        float r = length(uv0 * 2. - 1.);
-        gl_FragColor = vec4(.055, .029, .016, .26 * (1. - smoothstep(.16, 1., r)));
-      }`,
-  });
-  const shadows = new T.InstancedMesh(shadowGeometry, shadowMaterial, 2 * figures.length);
-  shadows.instanceMatrix.setUsage(T.DynamicDrawUsage);
-  shadows.frustumCulled = false;
-  root.add(shadows);
-  const dummy = new T.Object3D();
-  const sole = new T.Vector3();
+  const shadows = passengerShadows(parent, root, light, people);
   const finger = new T.Matrix4(), open = new T.Quaternion(), closedFinger = new T.Quaternion();
   const relaxed = new T.Vector3(), relaxedScale = new T.Vector3(1, 1, 1);
 
@@ -100,11 +80,14 @@ export function passengers(parent, light) {
     update(time, cameraX, cameraY, cameraZ, inView, radio) {
       if (closed) return;
       root.visible = socialGroup.visible = inView;
-      if (!inView) return;
+      shadows.begin();
+      if (!inView) {
+        shadows.flush();
+        return;
+      }
       camera.set(cameraX, cameraY, cameraZ);
       parent.worldToLocal(camera);
       const localTime = walk.at(time);
-      let contacts = 0;
       const beat = radio?.beat ?? time * 2;
       const energy = Math.min(1, 0.71 * (radio?.bass || 0) + 0.41 * (radio?.mid || 0));
       for (const { actor, digits, curl, costume, person, social, phone, state } of figures) {
@@ -130,7 +113,7 @@ export function passengers(parent, light) {
         // A little hysteresis avoids switching twice as the liner rolls.
         const near = mesh.geometry === costume.near ? detailed : distance < 50;
         mesh.geometry = near || !costume.far ? costume.near : costume.far;
-        const feet = pose(actor.rig, contact, person, state, social || phone ? time : localTime);
+        pose(actor.rig, contact, person, state, social || phone ? time : localTime);
         if (phone) {
           const wrist = actor.rig[12];
           phone.update(wrist);
@@ -151,20 +134,9 @@ export function passengers(parent, light) {
           }
           digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], shape);
         }
-        if (detailed) for (const foot of feet) {
-          const shadow = foot.shadow;
-          if (!shadow) continue;
-          sole.copy(foot.sole).multiplyScalar(person.scale).applyQuaternion(mesh.quaternion);
-          dummy.position.copy(mesh.position).add(sole);
-          dummy.position.y = social ? state.y + 0.009 : dummy.position.y + 0.009;
-          dummy.rotation.y = state.yaw + foot.shoeYaw;
-          dummy.scale.set(0.39 * shadow, 1, (person.route.stairs ? 0.25 : 0.48) * shadow);
-          dummy.updateMatrix();
-          shadows.setMatrixAt(contacts++, dummy.matrix);
-        }
+        shadows.cast(actor, person, distance);
       }
-      shadows.count = contacts;
-      shadows.instanceMatrix.needsUpdate = true;
+      shadows.flush();
     },
     dispose() {
       if (closed) return;
@@ -180,8 +152,6 @@ export function passengers(parent, light) {
         near.dispose();
       }
       shadows.dispose();
-      shadowGeometry.dispose();
-      shadowMaterial.dispose();
     },
   };
 }
