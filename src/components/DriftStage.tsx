@@ -10,7 +10,6 @@ import { safeStorage } from '../utils/storage';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { RadioMark } from './RadioMark';
 import { CreatorCredit } from './CreatorCredit';
-import { CabinDrawer, CabinRail } from './CabinDrawer';
 import '../styles/drift.css';
 
 const icons = {
@@ -213,14 +212,6 @@ export function DriftStage(p: Props) {
   const [attempt, retry] = useState(0);
   const [panel, setPanel] = useState<'menu' | 'form' | null>(null);
   const [clean, setClean] = useState(false);
-  const [lockedCabin, setLockedCabin] = useState<number | null>(null);
-  const [activeSoloist, setActiveSoloist] = useState<number | null>(null);
-  const returnToCar = useRef<number | null>(null);
-  const openCabin = (index: number) => {
-    returnToCar.current ??= index;
-    setPanel(null);
-    setLockedCabin(index);
-  };
   const root = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const bars = useRef<HTMLCanvasElement>(null);
@@ -244,8 +235,6 @@ export function DriftStage(p: Props) {
   const options = useMemo<SceneInput>(
     () => ({
       ...settings,
-      clean,
-      lockedCabin,
       preparing: p.preparing,
       reduced: p.reducedMotion || settings.reduced,
       ch,
@@ -254,7 +243,7 @@ export function DriftStage(p: Props) {
       setId: p.setId,
       playing: p.playing,
     }),
-    [settings, clean, lockedCabin, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
+    [settings, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
   );
   const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
   const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));
@@ -297,8 +286,6 @@ export function DriftStage(p: Props) {
           reset,
           failed,
           channel: (index) => actions.current.select(stations[index]),
-          cabin: openCabin,
-          activeSoloist: setActiveSoloist,
           editor: () => {
             if (!actions.current.clean) toggleForm();
           },
@@ -326,19 +313,10 @@ export function DriftStage(p: Props) {
   useEffect(() => {
     player.current?.update(options);
   }, [options]);
-  // The HUD is hidden while the native dialog closes. Restore its focus once visible.
-  useEffect(() => {
-    if (lockedCabin !== null || returnToCar.current === null) return;
-    root.current?.querySelectorAll<HTMLButtonElement>('.drift-bottom [data-car]')[returnToCar.current]
-      ?.focus({ preventScroll: true });
-    returnToCar.current = null;
-  }, [lockedCabin]);
   useEffect(() => {
     if (!p.visible) {
       setPanel(null);
       setClean(false);
-      setLockedCabin(null);
-      setActiveSoloist(null);
       return;
     }
     const escape = (event: KeyboardEvent) => {
@@ -407,7 +385,6 @@ export function DriftStage(p: Props) {
       data-ch={ch}
       data-render={render}
       data-clean={clean || undefined}
-      data-cabin={lockedCabin !== null || undefined}
       data-still={options.reduced || undefined}
       aria-label={l.scene}
       data-lenis-prevent=""
@@ -611,7 +588,6 @@ export function DriftStage(p: Props) {
           </div>
         )}
         <div className="drift-bottom">
-          <CabinRail active={fallback ? null : activeSoloist} select={openCabin} />
           <nav className="drift-map" aria-label={t.header.channelsAria}>
             <canvas className="drift-spectrum" ref={bars} aria-hidden="true" />
             <div className="drift-marker" aria-hidden="true" />
@@ -687,9 +663,6 @@ export function DriftStage(p: Props) {
           <CreatorCredit className="drift-credit" />
         </div>
       </div>
-      {lockedCabin !== null && (
-        <CabinDrawer active={lockedCabin} select={openCabin} close={() => setLockedCabin(null)} />
-      )}
       {clean && (
         <button className="drift-reveal" {...title(l.reveal)} onClick={() => setClean(false)}>
           <DriftIcon name="back" />

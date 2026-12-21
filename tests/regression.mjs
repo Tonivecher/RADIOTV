@@ -323,6 +323,14 @@ test('new database has no fabricated users, moments, messages or listeners', asy
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0);
 });
 
+test('train cabin promos, analytics and redirects stay unavailable', async () => {
+  for (const path of ['/api/cabins/promos', '/api/cabins/stats', '/go/tonivpn?cabin=1']) {
+    const response = await fetch(base + path, { redirect: 'manual' });
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get('location'), null, path);
+  }
+});
+
 test('vinyl spectrum follows the live 440 Hz fixture and rejects unrelated segments', async () => {
   const { data: live } = await fetchJson('/api/radio/state');
   const path = base + '/api/radio/spectrum/' + live.channelId + '/' + live.setId;

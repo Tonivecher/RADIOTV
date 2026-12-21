@@ -2,7 +2,6 @@ import { GrooveEnvelope } from '../audio/grooveEnvelope';
 import { radioDsp } from '../audio/dspEngine';
 import { beatClock } from './beat.js';
 import { harbour, contextFor } from './harbour.js';
-import { speed as trainSpeed } from './travelling.js';
 import { DAY_SECONDS } from './illumination.js';
 import { sculpture } from './sculpture.js';
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -109,7 +108,6 @@ function gestures(c, fx, rail, ui, radio, actions, invalidate) {
     orig = 0,
     distance = 0,
     began = 0,
-    cabin = null,
     lastTap = -1000,
     travel = 0;
   function finish(e, cancel = false) {
@@ -122,10 +120,6 @@ function gestures(c, fx, rail, ui, radio, actions, invalidate) {
     }
     if (!cancel && direction === 'ride' && Math.abs(distance) > Math.min(c.clientWidth * 0.1, 62)) {
       actions.channel((radio.ch + (distance < 0 ? 1 : 2)) % 3);
-    }
-    if (!cancel && direction === 'ride' && cabin !== null && !ui.clean &&
-        travel + Math.abs(e.clientX - a.x) + Math.abs(e.clientY - a.y) < 6 && performance.now() - began < 370) {
-      actions.cabin(cabin);
     }
     if (!cancel && direction === 'shape' && travel < 6 && performance.now() - began < 370) {
       if (performance.now() - lastTap < 345) {
@@ -144,9 +138,7 @@ function gestures(c, fx, rail, ui, radio, actions, invalidate) {
   }
   c.onpointerdown = (e) => {
     if (e.button !== 0 || pointers.size >= 2) return;
-    const shape = fx.hit(e);
-    if (!shape) actions.dismiss();
-    rail.hover(null);
+    if (!fx.hit(e)) actions.dismiss();
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, last: e.timeStamp });
     c.setPointerCapture(e.pointerId);
     if (pointers.size === 2) {
@@ -157,8 +149,7 @@ function gestures(c, fx, rail, ui, radio, actions, invalidate) {
       rail.move(0);
       return;
     }
-    direction = shape ? 'shape' : 'ride';
-    cabin = shape ? null : rail.hitCabin(e);
+    direction = fx.hit(e) ? 'shape' : 'ride';
     orig = e.clientX;
     distance = 0;
     travel = 0;
@@ -169,7 +160,7 @@ function gestures(c, fx, rail, ui, radio, actions, invalidate) {
   c.onpointermove = (e) => {
     let a = pointers.get(e.pointerId);
     if (!a) {
-      rail.hover(e);
+      c.classList.toggle('over', fx.hit(e));
       return;
     }
     const dx = e.clientX - a.x,
@@ -187,7 +178,6 @@ function gestures(c, fx, rail, ui, radio, actions, invalidate) {
     invalidate();
   };
   c.onpointerup = (e) => finish(e);
-  c.onpointerleave = () => rail.hover(null);
   c.onpointercancel = (e) => finish(e, true);
   c.onlostpointercapture = (e) => finish(e, true);
   c.addEventListener(
@@ -216,7 +206,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   const fx = sculpture(c, ui, radio, actions.update);
   let rail;
   try {
-    rail = harbour(c, gl, fx, ui, radio, clocks, actions.asset, actions.activeSoloist);
+    rail = harbour(c, gl, fx, ui, radio, clocks, actions.asset);
   } catch (error) {
     fx.destroy();
     c.remove();
@@ -251,9 +241,7 @@ export function startScene(host, bars, initial, clocks, actions) {
       const was = running;
       running = clamp(running + ((ui.stopped ? -1 : 1) * dt) / 0.44);
       const f = (running + was) * 0.5;
-      const advance = delta * f * f * (3 - 2 * f);
-      if (ui.lockedCabin == null) clocks.train += advance;
-      else clocks.railOffset = (clocks.railOffset ?? 0) + advance * trainSpeed;
+      clocks.train += delta * f * f * (3 - 2 * f);
       clocks.elapsed += delta;
       // Integrate only the new interval so speed changes never skip a sunrise.
       if (!ui.skyPaused) clocks.sky += delta * (DAY_SECONDS / (60 * ui.skyMinutes));

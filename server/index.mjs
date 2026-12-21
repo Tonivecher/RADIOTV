@@ -7,8 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream';
 import {
   db,
-  cabinStats,
-  recordCabinClick,
   getAvailableSets,
   CHANNELS,
   CHANNEL_IDS,
@@ -27,7 +25,6 @@ import {
   reactToChatMessage,
   sanitizeSetRow,
 } from './db.mjs';
-import { clickParams, readAffiliateLinks } from './cabins.mjs';
 import { SEGMENT_SEC, spectrumSegment } from './spectrum.mjs';
 import {
   fastFallbackAudioPath,
@@ -1197,29 +1194,6 @@ async function handleStaticFile(req, res, pathname) {
   return true;
 }
 
-function handleCabinLink(req, res, url) {
-  const slug = url.pathname.slice('/go/'.length);
-  const target = readAffiliateLinks().links.get(slug);
-  if (!target) return sendJson(res, 404, { ok: false });
-  const click = clickParams(url.searchParams);
-  if (!click) return sendJson(res, 400, { ok: false });
-  if (!process.env.RADIOTV_PREVIEW_API && !req.headers['x-radiotv-preview']) {
-    try {
-      recordCabinClick(slug, click);
-    } catch (error) {
-      // Analytics should not break a valid outbound link during a write lock.
-      if (!isSqliteBusy(error)) throw error;
-    }
-  }
-  res.writeHead(302, {
-    Location: target,
-    'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
-    'X-Robots-Tag': 'noindex, nofollow',
-  });
-  return res.end();
-}
-
 async function dispatchRequest(req, res) {
   setSecurityHeaders(res);
   if (req.method === 'OPTIONS') {
@@ -1243,13 +1217,6 @@ async function dispatchRequest(req, res) {
   const { pathname } = urlObj;
   const method = req.method;
   const ip = getClientIp(req);
-  if (method === 'GET' && (pathname.startsWith('/go/') || pathname.startsWith('/api/cabins/'))) {
-    const limit = checkRateLimit(ip ? 'api' : 'apiShared', 'cabins:' + (ip ?? 'shared'));
-    if (!limit.allowed) return sendRateLimit(res, limit);
-    if (pathname.startsWith('/go/')) return handleCabinLink(req, res, urlObj);
-    if (pathname === '/api/cabins/promos') return sendJson(res, 200, readAffiliateLinks().promos);
-    if (pathname === '/api/cabins/stats') return sendJson(res, 200, { clicks: cabinStats() });
-  }
 
   if (method === 'GET') {
     if (pathname === '/api/health') return handleHealth(req, res);

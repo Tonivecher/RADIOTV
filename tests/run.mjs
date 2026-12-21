@@ -170,18 +170,9 @@ async function stopServer() {
 }
 
 try {
-  const linksFile = path.join(root, 'affiliate-links.json');
-  fs.copyFileSync('server/affiliate-links.json', linksFile);
-  const regressionEnv = await startServer(root, { RADIOTV_AFFILIATE_LINKS: linksFile });
-  await runNodeCommand(['--test', 'tests/cabins.test.mjs', 'tests/cabin-camera.test.mjs'], regressionEnv);
+  const regressionEnv = await startServer(root);
   await runNodeCommand(['--test', 'tests/regression.mjs', 'tests/privacy-seo.test.mjs'], regressionEnv);
   await runNodeCommand(['--test', 'tests/resilience.mjs'], regressionEnv);
-  await stopServer();
-
-  const previewDir = path.join(root, 'preview');
-  fs.mkdirSync(previewDir);
-  const previewEnv = await startServer(previewDir, { RADIOTV_PREVIEW_API: '1' });
-  await runNodeCommand(['--test', 'tests/cabins.test.mjs'], previewEnv);
   await stopServer();
 
   const sharedDataDir = path.join(root, 'shared-proxy-data');
