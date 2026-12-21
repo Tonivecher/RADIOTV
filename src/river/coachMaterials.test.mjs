@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { bodies, makeAtlas } from './coach.js';
 
 // WebGL2 can be available even when the 2D context lacks roundRect.
@@ -88,5 +89,39 @@ for (const body of [cab, car]) {
     }
   }
 }
+const material = new MeshBasicMaterial();
+const ray = new Raycaster();
+const samples = [
+  // [local X from the door centre, height, finish, minimum Z, maximum Z]
+  [0.841, 1.249, 10, 1.543, 1.558], // waist trim ends at the frame
+  [0.805, 2.0, 10, 1.600, 1.611], // metal return
+  [0.784, 2.0, 11, 1.577, 1.590], // recessed seal
+  [0.000, 2.0, 11, 1.585, 1.589], // meeting stile
+  [0.386, 1.65, 12, 1.599, 1.601], // leaf
+  [0.386, 1.165, 10, 1.622, 1.624], // kick plate
+  [0.146, 1.946, 3, 1.630, 1.633], // button face
+  [0.202, 1.946, 10, 1.635, 1.639], // bezel stands proud of the button face
+  [0.490, 1.005, 10, 1.664, 1.666], // tread lip
+  [0.490, 0.927, 1, 1.611, 1.613], // set-back lower step
+  [1.800, 1.75, 13, 1.539, 1.541], // painted flank
+];
+for (const [body, orientation] of [[cab, 1], [car, 1], [cab, -1]]) {
+  const mesh = new Mesh(body, material);
+  mesh.scale.x = orientation;
+  mesh.updateMatrixWorld(true);
+  const center = -19.08 + 5 * 1.798;
+  for (const side of [-1, 1]) {
+    for (const [dx, y, kind, near, far] of samples) {
+      ray.set(new Vector3(orientation * (center + dx), y, side * 4), new Vector3(0, 0, -side));
+      const [hit] = ray.intersectObject(mesh);
+      assert(hit, `missing door surface at ${dx}, ${y} on side ${side}`);
+      assert.equal(body.attributes.kind.getX(hit.face.a), kind, `first finish at ${dx}, ${y}`);
+      const depth = hit.point.z * side;
+      assert(depth > near && depth < far, `depth ${depth} at ${dx}, ${y}`);
+    }
+  }
+}
+material.dispose();
 for (const geometry of [cab, car, gear]) geometry.dispose();
 console.log('Coach and cab: both sides, paired door panes, scale, normals and parallax margins checked');
+console.log('Door profiles: front-facing finishes and recess depths checked on both sides and the mirrored cab');

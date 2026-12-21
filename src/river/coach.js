@@ -296,7 +296,7 @@ function shell(b, cab) {
     [0.49, 0.62, iron, 1],
     [0.62, 1.01, 0x262d38, 1],
     [1.01, 1.086, 0xd3cdbc, 1],
-    [1.086, 2.185, red, 2],
+    [1.086, 2.185, red, 13],
     [2.185, 2.24, white, 6],
     [2.24, 3.44, blue, 8],
     [3.44, 3.505, white, 6],
@@ -307,7 +307,7 @@ function shell(b, cab) {
   for (const [lo, hi, c, k] of bands) {
     const H = hi - lo,
       N = Math.max(1, Math.ceil(H / 0.115));
-    if (cab) patch(b, 42, N, (s, t) => point(lo + t * H, s * 2 - 1), c, k);
+    if (cab) patch(b, 42, N, (s, t) => point(lo + t * H, s * 2 - 1), c, k === 13 ? 2 : k);
     if (hi <= 1.01 && !cab) continue;
     const last = hi <= 1.01 ? 1.968 : 20.05;
     for (const side of [-1, 1])
@@ -395,20 +395,56 @@ function glass(b, x, w, tile, center = 2.826, h = 1.015, z = 1.573, offset = 0) 
   }
   b.box(x, center - h * 0.5 - 0.041, z + 0.006, w - 0.18, 0.022, 0.035, 0x968d83, 1);
 }
+// Rectangular cross sections, in metres. Emit only the four joining faces
+// so the frame, return and seal meet at their shared edges.
+const panelCorners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+function doorBevel(b, x, y, outer, inner, color, kind) {
+  for (let i = 0; i < panelCorners.length; i++) {
+    const [ax, ay] = panelCorners[i];
+    const [bx, by] = panelCorners[(i + 1) % panelCorners.length];
+    patch(b, 1, 1, (s, t) => [
+      x + T.MathUtils.lerp(ax, bx, s) * T.MathUtils.lerp(outer[0], inner[0], t) * 0.5,
+      y + T.MathUtils.lerp(ay, by, s) * T.MathUtils.lerp(outer[1], inner[1], t) * 0.5,
+      T.MathUtils.lerp(outer[2], inner[2], t),
+    ], color, kind, -1, true);
+  }
+}
+function doorPanel(b, x, y, back, lip, face, color, faceKind = 10) {
+  doorBevel(b, x, y, back, lip, color, 10);
+  doorBevel(b, x, y, lip, face, color, 10);
+  const [w, h, z] = face;
+  b.add(panel, x, y, z, w, h, 1, color, faceKind);
+}
+const buttonBezel = new T.LatheGeometry([
+  [0.072, 0], [0.072, 0.024], [0.057, 0.038], [0.047, 0.037], [0.040, 0.024],
+].map(([r, z]) => new T.Vector2(r, z)), 16);
+const sideButton = [Math.PI / 2, 0, 0];
+
 function door(b, x, tile) {
-  b.box(x, 2.282, 1.549, 1.624, 2.557, 0.046, black);
+  const outer = [1.688, 2.524, 1.542];
+  const rim = [1.627, 2.472, 1.615];
+  const returnEdge = [1.586, 2.434, 1.592];
+  const seal = [1.553, 2.403, 1.575];
+  b.box(x, 2.316, 1.550, 1.597, 2.443, 0.025, 0x343b40, 11);
+  doorBevel(b, x, 2.316, outer, rim, 0x858b8e, 10);
+  doorBevel(b, x, 2.316, rim, returnEdge, 0x666f75, 10);
+  doorBevel(b, x, 2.316, returnEdge, seal, 0x44484b, 11);
+  b.box(x, 2.287, 1.570, 0.024, 2.424, 0.034, 0x383d42, 11);
   for (let d of [-1, 1]) {
     const offset = d * 0.386,
       u = x + offset;
-    b.box(u, 2.277, 1.58, 0.746, 2.47, 0.038, 0xdad7cd, 6);
+    doorPanel(b, u, 2.287,
+      [0.746, 2.444, 1.561], [0.746, 2.444, 1.582], [0.710, 2.408, 1.600], 0xc3c6c7, 12);
     glass(b, u, 0.518, tile, 2.782, 1.076, 1.609, offset);
-    b.box(u, 1.165, 1.608, 0.738, 0.16, 0.026, steel, 1);
-    b.box(u, 1.38, 1.604, 0.737, 0.188, 0.021, red, 2);
-    b.wheel(u - d * 0.24, 1.946, 1.613, 0.069, 0.026, 0x36393d);
-    b.wheel(u - d * 0.24, 1.946, 1.63, 0.042, 0.022, 0xd4eabd, 3);
+    doorPanel(b, u, 1.165,
+      [0.680, 0.146, 1.600], [0.680, 0.146, 1.609], [0.655, 0.111, 1.623], 0x7d848a);
+    const buttonX = u - d * 0.24;
+    b.add(buttonBezel, buttonX, 1.946, 1.600, 1, 1, 1, 0x737a7e, 10, sideButton);
+    b.wheel(buttonX, 1.946, 1.625, 0.043, 0.013, 0xb8cda3, 3);
   }
-  b.box(x, 1.015, 1.523, 1.68, 0.083, 0.237, steel, 1);
-  b.box(x, 0.88, 1.534, 1.546, 0.072, 0.118, 0x5b6065, 1);
+  doorPanel(b, x, 1.005,
+    [1.692, 0.092, 1.462], [1.692, 0.092, 1.626], [1.642, 0.052, 1.665], 0x90979b);
+  b.box(x, 0.927, 1.541, 1.584, 0.066, 0.142, 0x545b62, 1);
   b.box(x, 3.635, 1.53, 0.252, 0.051, 0.056, 0xffcb76, 3);
 }
 function gangway(b, x, dir) {
@@ -422,26 +458,36 @@ function coach(cab, separate) {
   const b = new Batch();
   shell(b, cab);
   const side = b.mark();
-  // An unbroken bright reveal along the waist catches the last grazing light.
-  const end = cab ? -2.684 : -0.252,
-    x = (-20.01 + end) / 2,
-    len = 20.01 + end;
-  b.box(x, 1.249, 1.542, len, 0.026, 0.045, 0x782313, 2);
-  b.box(x, 1.185, 1.54, len, 0.037, 0.028, 0xdfd7ca, 6);
-  b.box(x, 2.183, 1.546, len, 0.023, 0.021, 0xbcbab0, 1);
-  b.box(x, 3.738, 1.513, len, 0.038, 0.03, 0x6a6b69, 1);
+  const end = cab ? -2.684 : -0.252;
+  const doorBays = cab ? [1, 5] : [1, 5, 9];
+  const firstBay = -19.08;
+  const bayPitch = 1.798;
+  let start = -20.01;
+  // The waist trim stops at the frame instead of crossing its bevel.
+  function waist(stop) {
+    const x = (start + stop) * 0.5;
+    const len = stop - start;
+    b.box(x, 1.249, 1.542, len, 0.026, 0.045, 0x782313, 2);
+    b.box(x, 1.185, 1.54, len, 0.037, 0.028, 0xdfd7ca, 6);
+    b.box(x, 2.183, 1.546, len, 0.023, 0.021, 0xbcbab0, 1);
+  }
+  for (const bay of doorBays) {
+    const u = firstBay + bay * bayPitch;
+    waist(u - 0.844);
+    start = u + 0.844;
+  }
+  waist(end);
+  b.box((-20.01 + end) * 0.5, 3.738, 1.513, 20.01 + end, 0.038, 0.03, 0x6a6b69, 1);
   for (let i = 0; i < 11; i++) {
-    const u = -19.08 + i * 1.798;
+    const u = firstBay + i * bayPitch;
     if (cab && i >= 9) continue;
-    if (i === 1 || i === 5 || i === 9) {
+    if (doorBays.includes(i)) {
       door(b, u, i);
       continue;
     }
     glass(b, u, 1.548, (i + (cab ? 1 : 0)) % 12);
     b.box(u, 3.077, 1.602, 1.52, 0.033, 0.026, 0x151d27);
     if (i % 3 === 0) b.box(u - 0.399, 2.831, 1.604, 0.027, 0.967, 0.026, black);
-    b.box(u + 0.887, 1.626, 1.549, 0.018, 1.087, 0.015, 0x772312, 2);
-    b.box(u + 0.887, 1.658, 1.554, 0.011, 0.926, 0.011, black);
     if (i === 7) b.image(u, 1.764, 1.563, 1.318, 0.458, 13, 6);
   }
   b.image(-13.61, 1.378, 1.562, 0.749, 0.174, 14, 6);

@@ -13,7 +13,8 @@ const vertexShader = `
  attribute vec3 base;
  varying vec3 world,local,norm,pigment;
  varying vec2 tex;
- varying float materialId,orientation;
+ flat varying float materialId;
+ varying float orientation;
  void main(){
    vec4 p=modelMatrix*vec4(position,1.);
    world=p.xyz;
@@ -39,7 +40,8 @@ const fragmentShader = `
  uniform float night,velocity,arrival,route,carSpeed,origin,skyPhase,cloudBias;
  varying vec3 world,local,norm,pigment;
  varying vec2 tex;
- varying float materialId,orientation;
+ flat varying float materialId;
+ varying float orientation;
 
  float random2(vec2 p){
    vec3 a=fract(vec3(p.xyx)*.1031);
@@ -77,6 +79,7 @@ const fragmentShader = `
    float h=local.y;
    float id=materialId;
    bool stencil=id>5.5&&id<6.5&&tex.x>.25&&tex.x<.5;
+   bool flank=id==13.||stencil;
    float low=1.-smoothstep(.85,1.79,h);
    float fine=1.-smoothstep(27.,102.,dist);
    float fragmentWidth=.0024*dist+.015+abs(velocity)*.0015;
@@ -89,7 +92,7 @@ const fragmentShader = `
    float shadow=.83+.17*canopy-.16*stripe;
    vec3 irradiance=(vec3(.29,.32,.38)+pale*(.46*sky+.14)+sunlight*(.49*key+.11*sky))*(1.-night*.29);
    vec3 c=pigment*irradiance;
-   if(stencil || id>1.5&&id<2.5)c=livery*(vec3(.31,.31,.36)+irradiance*.82)*(1.-night*.08);
+   if(flank || id>1.5&&id<2.5)c=livery*(vec3(.31,.31,.36)+irradiance*.82)*(1.-night*.08);
 
    // Skyline reflected in the clearcoat. Buildings follow the reflected direction,
    // while the window level and highlights react to the camera's elevation.
@@ -113,11 +116,10 @@ const fragmentShader = `
    float lightLine=band(horizon-.025,.006,.071);
    float scatterStrength=id>3.5&&id<4.5?.036:.092;
    environment+=warm*(glint*.76+lightLine*(.19+.23*scattered)+stream*.12+scattered*scatterStrength);
-   if(id>.5&&id<2.5 || id>5.5&&id<6.5){
+   if(!flank&&(id>.5&&id<2.5 || id>5.5&&id<6.5)){
      float gloss=id<1.5?.15:.105;
      float shoulder=pow(1.-clamp(abs(ray.y-.16)*1.56,0.,1.),5.);
-     // Brushed trim spreads the sky reflection. The lacquer on the flank
-     // retains a narrower reflected band across panel joints and decals.
+     // Keep the original finish for the roof, stripes and unpainted trim.
      vec3 finish=id<1.5?mix(environment,pale*sky,.42):environment;
      c=mix(c,finish,gloss+edge*.38);
      c+=sunlight*shoulder*(.07+.10*edge)+pale*sky*.036;
@@ -127,10 +129,66 @@ const fragmentShader = `
        c+=pale*abs(n.z)*sweep*(.046+.083*edge)*(1.-.68*night);
      }
    }
+   if(flank){
+     // The crown and joint repeat in body metres. The reflection uses the
+     // world-space view and sun, including on the trailing cab.
+     float panelU=(local.x+19.991)/1.798;
+     float panelX=fract(panelU)*2.-1.;
+     float panelFinish=sin(floor(panelU)*2.39996+.71);
+     float bow=.058*panelX+.018*panelFinish;
+     float facing=clamp(dot(n,v),0.,1.);
+     vec3 lacquerRay=reflect(-v,normalize(n+vec3(orientation*bow,.024*panelX,0.)));
+     float reflectedSky=lacquerRay.y+.36*(h-1.82);
+     float skyBreak=smoothstep(-.16,.19,reflectedSky);
+     vec3 coat=mix(zenith*.12,mix(haze,warm,.21)*.69,skyBreak);
+     coat+=(cloudReflection-.36)*(.18*skyBreak*azimuthWeight);
+     float sheen=band(reflectedSky-.075,.026,.13+fragmentWidth);
+     float sunSpec=pow(max(0.,dot(lacquerRay,sun)),17.);
+     c=mix(c*(1.+.034*panelFinish),coat,.12+edge*.20);
+     c+=(pale*sheen*(.16+.04*panelFinish+edge*.14)+warm*sunSpec*.22)*(1.-.73*night);
+     // Resolve the recessed joint as a filtered dark groove and a softer
+     // shoulder. Fade both when the footprint spans more than the detail.
+     float jointX=panelX*.899;
+     float filterWidth=max(.006,footprint.x);
+     float jointEnd=smoothstep(1.16,1.27,h)*(1.-smoothstep(2.03,2.13,h));
+     float joint=band(abs(jointX)-.899,.007,filterWidth)*min(1.,.026/filterWidth);
+     float shoulder=band(jointX-sign(jointX)*.863,.006,.02+filterWidth)*min(1.,.046/filterWidth);
+     c*=1.-jointEnd*joint*.47;
+     c+=pale*jointEnd*shoulder*(.045+.042*key)*(.55+.45*facing)*(1.-.72*night);
+   }
+   if(id==10.||id==12.){
+     // The grain runs along the car. Attenuate its fine height variation
+     // over the pixel footprint instead of resolving individual scratches.
+     float grain=sin(h*263.+1.6*sin(local.x*8.4)+.74*sin(h*63.+local.x*2.7));
+     grain*=1.-smoothstep(.004,.014,footprint.y+.08*footprint.x);
+     float satinSky=smoothstep(-.26,.49,ray.y+.20*(h-2.1));
+     float satin=band(ray.y+.165*(h-2.06)-.057,.05,.30+fragmentWidth);
+     vec2 sunSpread=(ray.xy-sun.xy)*vec2(4.5,2.1);
+     float sheen=exp(-dot(sunSpread,sunSpread))*smoothstep(-.1,.8,dot(ray,sun));
+     vec3 satinLight=mix(mix(zenith*.21,pale*.27,.42),mix(pale,warm,.23),satinSky);
+     c=mix(c,satinLight,.245+.19*edge);
+     c+=(pale*(.12*satin+.055*sky)+sunlight*.19*sheen)*(1.-.74*night);
+     c*=1.+grain*.011;
+     if(id==12.){
+       float leafX=abs(mod(local.x+19.979,1.798)-.899)-.386;
+       float edgeDistance=.355-abs(leafX);
+       float housingShade=(1.-smoothstep(0.,.068,edgeDistance))*.16;
+       float baseShade=(1.-smoothstep(1.09,1.33,h))*.29;
+       c*=1.-housingShade-baseShade;
+       // The livery band is painted on the leaf, flush with the steel.
+       float aa=max(.002,footprint.y*.6);
+       float stripeMask=smoothstep(1.286-aa,1.286+aa,h)*(1.-smoothstep(1.474-aa,1.474+aa,h));
+       vec3 stripePaint=livery*(vec3(.23,.24,.28)+irradiance*.8);
+       c=mix(c,stripePaint*(1.-housingShade)+pale*satin*.073,stripeMask);
+     }
+   }
+   if(id==11.)c*=.75+.15*sky;
    c*=shadow*(1.-.34*low);
-   float streak=random2(vec2(floor(local.x*31.),floor(h*2.7)));
-   c*=1.-fine*(.049*low+.016)*streak*(1.-smoothstep(.012,.036,footprint.x));
-   c+=.014*fine*(random2(floor(local.xy*46.))-.5)*(1.-smoothstep(.007,.023,max(footprint.x,footprint.y)));
+   if(id<9.5&&!stencil){
+     float streak=random2(vec2(floor(local.x*31.),floor(h*2.7)));
+     c*=1.-fine*(.049*low+.016)*streak*(1.-smoothstep(.012,.036,footprint.x));
+     c+=.014*fine*(random2(floor(local.xy*46.))-.5)*(1.-smoothstep(.007,.023,max(footprint.x,footprint.y)));
+   }
    if(id>2.5&&id<3.5)c=pigment;
    if(id>3.5&&id<5.5 || id>7.5&&id<8.5){
      vec3 glass=environment*(.61+.28*edge)+vec3(.02,.031,.047);
@@ -180,9 +238,9 @@ const fragmentShader = `
      }
      else c=decal*.82;
    }
-   if(id>8.5)c=orientation<0.?vec3(1.48,.085,.023):vec3(1.41,1.31,1.09);
+   if(id==9.)c=orientation<0.?vec3(1.48,.085,.023):vec3(1.41,1.31,1.09);
    float extinction=.76*smoothstep(15.,272.,dist);
-   if(id>8.5)extinction*=.32;
+   if(id==9.)extinction*=.32;
    c=mix(c,haze,extinction);
    // Opaque alpha carries screen velocity into the short exposure pass.
    float mask=1.-min(.98,.5*carSpeed*gl_FragCoord.w);
