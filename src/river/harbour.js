@@ -94,6 +94,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(38, 1, 0.95, 4500);
   const orb = new T.Group();
+  orb.name = 'Broadcast form';
+  orb.userData.skipReflection = true;
   orb.add(fx.mesh);
   scene.add(orb);
   const { u, advance } = illumination(radio.ch);
@@ -193,16 +195,19 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     // Give the skyline room on a wide shot. Keep the pointer target
     // registered to the projected sculpture as the camera pulls away.
     const scale = 1 - (0.32 + 0.1 * portrait) * s.reveal;
-    pos.y -= h * 0.06 * portrait * s.reveal;
+    const margin = Math.min(0.45 * Math.min(w, h), pos.radius * scale * 1.22 + 8);
+    pos.x = clamp(pos.x, margin, w - margin);
+    pos.y = clamp(pos.y - h * (0.06 * portrait * s.reveal + (s.formLift ?? 0)), margin, h - margin);
+    fx.area.x = pos.x / w;
     fx.area.y = pos.y / h;
     fx.area.rx *= scale;
     fx.area.ry *= scale;
     fx.animate(dt);
-    // Pull the sculpture nearer as the camera tilts down. Keep its silhouette
-    // above the water plane without changing its apparent size or hit area.
+    // Keep the broadcast form in the foreground as the camera moves past the
+    // liner or tilts over the water. Scale it by the same screen-space frustum.
     const drift = 332 + 12 * Math.sin(fx.time * 0.149 + 0.5),
-      depth = drift / (1 + 5.2 * s.overpass),
-      frustum = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
+      depth = 2.4 * camera.near,
+      frustum = 2 * depth * Math.tan((camera.fov * Math.PI) / 360);
     orb.position
       .set((pos.x / w - 0.5) * frustum * aspect, (s.horizon - pos.y / h) * frustum, -depth)
       .applyQuaternion(camera.quaternion);

@@ -1,5 +1,5 @@
 import { MathUtils, Vector3 } from 'three';
-import { runPhase, skateLine } from './skateRuns.js';
+import { cues, runPhase, runStart, skateLine } from './skateRuns.js';
 import { createScooterCourse, easeScooter, scooterShots } from './scooterMotion.js';
 import { LAP, STRIDE, operator, trackingTime } from './travelling.js';
 
@@ -97,12 +97,21 @@ function course(t, keys) {
 const bowFocus = new Vector3();
 const scooterFocus = {};
 const scooterViews = [
-  { dollyIn: 80.2, dollyOut: 84.9, panIn: 79.45, panOut: 83.65, panEnd: 89.25,
-    ahead: 5.2, side: 5.7, eye: 4.35, turnRoom: 6.9 },
+  { dollyIn: 80.2, dollyOut: 84.9, lensIn: 81.45, lensOut: 83.8,
+    panIn: 79.45, panOut: 83.65, panEnd: 89.25, ahead: 7.1, side: 7.3, eye: 5.05, turnRoom: 6.9 },
   { dollyIn: 111.05, dollyOut: 114.4, panIn: 109.75, panOut: 116.72, portraitHold: .48,
-    ahead: 6.8, side: 5.25, eye: 4.65, turnRoom: 1.6 },
+    ahead: 8.7, side: 6.85, eye: 5.35, turnRoom: 1.6 },
 ];
 const scooterSamples = [[-.44, 1], [-.22, 4], [0, 6], [.22, 4], [.44, 1]];
+const [spin, railIn, railOut, flip] = cues[0];
+const skateAccents = [spin, { start: railIn.start, end: railOut.end }, flip];
+const scooterLandings = scooterShots.map(({ id, at }) =>
+  scooterCourse.events.find(cue => cue.id === id && cue.at === at).land);
+
+function accent(time, start, end) {
+  return smootherstep(time, start - 0.75, start + 0.12) *
+    (1 - smootherstep(time, end, end + 0.95));
+}
 
 function portLimit(z) {
   const limit = -16.9;
@@ -118,6 +127,10 @@ function scooterView(shot, a, portrait) {
   const view = scooterViews[shot.id];
   const weight = easeScooter((a - shot.inStart) / (view.dollyIn - shot.inStart)) *
     (1 - easeScooter((a - view.dollyOut) / (shot.outEnd - view.dollyOut)));
+  // The first pass has less time to enter and leave. Ease its lens separately.
+  const lens = view.lensIn === undefined ? weight :
+    easeScooter((a - shot.inStart) / (view.lensIn - shot.inStart)) *
+    (1 - easeScooter((a - view.lensOut) / (shot.outEnd - view.lensOut)));
   const panOut = view.panOut + (view.portraitHold ?? 0) * portrait;
   const panEnd = view.panEnd ?? shot.outEnd;
   const follow = handoff((a - shot.inStart) / (view.panIn - shot.inStart)) *
@@ -135,14 +148,19 @@ function scooterView(shot, a, portrait) {
     leadZ += share * boat.vz / 16;
   }
   const turnRoom = view.turnRoom * easeScooter((a - shot.at - 1.1) / 2.45);
+  const attention = accent(a, shot.at, scooterLandings[shot.id]);
+  const lookX = x + leadX * .065;
+  const lookZ = z + leadZ * .065;
+  const lookY = 1.35 + .34 * portrait + .22 * attention;
+  const reach = 1 - .022 * attention;
   return {
-    weight, follow,
-    x: x + view.ahead + 1.65 * portrait,
-    y: view.eye + .84 * portrait,
-    z: portLimit(z - view.side - 1.05 * portrait - turnRoom),
-    lookX: x + leadX * .065,
-    lookZ: z + leadZ * .065,
-    lookY: 1.35 + .34 * portrait,
+    weight, follow, lens,
+    x: mix(lookX, x + view.ahead + 1.65 * portrait, reach),
+    y: mix(lookY, view.eye + .84 * portrait, reach),
+    z: portLimit(mix(lookZ, z - view.side - 1.05 * portrait - turnRoom, reach)),
+    lookX,
+    lookZ,
+    lookY,
   };
 }
 
@@ -187,7 +205,10 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     const x0 = bowFocus.x, z0 = bowFocus.z;
     skateLine(0, time + 0.41, bowFocus);
     const targetX = -(x0 + bowFocus.x) / 2, targetZ = -(z0 + bowFocus.z) / 2;
-    const follow = chase * (0.22 + 0.33 * portrait);
+    const phase = a - runStart;
+    let attention = 0;
+    for (const { start, end } of skateAccents) attention += accent(phase, start, end);
+    const follow = chase * (0.22 + 0.33 * portrait + .045 * attention);
     const stemAir = smooth((a - 93.25) / 1.35) * (1 - smooth((a - 95.3) / 1.75));
     lookX = mix(lookX, targetX, follow) - 0.83 * portrait * stemAir;
     lookZ = mix(lookZ, targetZ, follow * 0.75);
@@ -195,14 +216,24 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     z += 1.5 * portrait * chase;
     fov += 2.6 * portrait * bowClose;
 
-    // Truck aft during the run-up to fit the filmer and rider at the
-    // close-up's existing focal length. Hold the diagonal through the roll-away.
+    // Truck aft during the run-up to fit the filmer and rider.
+    // Hold the diagonal through the roll-away.
     const filming = portrait * smootherstep(a, 96.2, 99.2) * (1 - smootherstep(a, 102.6, 105));
     x += 5.5 * filming;
     y -= 0.35 * filming;
     z -= 0.5 * filming;
     lookX += 0.25 * filming;
+
+    // Pull back along the sightline and open the lens while the bowl is the subject.
+    const wide = smootherstep(a, 89.25, 94) * (1 - smootherstep(a, 104, 107));
+    const distance = 0.23 * wide - .027 * attention;
+    lookY += .15 * attention;
+    x += (x - lookX) * distance;
+    y += (y - lookY) * distance;
+    z += (z - lookZ) * distance;
+    fov += 6 * wide;
   }
+  let formLift = bowClose * (0.025 + 0.15 * portrait);
   const sway = shipMotion(ambient);
   const ride = Math.max(aboard, bowClose);
   const rise = ride * (sway.heave - x * sway.roll + z * sway.pitch);
@@ -214,7 +245,8 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     const shot = scooterShots.find(({ inStart, outEnd }) => a > inStart && a < outEnd);
     if (shot) {
       const scooterFrame = scooterView(shot, a, portrait);
-      const { weight, follow } = scooterFrame;
+      const { weight, follow, lens } = scooterFrame;
+      formLift = Math.max(formLift, (0.015 + 0.025 * portrait) * weight);
       x = mix(x, scooterFrame.x, weight);
       y = mix(y, scooterFrame.y, weight);
       z = mix(z, scooterFrame.z, weight);
@@ -233,7 +265,7 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
       bearing += follow * Math.atan2(Math.sin(offset), Math.cos(offset));
       const aimY = mix(y, scooterFrame.y, anticipate);
       pitch = mix(pitch, Math.atan2(scooterFrame.lookY - aimY, Math.hypot(dx, dz)) + hand.tilt, follow);
-      fov = mix(fov, 49 + .65 * portrait, weight);
+      fov = mix(fov, 55 + .65 * portrait, lens);
     }
   }
   const yaw = bearing - lap * 6 * Math.PI + hand.yaw;
@@ -243,6 +275,7 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
   const coasting = s.cameraX + 69 * Math.sin(Math.PI * along);
   return {
     reveal,
+    formLift: formLift * reveal,
     near: mix(0.95, 0.085, ride),
     cameraX: mix(coasting, shipX + x + hand.x * drift + ride * y * sway.roll, reveal),
     cameraZ: mix(s.cameraZ, lane + z + hand.z * drift - ride * y * sway.pitch, reveal),
