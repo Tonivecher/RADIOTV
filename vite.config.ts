@@ -26,7 +26,16 @@ export default defineConfig({
   }],
   server: {
     port: 5173,
+    watch: { ignored: ['**/server/affiliate-links.json'] },
+    fs: {
+      deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/server/affiliate-links.json'],
+    },
     proxy: {
+      '/go/': {
+        target: 'http://127.0.0.1:4321',
+        headers: process.env.RADIOTV_PREVIEW_API ? { 'x-radiotv-preview': '1' } : {},
+      },
+      '/api/cabins/': 'http://127.0.0.1:4321',
       '/api': {
         target: process.env.RADIOTV_PREVIEW_API || 'http://127.0.0.1:4321',
         changeOrigin: true,

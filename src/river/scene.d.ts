@@ -15,6 +15,8 @@ export interface SceneOptions {
 }
 export interface SceneInput extends SceneOptions, VinylSource {
   preparing?: boolean;
+  lockedCabin: number | null;
+  clean: boolean;
   playing: boolean;
   ch: number;
 }
@@ -30,6 +32,8 @@ export function startScene(
   actions: {
     update: (patch: Partial<SceneOptions>) => void;
     channel: (index: number) => void;
+    cabin: (index: number) => void;
+    activeSoloist: (index: number | null) => void;
     reset: () => void;
     dismiss: () => void;
     editor: () => void;

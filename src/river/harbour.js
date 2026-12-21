@@ -5,7 +5,7 @@ import { createCity } from './city.js';
 import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
-import { sequence, followBooth } from './travelling.js';
+import { sequence, followBooth, cabinCamera } from './travelling.js';
 import { voyage } from './voyage.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
@@ -88,7 +88,7 @@ function lamps(fleet) {
     },
   };
 }
-export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
+export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloist) {
   const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
   renderer.info.autoReset = false;
   const scene = new T.Scene(),
@@ -119,6 +119,26 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     lights = lamps(fleet),
     post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
+  const frameCabin = cabinCamera();
+  const raycaster = new T.Raycaster(), point = new T.Vector2();
+  let pickable = false, active = null, pointer = null, hovered = null;
+  function hitCabin(e) {
+    if (!pickable || ui.clean || ui.lockedCabin != null) return null;
+    const bounds = canvas.getBoundingClientRect();
+    point.set((e.clientX - bounds.left) * 2 / bounds.width - 1, 1 - (e.clientY - bounds.top) * 2 / bounds.height);
+    raycaster.setFromCamera(point, camera);
+    return fleet.hitCabin(raycaster.ray, camera, point);
+  }
+  function hover(e) {
+    pointer = e;
+    const shape = e && fx.hit(e);
+    const next = e && !shape ? hitCabin(e) : null;
+    canvas.classList.toggle('over', !!shape);
+    if (next === hovered) return;
+    canvas.classList.toggle('over-cabin', next !== null);
+    hovered = next;
+    if (ui.reduced) invalidate();
+  }
   const track = new T.Vector3();
   let trackedCar = -1;
   let w = 0,
@@ -148,7 +168,22 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     if (!w || !h || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const s = voyage(run, t, aspect, pan, fx.time, u.waterY.value);
+    const route = voyage(run, t, aspect, pan, fx.time, u.waterY.value);
+    const s = frameCabin(route, ui.lockedCabin ?? null, dt, fx.time, canvas.clientWidth, canvas.clientHeight, ui.reduced);
+    const displacement = clocks.railOffset ?? 0;
+    s.trainX += displacement;
+    s.cameraX += displacement;
+    s.shipX += displacement;
+    pickable = s.visible && s.arrival > 0.2;
+    const portrait = 1 - T.MathUtils.smoothstep(aspect, 0.5, 1.06);
+    s.hovered = hovered;
+    s.signSpread = portrait * s.reveal;
+    s.minSignHeight = (50 - 10 * s.signSpread) / canvas.clientHeight;
+    const soloist = ui.lockedCabin == null && pickable && s.focus > 0.45 && s.reveal < 0.35 ? s.soloist : null;
+    if (active !== soloist) {
+      active = soloist;
+      onSoloist?.(soloist);
+    }
     // Rebase by whole bridge spans and texture periods, outside the camera math.
     const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
     const x = s.cameraX - origin,
@@ -158,7 +193,6 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     u.origin.value = origin;
     u.railSpeed.value = fx.rate * s.cameraSpeed;
     u.carSpeed.value = fx.rate * (s.speed - s.cameraSpeed);
-    const portrait = 1 - T.MathUtils.smoothstep(aspect, 0.5, 1.06);
     advance(ui.reduced ? 10 : dt, fx.time, radio.ch, portrait, fx.skyTime);
     u.arrival.value = s.arrival;
     camera.position.set(x, s.eye, s.cameraZ);
@@ -181,7 +215,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     camera.rotation.set(pitch, yaw, s.roll, 'YXZ');
     camera.near = s.near ?? 0.95;
     camera.fov = s.fov;
-    camera.setViewOffset(w, h, 0, h * (0.5 - s.horizon), w, h);
+    const offsetX = s.offsetX ?? 0, offsetY = s.offsetY ?? 0;
+    camera.setViewOffset(w, h, w * offsetX, h * (0.5 - s.horizon + offsetY), w, h);
     camera.updateMatrixWorld(true);
     bridge.update(x, front, fleet.length, s.close);
     city.update(camera);
@@ -204,7 +239,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
       depth = drift / (1 + 5.2 * s.overpass),
       frustum = 2 * depth * Math.tan((s.fov * Math.PI) / 360);
     orb.position
-      .set((pos.x / w - 0.5) * frustum * aspect, (s.horizon - pos.y / h) * frustum, -depth)
+      .set((pos.x / w - 0.5 + offsetX) * frustum * aspect, (s.horizon - pos.y / h - offsetY) * frustum, -depth)
       .applyQuaternion(camera.quaternion);
     u.orb.value.copy(orb.position).normalize();
     u.strength.value = ui.showForm ? fx.energy : -3.2;
@@ -215,6 +250,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     scooters.renderWake(renderer);
     river.reflect(renderer, camera, w, h, t);
     post.render(scene, camera, s.focus);
+    if (pointer) hover(pointer);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
       firstFrame = true;
       onAsset?.('frame', true);
@@ -224,6 +260,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
   return {
     resize,
     draw,
+    hover,
+    hitCabin,
     move(x) {
       drag = clamp(x / (canvas.clientWidth || 1), -0.4, 0.4);
     },

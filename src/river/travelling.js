@@ -11,8 +11,8 @@ const filmingDistance = 54 * 32;
 const tau = 2 * Math.PI,
   angularSpeed = tau / routeDuration;
 const stride = 32 * 32,
-  cruise = 4,
-  speed = 46.5;
+  cruise = 4;
+export const speed = 46.5;
 const extraTime = extraDistance / speed;
 const filmingTime = filmingDistance / speed;
 export const LAP = routeDuration + extraTime + filmingTime;
@@ -469,4 +469,78 @@ export function followBooth(s, track, aspect, portrait, pan) {
   const screenY = 0.5 - portrait * 0.015;
   const rise = Math.atan2(centre - s.eye, distance) - Math.atan((s.horizon - screenY) * span);
   return { yaw: s.angle + s.focus * correction, pitch: blend(s.pitch, rise, s.focus) };
+}
+
+// Hold the director's shot while the train keeps rolling. Work in the same
+// moving frame on both ends of a cut, including an interrupted return flight.
+export function cabinCamera() {
+  let selected = null, from, last, progress = 1, duration = 1, anchorX, turn = 0;
+  return (route, index, dt, elapsed, width, height, reduced) => {
+    const mobile = width <= 760 && height > 520;
+    const aspect = width / height;
+    if (selected !== index) {
+      from = last ?? route;
+      if (selected === null && progress === 1 && index !== null) {
+        // The scheduled train is a few hundred metres away during the liner shot.
+        anchorX = route.arrival > 0 ? route.trainX : route.cameraX + boothAt(index);
+      }
+      duration = selected === null || index === null ? 1.65 : 1.12;
+      selected = index;
+      progress = 0;
+      turn = 0;
+    }
+    progress = reduced ? 1 : clamp(progress + dt / duration);
+    const k = ease(progress);
+    if (index === null && k === 1) {
+      last = null;
+      return route;
+    }
+    const s = { ...route };
+    if (index !== null) {
+      const yaw = route.shots[index].heading + 0.53 * Math.sin(elapsed * 0.21);
+      const radius = mobile ? 10.2 : 8.6;
+      const offsetX = mobile ? 0 : (Math.min(468, width * 0.45) + 24) / (2 * width);
+      const span = Math.max(mobile ? 12 : 6.7, 6.6 / (aspect * (1 - 2 * offsetX)));
+      Object.assign(s, {
+        trainX: anchorX,
+        cameraX: anchorX - boothAt(index) + Math.sin(yaw) * radius,
+        cameraZ: Math.cos(yaw) * radius,
+        cameraSpeed: route.speed,
+        eye: 5.67 + 0.13 * Math.sin(elapsed * 0.49),
+        angle: yaw, pitch: -0.02, roll: 0,
+        fov: (360 / Math.PI) * Math.atan(span / (2 * radius)),
+        horizon: 0.5, offsetX, offsetY: mobile ? 0.31 : 0,
+        near: 0.95, focus: 1, close: 1, soloist: index, lateral: 0,
+        visible: true, arrival: 1, reveal: 0, overpass: 1,
+      });
+    } else if (!route.arrival) {
+      s.trainX = from.trainX;
+    }
+    if (k < 1) {
+      const arc = 4 * k * (1 - k);
+      const distance = Math.hypot(s.cameraX - from.cameraX, s.cameraZ - from.cameraZ);
+      // Cross the roof above the wire, and turn through the short arc even
+      // when the voyage's accumulated yaw spans several full revolutions.
+      const delta = s.angle - from.angle - turn;
+      turn += Math.atan2(Math.sin(delta), Math.cos(delta));
+      s.angle = from.angle + k * turn;
+      if (from.arrival > 0) s.trainX = blend(from.trainX, s.trainX, k);
+      for (const key of ['cameraX', 'cameraZ', 'cameraSpeed', 'eye', 'pitch', 'roll', 'fov',
+        'horizon', 'offsetX', 'offsetY', 'arrival', 'reveal', 'overpass', 'close']) {
+        s[key] = blend(from[key] ?? 0, s[key] ?? 0, k);
+      }
+      s.visible = true;
+      s.near = blend(from.near ?? 0.95, s.near ?? 0.95, k);
+      s.eye += arc * Math.min(23, distance * 0.43);
+      s.pitch -= arc * Math.min(0.54, distance * 0.035);
+      // Fade the tracking correction to zero before changing dance marks.
+      if (k < 0.5) {
+        s.soloist = from.soloist;
+        s.lateral = from.lateral;
+        s.focus = from.focus * (1 - smooth(2 * k));
+      } else s.focus *= smooth(2 * k - 1);
+    }
+    last = { ...s };
+    return s;
+  };
 }

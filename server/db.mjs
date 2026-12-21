@@ -44,6 +44,17 @@ db.exec(`
   PRAGMA synchronous = NORMAL;
   PRAGMA foreign_keys = ON;
 
+  CREATE TABLE IF NOT EXISTS cabin_clicks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL,
+    cabin INTEGER,
+    step TEXT,
+    locale TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_cabin_clicks_slug ON cabin_clicks(slug);
+  CREATE INDEX IF NOT EXISTS idx_cabin_clicks_cabin ON cabin_clicks(cabin);
+
   CREATE TABLE IF NOT EXISTS sets (
     id TEXT PRIMARY KEY,
     seq_num INTEGER NOT NULL UNIQUE,
@@ -127,6 +138,20 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_chat_reactions_msg ON chat_reactions(message_id);
 `);
+
+const insertClick = db.prepare(
+  'INSERT INTO cabin_clicks (slug, cabin, step, locale, created_at) VALUES (?, ?, ?, ?, ?)'
+);
+export function recordCabinClick(slug, { cabin, step, locale }) {
+  insertClick.run(slug, cabin, step, locale, Date.now());
+}
+
+export function cabinStats() {
+  return db.prepare(`
+    SELECT cabin, slug, COUNT(*) AS clicks FROM cabin_clicks
+    GROUP BY cabin, slug ORDER BY cabin, slug
+  `).all();
+}
 
 /**
  * Normalizes a filename for deduplication by stripping track index prefixes (e.g. "01. ", "31. ").
