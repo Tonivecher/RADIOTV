@@ -29,13 +29,31 @@ const metal = 1,
   mixer = 12,
   wetPaint = 13,
   hullGlass = 14,
-  portGlass = 15;
+  portGlass = 15,
+  portMetal = 16,
+  portSeal = 17;
 const pi = Math.PI;
 const bulb = new T.SphereGeometry(1, 8, 6);
 const platter = new T.CylinderGeometry(1, 1, 1, 48);
 const shoulder = new T.CylinderGeometry(0.42, 1, 1, 12);
 const barrel = new T.CylinderGeometry(1, 1, 1, 12),
   globe = new T.SphereGeometry(1, 20, 12);
+const portCircle = Array.from({ length: 64 }, (_, i) => {
+  const angle = (2 * pi * i) / 64;
+  return [Math.cos(angle), Math.sin(angle)];
+});
+const windowCorners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+// Radial inset and depth of the rolled metal lip and its dark reveal and seal.
+const portMetalProfile = [[0, 0], [0.012, 0.005], [0.042, 0.034], [0.051, 0.085]];
+const portSealProfile = [[0.051, 0.085], [0.051, 0.12], [0.062, 0.136]];
+
+function shipVertex(b, point, normal, color, kind, uv) {
+  b.pos.push(...point);
+  b.norm.push(...normal);
+  b.rgb.push((color >> 16) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255);
+  b.kind.push(kind);
+  b.uv.push(...uv);
+}
 
 // Each pane carries its own UVs so the cabin behind it can shift with the view.
 export function shipQuad(
@@ -56,13 +74,8 @@ export function shipQuad(
   const f = v.map((value, i) => value - a[i]);
   const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
   const length = Math.hypot(...n);
-  for (let i = 0; i < 4; i++) {
-    b.pos.push(...points[i]);
-    b.norm.push(n[0] / length, n[1] / length, n[2] / length);
-    b.rgb.push((color >> 16) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255);
-    b.kind.push(kind);
-    b.uv.push(...uvs[i]);
-  }
+  const normal = n.map((value) => value / length);
+  for (let i = 0; i < 4; i++) shipVertex(b, points[i], normal, color, kind, uvs[i]);
   b.index.push(start, start + 1, start + 2, start, start + 2, start + 3);
 }
 
@@ -186,7 +199,8 @@ function promenade(b, path, y, height = 1.03, closed = true) {
 
 // Cut the apertures into the side skin. The inner rim and glass are below
 // the plane of the hull and share the same flare as the surrounding plate.
-function hullWindows(b, lower, upper, cutEdges) {
+function hullWindows(b, lower, upper, cutEdges, panes) {
+  const flare = 1.07 / 3.09;
   for (const start of cutEdges) {
     const end = (start + 1) % lower.length;
     const side = Math.sign(lower[start][1]);
@@ -203,6 +217,8 @@ function hullWindows(b, lower, upper, cutEdges) {
       const outward = side > 0 ? points : [points[1], points[0], points[3], points[2]];
       shipQuad(b, outward, c, k);
     };
+    const triangle = (a, u, v) => b.index.push(a, side > 0 ? u : v, side > 0 ? v : u);
+    const skinNormal = [0, -flare, side].map((value) => value / Math.hypot(1, flare));
     const clampToSide = (x, y) => T.MathUtils.clamp(x, edge(aft, y) + 0.018, edge(fore, y) - 0.018);
     const gap = (l, r, bottom, top) => {
       const left = (y) => (l === null ? edge(aft, y) : clampToSide(l, y));
@@ -224,6 +240,51 @@ function hullWindows(b, lower, upper, cutEdges) {
         quad([outer[i], outer[j], inner[j], inner[i]], c, k, [start, start, end, end]);
       }
     };
+    const roundPort = (x, y, rx, ry, cell, tint) => {
+      const count = portCircle.length;
+      const ring = (reduce, depth, color, kind, dr = 1, dz = 0, profileV = 0) => {
+        const start = b.kind.length;
+        for (const [u, v] of portCircle) {
+          const a = rx - reduce, h = ry - reduce;
+          // Cross the angular and profile tangents, including the flare of the plate.
+          const n = [-h * u * dz, -a * v * dz, side * dr * (h * u * u + a * v * v)];
+          n[1] -= side * flare * n[2];
+          const length = Math.hypot(...n);
+          const uv = kind === portGlass ? [0.5 + side * u * 0.5, 0.5 + v * 0.5] : [0, profileV];
+          shipVertex(b, point([x + a * u, y + h * v], depth), n.map((axis) => axis / length), color, kind, uv);
+        }
+        return start;
+      };
+      const portEdge = ring(0, 0, navy, wetPaint);
+      for (const corner of cell) shipVertex(b, point(corner), skinNormal, navy, wetPaint, [0, 0]);
+      const contour = cell.map(([u, v]) => new T.Vector2(u, v));
+      const aperture = portCircle.map(([u, v]) => new T.Vector2(x + rx * u, y + ry * v));
+      const skinIndex = (i) => portEdge + (i < cell.length ? count + i : i - cell.length);
+      for (const face of T.ShapeUtils.triangulateShape(contour, [aperture])) triangle(...face.map(skinIndex));
+      for (const [profile, color, kind] of [[portMetalProfile, 0x7d7770, portMetal], [portSealProfile, black, portSeal]]) {
+        let previous;
+        for (let i = 0; i < profile.length; i++) {
+          const [reduce, depth] = profile[i];
+          const before = profile[Math.max(i - 1, 0)];
+          const after = profile[Math.min(i + 1, profile.length - 1)];
+          const current = ring(reduce, depth, color, kind, after[0] - before[0], after[1] - before[1], i / (profile.length - 1));
+          if (previous !== undefined) {
+            for (let k = 0; k < count; k++) {
+              const j = (k + 1) % count;
+              triangle(previous + k, previous + j, current + j);
+              triangle(previous + k, current + j, current + k);
+            }
+          }
+          previous = current;
+        }
+      }
+      const [reduce, depth] = portSealProfile.at(-1);
+      const pane = ring(reduce, depth, tint, portGlass);
+      const centre = b.kind.length;
+      shipVertex(b, point([x, y], depth), skinNormal, tint, portGlass, [0.5, 0.5]);
+      for (let k = 0; k < count; k++) triangle(centre, pane + k, pane + ((k + 1) % count));
+      return pane;
+    };
     const deckRow = (bottom, top, start, step, count, radii, circular) => {
       let left = null;
       for (let i = 0; i < count; i++) {
@@ -232,40 +293,24 @@ function hullWindows(b, lower, upper, cutEdges) {
         const [rx, ry] = radii;
         const halfCell = step * 0.5 - 0.018;
         gap(left, x - halfCell, bottom, top);
-        const outer = [],
-          bezel = [],
-          glassEdge = [];
-        const shape = circular
-          ? Array.from({ length: 16 }, (_, j) => [Math.cos((j * pi) / 8), Math.sin((j * pi) / 8)])
-          : [
-              [-1, -1],
-              [1, -1],
-              [1, 1],
-              [-1, 1],
-            ];
-        for (const [u, v] of shape) {
-          const square = Math.max(Math.abs(u), Math.abs(v));
-          const height = y + ((top - bottom) * 0.5 * v) / square;
-          outer.push([clampToSide(x + (halfCell * u) / square, height), height]);
-          bezel.push([x + rx * u, y + ry * v]);
-          glassEdge.push([x + (rx - 0.062) * u, y + (ry - 0.062) * v]);
-        }
-        rim(outer, bezel, 0, 0, navy, wetPaint);
-        rim(bezel, glassEdge, 0, 0.085, circular ? 0x94846f : 0x5c6e78, metal);
-        const inset = circular ? 0.136 : 0.21;
-        rim(glassEdge, glassEdge, 0.085, inset, black, 0);
+        const outer = windowCorners.map(([u, v]) => {
+          const height = v > 0 ? top : bottom;
+          return [clampToSide(x + halfCell * u, height), height];
+        });
         const tint = i % 7 === 0 ? 0x102738 : i % 4 === 1 ? 0x526275 : 0x394c5d;
+        let startVertex;
         if (circular) {
-          for (let j = 0; j < glassEdge.length; j += 2)
-            quad(
-              [[x, y], glassEdge[j], glassEdge[j + 1], glassEdge[(j + 2) % 16]],
-              tint,
-              portGlass,
-              [inset, inset, inset, inset]
-            );
+          startVertex = roundPort(x, y, rx, ry, outer, tint);
         } else {
-          quad(glassEdge, tint, hullGlass, [inset, inset, inset, inset]);
+          const bezel = windowCorners.map(([u, v]) => [x + rx * u, y + ry * v]);
+          const glassEdge = windowCorners.map(([u, v]) => [x + (rx - 0.062) * u, y + (ry - 0.062) * v]);
+          rim(outer, bezel, 0, 0, navy, wetPaint);
+          rim(bezel, glassEdge, 0, 0.085, 0x5c6e78, metal);
+          rim(glassEdge, glassEdge, 0.085, 0.21, black, 0);
+          startVertex = b.kind.length;
+          quad(glassEdge, tint, hullGlass, [0.21, 0.21, 0.21, 0.21]);
         }
+        panes.push([startVertex, b.kind.length, panes.length + 1]);
         left = x + halfCell;
       }
       gap(left, null, bottom, top);
@@ -316,7 +361,7 @@ function boardingPlatform(b) {
   }
 }
 
-function hull(b) {
+function hull(b, panes) {
   const ribs = [
     [...linerBelowWater, 0x293740],
     [...linerAtWater, navy],
@@ -351,7 +396,7 @@ function hull(b) {
         false,
         cutEdges
       );
-      if (cutEdges.length) hullWindows(b, last, edge, cutEdges);
+      if (cutEdges.length) hullWindows(b, last, edge, cutEdges, panes);
     }
     last = edge;
   }
@@ -933,10 +978,16 @@ function aftTerrace(b) {
 export function buildLiner() {
   const outer = new Batch(),
     detail = new Batch();
-  hull(outer);
+  const panes = [];
+  hull(outer, panes);
   terraces(outer);
   lounges(detail);
   soundStage(detail);
   aftTerrace(detail);
-  return [outer.geometry(), detail.geometry()];
+  const shell = outer.geometry();
+  // Zero keeps the bow portholes and all other surfaces on their existing materials.
+  const cabins = new Float32Array(shell.attributes.position.count);
+  for (const [first, end, id] of panes) cabins.fill(id, first, end);
+  shell.setAttribute('cabinId', new T.BufferAttribute(cabins, 1));
+  return [shell, detail.geometry()];
 }

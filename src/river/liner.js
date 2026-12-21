@@ -10,12 +10,15 @@ import { wetHullPaint } from './shipWater.js';
 const vertex = `
   attribute vec3 base;
   attribute float kind;
+  attribute float cabinId;
   varying vec3 paint,N,P,local;
   varying float type;
+  flat varying float roomId;
   varying vec2 surfaceUV;
   void main(){
     paint=base;
     type=kind;
+    roomId=cabinId;
     local=position;
     surfaceUV=uv;
     P=(modelMatrix*vec4(position,1.)).xyz;
@@ -25,6 +28,7 @@ const vertex = `
 const fragment = `
   varying vec3 paint,N,P,local;
   varying float type;
+  flat varying float roomId;
   varying vec2 surfaceUV;
   uniform vec3 haze,zenith,sun,warm,disc,bands;
   uniform float night,lamps,time,waterY;
@@ -41,6 +45,66 @@ const fragment = `
   const vec3 blue=vec3(.17,.75,.91);
   ${deckGlazing}
   ${wetHullPaint}
+  float cabinBox(vec2 p,vec2 centre,vec2 halfSize,float blur){
+    vec2 d=abs(p-centre)-halfSize;
+    return 1.-smoothstep(-blur,blur,max(d.x,d.y));
+  }
+  vec3 portReflection(vec3 r,float ripples){
+    float wave=sin(local.x*.44+r.x*4.+r.y*8.-time*.72);
+    float waterline=r.y+wave*.026*ripples;
+    float bank=smoothstep(-.86,-.25,waterline);
+    vec3 water=mix(vec3(.026,.054,.084)*(1.-.55*night),haze*.46,bank);
+    water+=haze*(.035+.035*wave)*ripples;
+    vec3 sky=mix(haze,zenith,smoothstep(-.08,.64,waterline));
+    return mix(water,sky,smoothstep(-.34,.16,waterline));
+  }
+  vec3 cabinGlass(vec2 pane,vec3 n,vec3 v,vec3 tint,float id,bool roundPort){
+    vec3 horizontal=normalize(cross(vec3(0.,1.,0.),n));
+    vec3 vertical=cross(n,horizontal);
+    float facing=max(0.,dot(n,v));
+    float fresnel=pow(1.-facing,3.);
+    vec2 view=vec2(dot(horizontal,v),dot(vertical,v));
+    float detail=1.-smoothstep(.06,.23,max(fwidth(pane.x),fwidth(pane.y)));
+    float arrangement=noise1(id+19.);
+    float power=lamps*(.10+.90*smoothstep(.22,.82,noise1(id+5.)));
+    vec3 lamp=mix(vec3(.83,.56,.34),vec3(.94,.77,.55),arrangement);
+    vec2 shift=view/max(.42,facing);
+    vec2 paneOffset=pane*2.-1.;
+    vec3 glassNormal=normalize(n+(horizontal*paneOffset.x+vertical*paneOffset.y)*(roundPort?.13:.018));
+    vec3 r=reflect(-v,glassNormal);
+    vec3 reflection=portReflection(r,detail);
+    float glint=pow(max(0.,dot(r,sun)),24.);
+    reflection+=warm*glint*.14*(1.-.58*night);
+    if(roundPort){
+      vec2 back=paneOffset-shift*.30;
+      float recess=1.-smoothstep(.38,1.20,length(back));
+      float spill=1.-smoothstep(.12,1.35,length(back-vec2(arrangement-.50,.45)));
+      vec3 room=tint*(.12+.09*recess)+lamp*power*(.028+.15*spill)*recess;
+      float edge=smoothstep(.83,1.,length(paneOffset));
+      return (room+reflection*(.43+.46*fresnel)*vec3(.82,.99,1.10))*(1.-.18*edge*detail);
+    }
+    // Sample the lining, furniture and back wall at their own depths.
+    vec2 lining=pane-shift*vec2(.09,.15);
+    vec2 back=pane-shift*vec2(.19,.35);
+    float mirror=step(.49,arrangement);
+    lining.x=mix(lining.x,1.-lining.x,mirror);
+    back.x=mix(back.x,1.-back.x,mirror);
+    float wall=smoothstep(.06,.32,back.y)*(1.-.58*smoothstep(.77,1.01,back.y));
+    float curtain=1.-smoothstep(.17,.24,lining.x-.44*arrangement*arrangement);
+    float fold=smoothstep(.01,.19,lining.x)*(.68+.32*cos(lining.x*24.));
+    float chair=cabinBox(lining,vec2(.59+.19*arrangement,.22),vec2(.14,.20),.026);
+    float bench=cabinBox(lining,vec2(.58,.14),vec2(.30,.14),.026);
+    float furniture=mix(chair,bench,smoothstep(.41,.70,arrangement));
+    vec2 fixture=vec2(.35+.37*arrangement,.61+.13*noise1(id+31.));
+    float pool=1.-smoothstep(.04,.48,length((back-fixture)*vec2(1.24,1.)));
+    float shade=cabinBox(back,fixture,vec2(.04+.016*arrangement,.048),.015);
+    vec3 room=tint*(.15+.31*wall)+lamp*power*(.13*wall+.34*pool);
+    vec3 fabric=mix(vec3(.18,.12,.10),vec3(.12,.16,.17),arrangement);
+    room=mix(room,room*.38+fabric*(.27+.35*power),furniture*detail*.91);
+    room+=lamp*power*.28*shade*detail;
+    room=mix(room,room*.30+fabric*(.14+.36*fold)*(.57+.43*power),curtain*detail*.91);
+    return room*(1.-.54*fresnel)+reflection*(.25+.46*fresnel);
+  }
   void main(){
     vec3 n=normalize(N), eye=cameraPosition-P, v=normalize(eye);
     vec3 r=reflect(-v,n);
@@ -134,11 +198,18 @@ const fragment = `
       c+=mix(hue,brass,.5+.48*sin(theta-t))*(rule(d,.036)+.7*rule(d+.17,.019)+.18*rule(d-.31,.026));
       c+=hue*.12*pow(.5+.5*cos(d*19.),3.);
       c*=.87+.13*cos(uv.y*118.);
+    }else if(type>16.5){
+      float lip=smoothstep(.51,.89,surfaceUV.y);
+      c=paint*(.29+.15*direct)+sky*(.035+.045*lip)*(.32+.68*fresnel);
+    }else if(type>15.5){
+      vec3 env=portReflection(r,0.);
+      c=paint*(.22+.16*direct)+env*(.28+.32*fresnel);
+      c+=warm*(.06*pow(max(0.,dot(r,sun)),22.)+.033*lamps);
+    }else if(roomId>0.){
+      c=cabinGlass(surfaceUV,n,v,paint,roomId,type>14.5);
     }else if(type>14.5){
       float glow=.24+.36*noise1(floor(local.x*.326+local.y));
       c=paint*.37+sky*(.25+.53*fresnel)+warm*sunspot*.61+brass*lamps*glow*.44;
-    }else if(type>13.5){
-      c=deckGlass(surfaceUV,P,n,v,paint,smoothstep(.062,.35,paint.r),0.);
     }else if(type>12.5){
       vec2 wet=wetHull(local,P.y-waterY,39.6,1.);
       float strake=rule(local.y-.39,.025)+.45*rule(local.y-1.11,.018);
@@ -335,6 +406,7 @@ export function cruiseLiner(scene, light, invalidate) {
     fragmentShader: fragment,
     uniforms,
   });
+  material.defaultAttributeValues.cabinId = [0];
   const [outer, detail] = buildLiner();
   const hull = new T.Mesh(outer, material),
     deck = new T.Mesh(detail, material),

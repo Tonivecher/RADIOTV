@@ -82,6 +82,100 @@ test('liner panes face outward and both sides of the hull have open recesses', (
   }
 });
 
+test('all hull cabins have one light state, continuous pane UVs and closed recesses', () => {
+  const [outer, detail] = buildLiner();
+  const material = new T.MeshBasicMaterial();
+  try {
+    const { position, normal, kind, uv, cabinId } = outer.attributes;
+    const panes = new Map();
+    let bowVertices = 0;
+    for (let i = 0; i < position.count; i++) {
+      const id = cabinId.getX(i);
+      const type = kind.getX(i);
+      if (id === 0) {
+        assert.notEqual(type, 14);
+        if (type === 15) {
+          assert.ok(position.getY(i) > 2.5, 'only the separate bow portholes use the legacy state');
+          bowVertices++;
+        }
+        continue;
+      }
+      assert.ok(type === 14 || type === 15);
+      if (!panes.has(id)) panes.set(id, []);
+      panes.get(id).push(i);
+    }
+    assert.ok(bowVertices > 0);
+    assert.equal(panes.size, 80);
+
+    const a = new T.Vector3(), b = new T.Vector3(), c = new T.Vector3(), n = new T.Vector3();
+    const indices = outer.index.array;
+    for (let i = 0; i < indices.length; i += 3) {
+      const [j, k, l] = indices.subarray(i, i + 3);
+      const id = cabinId.getX(j);
+      assert.equal(cabinId.getX(k), id);
+      assert.equal(cabinId.getX(l), id);
+      const type = kind.getX(j);
+      if (!id && type !== 16 && type !== 17) continue;
+      a.fromBufferAttribute(position, j);
+      b.fromBufferAttribute(position, k).sub(a);
+      c.fromBufferAttribute(position, l).sub(a);
+      b.cross(c);
+      for (const vertex of [j, k, l]) {
+        n.fromBufferAttribute(normal, vertex);
+        assert.ok(b.dot(n) > 0, 'glass, metal and seal normals match the winding');
+        assert.ok(Math.abs(n.lengthSq() - 1) < 1e-6);
+      }
+    }
+
+    const mesh = new T.Mesh(outer, material);
+    const ray = new T.Raycaster();
+    const seen = new Set();
+    const trace = (x, y, side) => {
+      ray.set(new T.Vector3(x, y, side * 12), new T.Vector3(0, 0, -side));
+      return ray.intersectObject(mesh)[0];
+    };
+    const beam = (y) => T.MathUtils.lerp(8.72, 9.79, (y - 1.01) / 3.09);
+    for (const side of [-1, 1]) for (const round of [true, false]) {
+      const [start, step, y, count, rx, ry, depth, type] = round
+        ? [-29, 3.06, 1.515, 16, 0.219, 0.208, 0.136, 15]
+        : [-30.25, 2.105, 2.85, 24, 0.735, 0.349, 0.21, 14];
+      for (let i = 0; i < count; i++) {
+        const x = start + step * i;
+        const hit = trace(x, y, side);
+        const id = cabinId.getX(hit.face.a);
+        assert.ok(panes.has(id) && !seen.has(id));
+        seen.add(id);
+        assert.equal(kind.getX(hit.face.a), type);
+        assert.ok(Math.abs(hit.point.z - side * (beam(y) - depth)) < 1e-5);
+        const vertices = panes.get(id);
+        assert.equal(vertices.length, round ? 65 : 4);
+        const points = new Set();
+        for (const j of vertices) {
+          a.fromBufferAttribute(position, j);
+          const u = (a.x - x) / rx, v = (a.y - y) / ry;
+          assert.ok(Math.abs(a.z - side * (beam(a.y) - depth)) < 1e-5);
+          assert.ok(side * normal.getZ(j) > 0.9);
+          assert.ok(Math.abs(uv.getX(j) - (0.5 + side * u * 0.5)) < 1e-5);
+          assert.ok(Math.abs(uv.getY(j) - (0.5 + v * 0.5)) < 1e-5);
+          points.add(a.toArray().join(','));
+        }
+        assert.equal(points.size, vertices.length, 'adjacent sectors share indexed vertices');
+        if (!round) continue;
+        for (const [radius, expected] of [[0.209, 15], [0.225, 17], [0.249, 16], [0.287, 13]]) {
+          const insetHit = trace(x + radius, y + 0.009, side);
+          assert.equal(kind.getX(insetHit.face.a), expected, 'glass meets seal, metal and hull skin');
+        }
+      }
+    }
+    assert.equal(seen.size, panes.size);
+    assert.deepEqual(outer.groups, []);
+  } finally {
+    outer.dispose();
+    detail.dispose();
+    material.dispose();
+  }
+});
+
 test('passing boat glazing and rebased wakes retain their contracts', () => {
   const scene = new T.Scene();
   const { u } = illumination(0);
