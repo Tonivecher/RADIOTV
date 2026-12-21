@@ -6,6 +6,7 @@ import { lane, scooterCourse, voyagePeriod } from './voyage.js';
 
 const { clamp, lerp, smootherstep } = MathUtils;
 const tau = 2 * Math.PI;
+const up = new Vector3(0, 1, 0);
 const angle = (theta) => Math.atan2(Math.sin(theta), Math.cos(theta));
 const ease = (u) => smootherstep(u, 0, 1);
 const envelope = (t, start, full, fade, end) => ease((t - start) / (full - start)) * ease((end - t) / (end - fade));
@@ -113,7 +114,7 @@ export function passengerReactions() {
     },
     visit(time, state) {
       const t = localTime(time);
-      state.phone = state.phoneGrip = state.phoneReach = 0;
+      state.phone = state.phoneReady = state.phonePressure = 0;
       const outward = t < turnHome;
       const moving = (t > walkStart && t < walkEnd) || (t > returnStart && t < returnEnd);
       const walkingIn = t < returnStart;
@@ -154,21 +155,27 @@ export function passengerReactions() {
       state.hipY = undefined;
       state.look = 0.083 * Math.sin(time * 1.45 + foredeckGuest.id);
       if (!outward || t < walkEnd) return state;
-      const rider = skate(time - 0.12, skaters[0]);
-      const gaze = envelope(t, walkEnd + 0.25, takeoff - 0.8, landing + 0.74, turnHome);
+      // The photographer turns to the run-up before raising the already
+      // held phone, then follows the roll-away while lowering it.
+      const rider = skate(time - 0.045, skaters[0]);
+      const gaze = envelope(t, walkEnd + 0.20, takeoff - 0.92, landing + 0.74, turnHome);
       const dx = rider.x - state.x, dz = rider.z - state.z;
       const facing = angle(Math.atan2(dx, dz) - state.yaw);
       state.look = lerp(state.look, 1.16 * Math.tanh(facing / 0.94), gaze);
-      const shot = envelope(t, takeoff - 1.32, takeoff - 0.19, landing + 0.11, landing + 1.08);
+      const shot = envelope(t, takeoff - 1.36, takeoff - 0.23, landing + 0.11, landing + 1.08);
       state.phone = shot;
-      state.phoneReach = envelope(t, takeoff - 1.83, takeoff - 1.25, landing + 0.97, landing + 1.71);
-      state.phoneGrip = envelope(t, takeoff - 1.47, takeoff - 1.24, landing + 1.03, landing + 1.31);
+      state.phoneReady = envelope(t, takeoff - 1.75, takeoff - 1.25, landing + 0.89, landing + 1.71);
+      state.phonePressure = 0.28 * state.phoneReady + 0.60 * shot +
+        0.12 * envelope(t, takeoff - 0.15, takeoff + 0.07, landing, landing + 0.33);
       state.phoneAim = 1.13 * Math.tanh(facing / 0.89);
-      state.phoneTilt = Math.atan2(0.9 + rider.y - 6.62, Math.hypot(dx, dz));
+      const target = state.phoneTarget ??= new Vector3();
+      target.set(dx, rider.y + 0.90 - state.y, dz).applyAxisAngle(up, -state.yaw)
+        .multiplyScalar(1 / foredeckGuest.scale);
+      state.phoneTilt = Math.atan2(rider.y + 0.90 - 6.62, Math.hypot(dx, dz));
       const cheer = envelope(t, landing + 0.21, landing + 0.58, landing + 0.88, landing + 1.7);
       state.hand = -0.66 * cheer;
       state.open = 0.42 * cheer;
-      state.nod = gaze * (0.13 - 0.31 * cheer);
+      state.nod = gaze * (0.11 - 0.49 * state.phoneTilt - 0.31 * cheer);
       state.lean = 0.04 * shot - 0.075 * cheer;
       state.activity = 'photo';
       return state;

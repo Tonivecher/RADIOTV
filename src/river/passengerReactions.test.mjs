@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Group, Matrix4, Quaternion, Vector3 } from 'three';
+import { Box3, Group, MathUtils, Matrix4, Quaternion, Triangle, Vector3 } from 'three';
 import { illumination } from './illumination.js';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPhone } from './passengerPhone.js';
@@ -16,6 +16,7 @@ import { lane, scooterCourse, voyagePeriod } from './voyage.js';
 const up = new Vector3(0, 1, 0);
 const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 const buildRig = () => Array.from({ length: 16 }, () => new Matrix4());
+const closeTo = (actual, expected, tolerance) => assert(Math.abs(actual - expected) < tolerance, `${actual} ≈ ${expected}`);
 
 test('one stair passenger waits off the treads to follow and wave at the real scooter', () => {
   const walk = passengerWalk(voyagePeriod, true, { boardingPause, foredeckId: foredeckGuest.id });
@@ -121,7 +122,7 @@ test('photo pose tracks the flip, holds articulated contact, and clears both the
   assert(walking > 575 && shots > 115 && response > 48);
 });
 
-test('the photographer keeps an aligned wrist from pocket to shot and back', () => {
+test('the photographer raises and lowers a rigid phone and tracks the live flip', () => {
   const reactions = passengerReactions(), pose = passengerPoser(), rig = buildRig();
   const phone = passengerPhone(), skate = skateSample();
   const radians = (degrees) => degrees * Math.PI / 180;
@@ -141,7 +142,9 @@ test('the photographer keeps an aligned wrist from pocket to shot and back', () 
   lens.divideScalar(vertices);
 
   const state = {}, guest = foredeckGuest;
-  let previous, lifting = 0, tucking = 0, aimSamples = 0;
+  const [lengthA, lengthB] = [0, 2].map(i => new Vector3().fromBufferAttribute(position, i));
+  closeTo(lengthA.distanceTo(lengthB), 0.162, 1e-6);
+  let previous, lifting = 0, lowering = 0, aimSamples = 0, airborne = 0;
   for (let i = 0; i <= 540; i++) {
     const time = 97.5 + i / 120;
     reactions.visit(time, state);
@@ -151,31 +154,43 @@ test('the photographer keeps an aligned wrist from pocket to shot and back', () 
     const wrist = new Quaternion().setFromRotationMatrix(rig[12]);
     const forearm = new Quaternion().setFromRotationMatrix(rig[11]);
     assert(palm.angleTo(lower) < radians(30), `wrist alignment at ${time}`);
+    phone.update(rig[12]);
+    const matrix = phone.mesh.matrix;
+    assert(phone.mesh.visible && matrix.equals(rig[12]));
+    const inShip = (v) => v.clone().applyMatrix4(matrix).multiplyScalar(guest.scale)
+      .applyAxisAngle(up, state.yaw).add(state);
+    const a = inShip(lengthA), b = inShip(lengthB);
+    const center = a.clone().lerp(b, 0.5);
+    closeTo(a.distanceTo(b), 0.17172, 1e-6);
     if (previous) {
       assert(wrist.angleTo(previous.wrist) < radians(2.4), `wrist rotation at ${time}`);
       assert(forearm.angleTo(previous.forearm) < radians(2.4), `forearm rotation at ${time}`);
       assert(Math.abs(flex - previous.flex) < radians(1.5), `elbow flex at ${time}`);
+      assert(center.distanceTo(previous.center) < 0.022, `phone travel at ${time}`);
+      if (center.y > previous.center.y + 0.002 && time < 99) lifting++;
+      if (center.y < previous.center.y - 0.002 && time > 100.40) lowering++;
     }
-    previous = { wrist, forearm, flex };
-    phone.update(rig[12], state.phoneGrip);
-    assert.equal(phone.mesh.visible, state.phoneGrip > 0);
-    if (state.phoneGrip > 0 && state.phoneGrip < 1) {
-      const pivot = new Vector3(0, -0.08, 0);
-      assert(pivot.clone().applyMatrix4(phone.mesh.matrix).distanceTo(pivot.applyMatrix4(rig[12])) < 1e-7);
-      if (time < 99) lifting++;
-      if (time > 101) tucking++;
-    }
-    if (state.phoneGrip > 0.95) assert(flex > radians(15));
+    previous = { wrist, forearm, flex, center };
+    if (state.phoneReady > 0.95) assert(flex > radians(15));
     if (state.phone < 0.99) continue;
     const optical = lensDirection.clone().transformDirection(phone.mesh.matrix).applyAxisAngle(up, state.yaw);
-    const origin = lens.clone().applyMatrix4(phone.mesh.matrix).multiplyScalar(guest.scale)
-      .applyAxisAngle(up, state.yaw).add(state);
+    const origin = inShip(lens);
     const rider = skate(time - 0.12, skaters[0]);
     const target = new Vector3(rider.x, rider.y + 0.90, rider.z).sub(origin);
     assert(optical.angleTo(target) < radians(16), `phone lens at ${time}`);
     aimSamples++;
+    const live = skate(time, skaters[0]);
+    if (live.trick === 'flip' && live.flight > 0) {
+      const actual = new Vector3(live.x, live.y + 0.90, live.z);
+      assert(optical.angleTo(actual.clone().sub(origin)) < radians(12), `live target at ${time}`);
+      const head = new Vector3(0, 0, 1).transformDirection(rig[2]).applyAxisAngle(up, state.yaw);
+      const eye = new Vector3(0, 0.035, 0.12).applyMatrix4(rig[2]).multiplyScalar(guest.scale)
+        .applyAxisAngle(up, state.yaw).add(state);
+      assert(head.angleTo(actual.sub(eye)) < radians(28), `gaze at ${time}`);
+      airborne++;
+    }
   }
-  assert(lifting > 20 && tucking > 25 && aimSamples > 115);
+  assert(lifting > 40 && lowering > 40 && aimSamples > 115 && airborne >= 88);
   phone.dispose();
 });
 
@@ -194,28 +209,20 @@ test('live passenger props remain in the grip through pause, seeking and later v
   const frame = (entry, t, view = 1) => {
     const { cast, actor, watcher, phone } = entry;
     cast.update(t, 6, 2, 84 + 12 * view, true);
-    const wrist = actor.material.uniforms.rig.value[12];
-    if (phone.visible && t > 99.3 && t < 100.8) {
-      assert(phone.matrix.elements.every((v, i) => Math.abs(v - wrist.elements[i]) < 1e-8));
-      const geometry = phone.geometry;
-      geometry.computeBoundingBox();
-      const bounds = geometry.boundingBox;
-      // The short edge crosses the knuckle line at y=-.089. The palm
-      // side of the phone meets the right hand's inner surface.
-      assert(bounds.min.y < -0.089 && bounds.max.y > -0.089);
-      assert(Math.abs(bounds.max.x + 0.015) < 0.002);
-    }
+    const { rig, digitRig } = actor.material.uniforms;
+    assert(phone.visible && phone.matrix.equals(rig.value[12]));
     const row = (mesh) => [...mesh.position, mesh.rotation.y,
       ...mesh.material.uniforms.rig.value.flatMap(m => m.elements)];
-    return [phone.visible, ...phone.matrix.elements, ...row(actor), ...row(watcher)];
+    return [phone.visible, ...phone.matrix.elements, ...row(actor), ...row(watcher),
+      ...digitRig.value.slice(10).flatMap(matrix => matrix.elements)];
   };
   const photo = frame(instance, 99.85);
   assert(photo[0]);
   assert.deepEqual(frame(instance, 99.85, -1), photo);
   instance.cast.update(101, 0, 0, 0, false);
-  assert.equal(frame(instance, 101.8)[0], false);
+  assert(frame(instance, 101.8)[0]);
   assert.deepEqual(frame(instance, 99.85), photo);
-  for (const lap of [1, 2, 4]) {
+  for (const lap of [1, 2, 4, 50]) {
     const later = frame(instance, 99.85 + lap * voyagePeriod);
     assert(later[0] && later.slice(1, 13).every((v, i) => Math.abs(v - photo[i + 1]) < 0.07));
     const state = passengerReactions().visit(99.85 + lap * voyagePeriod, {});
@@ -232,4 +239,109 @@ test('live passenger props remain in the grip through pause, seeking and later v
   const fresh = mount();
   assert.deepEqual(frame(fresh, 99.85), photo);
   fresh.cast.dispose();
+});
+
+function photographerSurface(actor) {
+  const { position, joint, armSurface, digitSkin } = actor.geometry.attributes;
+  const { rig, digitRig } = actor.material.uniforms;
+  const vertices = new Map(), groups = Array.from({ length: 7 }, () => []);
+  const index = actor.geometry.index.array;
+  for (let i = 0; i < index.length; i += 3) {
+    const ids = [index[i], index[i + 1], index[i + 2]];
+    const finger = ids.map(j => digitSkin.getX(j)).find(digit => digit >= 6);
+    const palm = ids.every(j => joint.getX(j) === 10 && armSurface.getX(j));
+    const clothing = ids.every(j => {
+      const bone = joint.getX(j);
+      return !armSurface.getX(j) && !digitSkin.getX(j) && (bone <= 1 || [7, 8, 13, 14].includes(bone));
+    });
+    if (!finger && !palm && !clothing) continue;
+    const points = ids.map(j => {
+      if (!vertices.has(j)) vertices.set(j, {
+        rest: new Vector3().fromBufferAttribute(position, j), point: new Vector3(),
+        bone: joint.getX(j), arm: armSurface.getX(j), digit: digitSkin.getX(j),
+        first: digitSkin.getY(j), second: digitSkin.getZ(j),
+      });
+      return vertices.get(j).point;
+    });
+    groups[finger ? finger - 6 : palm ? 5 : 6].push(new Triangle(...points));
+  }
+  const a = new Vector3(), b = new Vector3(), c = new Vector3(), radial = new Vector3();
+  const wristOffset = new Vector3(0, 0.584, 0), elbowOffset = new Vector3(0, 0.32, 0);
+  return {
+    groups,
+    deform(toCase) {
+      // Reproduce DECK_HANDS from the vertex shader, including the shared
+      // palm rings and the two successive mixes at each articulated finger.
+      for (const { rest, point, bone, arm, digit, first, second } of vertices.values()) {
+        const transform = rig.value[bone];
+        if (digit) {
+          const i = 2 * (digit - 1);
+          a.copy(rest).add(wristOffset);
+          point.copy(a).applyMatrix4(transform).lerp(b.copy(a).applyMatrix4(digitRig.value[i]), first)
+            .lerp(b.copy(a).applyMatrix4(digitRig.value[i + 1]), second);
+        } else if (arm) {
+          const lower = rig.value[bone + 1], wrist = rig.value[bone + 2];
+          const bend = 1 - MathUtils.smoothstep(rest.y, -0.390, -0.247);
+          const flex = 1 - MathUtils.smoothstep(rest.y, -0.629, -0.541);
+          c.set(0, rest.y, 0);
+          radial.copy(rest).sub(c);
+          const radius = radial.length();
+          a.copy(radial).transformDirection(transform);
+          b.copy(radial).transformDirection(lower);
+          radial.copy(a).lerp(b, bend).setLength(radius);
+          point.copy(c).applyMatrix4(transform).lerp(c.add(elbowOffset).applyMatrix4(lower), bend).add(radial)
+            .lerp(a.copy(rest).add(wristOffset).applyMatrix4(wrist), flex);
+        } else if (bone > 0 && bone < 1) {
+          point.copy(rest).applyMatrix4(rig.value[0]).lerp(a.copy(rest).applyMatrix4(rig.value[1]), bone);
+        } else point.copy(rest).applyMatrix4(transform);
+        point.applyMatrix4(toCase);
+      }
+    },
+  };
+}
+
+test('the skinned fingers support opposite faces of the phone without penetrating the clothes', () => {
+  const liner = new Group(), cast = passengers(liner, illumination(0).u);
+  const actor = liner.getObjectByName('Walking passenger 5');
+  const phone = actor.getObjectByName('Passenger phone');
+  const surface = photographerSurface(actor);
+  assert(surface.groups.every(triangles => triangles.length > 50));
+  const vertex = i => new Vector3().fromBufferAttribute(phone.geometry.attributes.position, i);
+  const x = vertex(0).sub(vertex(5)).normalize(), y = vertex(0).sub(vertex(2)).normalize();
+  const caseAxes = new Matrix4().makeBasis(x, y, x.clone().cross(y)).invert();
+  const bounds = (start, end) => new Box3().setFromPoints(Array.from({ length: end - start },
+    (_, i) => vertex(i + start).applyMatrix4(caseAxes)));
+  const shell = bounds(0, 24), whole = bounds(0, phone.geometry.attributes.position.count);
+  const front = shell.clone().expandByScalar(-0.001);
+  front.min.x = shell.max.x - 0.001;
+  front.max.x = shell.max.x + 0.001;
+  const back = shell.clone().expandByScalar(-0.001);
+  back.max.y -= 0.002;
+  back.min.x = shell.min.x - 0.001;
+  back.max.x = shell.min.x + 0.001;
+  const interior = shell.clone().expandByScalar(-0.0015), air = whole.clone().expandByScalar(0.024);
+  const transform = new Matrix4(), inverse = new Matrix4();
+  const { rig, digitRig } = actor.material.uniforms;
+  const skinIn = (box, group) => surface.groups[group].some(triangle => box.intersectsTriangle(triangle));
+  let carried, filming;
+  const times = Array.from({ length: 541 }, (_, i) => 97.5 + i / 120);
+  for (let i = 0; i <= 21 * 30; i++) times.push(89 + i / 30);
+  for (const time of times) {
+    cast.update(time, 33, 7, -4, true);
+    transform.copy(phone.matrix).invert().premultiply(caseAxes);
+    surface.deform(transform);
+    for (let i = 0; i < 4; i++) assert(skinIn(back, i), `finger ${i} rear pad at ${time}`);
+    assert(skinIn(front, 4), `thumb pad at ${time}`);
+    for (let i = 0; i < 6; i++) assert(!skinIn(interior, i), `skin inside the case at ${time}`);
+    assert(!skinIn(air, 6), `phone and clothing at ${time}`);
+    if (time === 97.5 || Math.abs(time - 99.85) < 1e-8) {
+      inverse.copy(rig.value[12]).invert();
+      const local = digitRig.value.slice(10).map(matrix => matrix.clone().premultiply(inverse));
+      if (time === 97.5) carried = local;
+      else filming = local;
+    }
+  }
+  assert(filming.every((matrix, i) => matrix.elements.some((value, j) =>
+    Math.abs(value - carried[i].elements[j]) > 0.001)));
+  cast.dispose();
 });

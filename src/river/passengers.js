@@ -4,6 +4,7 @@ import { performer } from './performer.js';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
 import { passengerPhone } from './passengerPhone.js';
+import { passengerGrip } from './passengerGrip.js';
 import { boardingPause, foredeckGuest, passengerReactions, photoVisit } from './passengerReactions.js';
 import { voyagePeriod } from './voyage.js';
 import { deckActivities, socialGuests } from './socialDeck.js';
@@ -41,6 +42,7 @@ export function passengers(parent, light) {
   const activities = deckActivities(voyagePeriod);
   const reactions = passengerReactions();
   const pose = passengerPoser();
+  const grip = passengerGrip();
   const wardrobe = new Map(), camera = new T.Vector3();
   const lighting = { ...light, energy: { value: 0 }, arrival: { value: 1 } };
   let closed = false;
@@ -129,8 +131,12 @@ export function passengers(parent, light) {
         const near = mesh.geometry === costume.near ? detailed : distance < 50;
         mesh.geometry = near || !costume.far ? costume.near : costume.far;
         const feet = pose(actor.rig, contact, person, state, social || phone ? time : localTime);
-        phone?.update(actor.rig[12], state.phoneGrip);
-        for (let i = 0; i < digits.length; i++) {
+        if (phone) {
+          const wrist = actor.rig[12];
+          phone.update(wrist);
+          grip(digits, wrist, state.phonePressure);
+        }
+        for (let i = 0; i < (phone ? 10 : digits.length); i++) {
           const side = i < 10 ? -1 : 1;
           const amount = (social && Math.abs(state.wristRelease) > Math.abs(state.hand)
             ? state.wristRelease : state.hand) * side > 0 ? state.open : 0;

@@ -15,9 +15,9 @@ const armFace = new Vector3(), gripTwist = new Vector3();
 const upperRotation = new Quaternion(), lowerRotation = new Quaternion(), handRotation = new Quaternion();
 const shotUpper = new Quaternion(), shotLower = new Quaternion(), shotHand = new Quaternion();
 const shotForearm = new Quaternion(), twist = new Quaternion();
-const pocketUpper = new Quaternion().setFromEuler(new Euler(-0.15, -0.035, 0.095, 'YXZ'));
-const pocketLower = new Quaternion().setFromEuler(new Euler(-0.42, 0, 0.035, 'YXZ'));
-const pocketHand = new Quaternion().setFromEuler(new Euler(-0.06, 0, -0.11, 'YXZ'));
+const readyUpper = new Quaternion().setFromEuler(new Euler(-0.17, -0.035, 0.20, 'YXZ'));
+const readyLower = new Quaternion().setFromEuler(new Euler(-0.39, 0, 0.035, 'YXZ'));
+const readyHand = new Quaternion().setFromEuler(new Euler(-0.06, 0, -0.04, 'YXZ'));
 const left = {}, right = {};
 const ease = (x) => MathUtils.smoothstep(x, 0, 1);
 const glide = (x) => MathUtils.smootherstep(x, 0, 1);
@@ -169,8 +169,8 @@ function keepHandClear(rig, joint, target, gesture) {
 }
 
 function rightHandWithPhone(rig, state) {
-  const reach = state.phoneReach;
-  if (!reach) return;
+  const ready = state.phoneReady;
+  if (!ready) return;
   const lift = state.phone;
   const upper = rig[10], lower = rig[11], hand = rig[12];
   shoulderPivot.setFromMatrixPosition(upper);
@@ -178,11 +178,13 @@ function rightHandWithPhone(rig, state) {
   const chest = spin.setFromRotationMatrix(rig[1]);
   // The lens faces along negative X in the grip. Hold the phone upright
   // with the knuckles pointing up the forearm's projection on its screen.
-  shotUpper.setFromEuler(euler.set(-1.28 - 0.17 * tilt, 0.08 + 0.16 * azimuth, 0.20));
-  shotLower.setFromEuler(euler.set(-1.55 + 0.10 * tilt, 0, 0.055));
+  shotUpper.setFromEuler(euler.set(-1.33 - 0.17 * tilt, 0.08 + 0.16 * azimuth, 0.20));
+  shotLower.setFromEuler(euler.set(-1.55 - 0.02 * tilt, 0, 0.055));
   shotForearm.copy(chest).multiply(shotUpper).multiply(shotLower);
   forearm.copy(down).applyQuaternion(shotForearm);
-  gripFace.set(-Math.sin(azimuth) * Math.cos(tilt), -Math.sin(tilt), -Math.cos(azimuth) * Math.cos(tilt));
+  elbow.copy(down).multiplyScalar(0.32).applyQuaternion(twist.copy(chest).multiply(shotUpper)).add(shoulderPivot);
+  wrist.copy(elbow).addScaledVector(forearm, 0.264);
+  gripFace.subVectors(wrist, state.phoneTarget).normalize();
   gripLength.copy(forearm).addScaledVector(gripFace, -forearm.dot(gripFace)).normalize().negate();
   gripEdge.crossVectors(gripFace, gripLength);
   shotHand.setFromRotationMatrix(armAdjustment.makeBasis(gripFace, gripLength, gripEdge));
@@ -202,9 +204,9 @@ function rightHandWithPhone(rig, state) {
   handRotation.setFromRotationMatrix(hand).premultiply(twist.copy(lowerRotation).invert());
   lowerRotation.premultiply(twist.copy(upperRotation).invert());
   upperRotation.premultiply(twist.copy(chest).invert());
-  upperRotation.slerp(pocketUpper, reach).slerp(shotUpper, lift).premultiply(chest);
-  lowerRotation.slerp(pocketLower, reach).slerp(shotLower, lift).premultiply(upperRotation);
-  handRotation.slerp(pocketHand, reach).slerp(shotHand, lift).premultiply(lowerRotation);
+  upperRotation.slerp(readyUpper, ready).slerp(shotUpper, lift).premultiply(chest);
+  lowerRotation.slerp(readyLower, ready).slerp(shotLower, lift).premultiply(upperRotation);
+  handRotation.slerp(readyHand, ready).slerp(shotHand, lift).premultiply(lowerRotation);
   elbow.copy(down).multiplyScalar(0.32).applyQuaternion(upperRotation).add(shoulderPivot);
   wrist.copy(down).multiplyScalar(0.264).applyQuaternion(lowerRotation).add(elbow);
   upper.makeRotationFromQuaternion(upperRotation).setPosition(shoulderPivot);
@@ -353,7 +355,9 @@ export function passengerPoser() {
         0.35 * wave);
       rotate(rig[j + 2], rig[j + 1], 0, -0.264, 0, 0.026 + 0.06 * swing + 0.29 * release,
         side * (0.055 + 0.42 * release), side * (0.017 + 0.35 * release) + 0.52 * wave);
-      keepHandClear(rig, j, side * (handWidth + space * 0.093 * gesture + 0.10 * wave) / person.scale, Math.max(gesture, release));
+      const carryRoom = side > 0 && state.phoneReady !== undefined ? 0.047 : 0;
+      keepHandClear(rig, j, side * (handWidth + carryRoom + space * 0.093 * gesture + 0.10 * wave) / person.scale,
+        Math.max(gesture, release));
     }
     rightHandWithPhone(rig, state);
     return feet;
