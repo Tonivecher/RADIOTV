@@ -274,3 +274,108 @@ test('skate resources are culled outside the shot and disposed once', () => {
   assert.equal(freed.size, resources.size);
   assert([...freed.values()].every((count) => count === 1));
 });
+
+test('wheel contacts fade by real clearance through a jump, rail transfer and landing', () => {
+  const ship = new Group();
+  const { u, advance } = illumination(0);
+  advance(1, 94, 0, 0, 94);
+  const skate = skatepark(ship, u);
+  const { wheelContacts, shadowSegments, skateCasters } = ship.getObjectByName('Recessed bowl').material.uniforms;
+  const measure = (t) => {
+    skate.update(t, 12, true);
+    return wheelContacts.value.slice(0, 4).map(({ z }) => z);
+  };
+  assert(Math.max(...measure(93.7)) > 0.96, 'the loaded tread leaves a compact contact');
+  assert.deepEqual(measure(94.835), [0, 0, 0, 0], 'all four wheels clear the bank during the spin');
+  assert.deepEqual(measure(97.3), [0, 0, 0, 0], 'the rail supports the deck above the concrete even with air == 0');
+  assert(Math.max(...measure(98.13)) > 0.96, 'rolling restores contact after the transfer');
+  const landing = [];
+  for (let t = 95.05; t < 95.55; t += 1 / 240) landing.push(Math.max(...measure(t)));
+  assert(landing.some(value => value > 0.15 && value < 0.85), 'individual treads regain contact gradually');
+  assert(landing.slice(1).every((value, i) => Math.abs(value - landing[i]) < 0.19));
+
+  const snapshot = () => [...wheelContacts.value, ...shadowSegments.value].map(value => value.toArray());
+  measure(97.3);
+  const grind = snapshot();
+  measure(100);
+  measure(97.3);
+  assert.deepEqual(snapshot(), grind, 'a backward seek reproduces the cast and contacts');
+  measure(97.3 + voyagePeriod);
+  snapshot().forEach((value, i) => value.forEach((v, j) => close(v, grind[i][j], 1e-8)));
+
+  skate.update(97.3, 69, true);
+  assert.equal(skateCasters.value, false);
+  assert(wheelContacts.value.every(({ z }) => z === 0));
+  assert(ship.getObjectByName('Recessed bowl').visible);
+  skate.dispose();
+});
+
+test('cast lines intersect the rendered bowl and follow the posed body, board, rail and ship-space light', () => {
+  const ship = new Group(), holder = new Group();
+  holder.add(ship);
+  const { u, advance } = illumination(0);
+  const skate = skatepark(ship, u);
+  const floor = ship.getObjectByName('Recessed bowl');
+  const { shadowAcross, shadowUp, shadowLight, shadowStyle, shadowSegments } = floor.material.uniforms;
+  const sample = skateSample(), rig = Array.from({ length: 16 }, () => new Matrix4());
+  const point = new Vector3(), projected = new Vector3(), cast = new Vector3(), world = new Quaternion();
+  const receiver = new Mesh(floor.geometry, new MeshBasicMaterial());
+  const ray = new Raycaster();
+  function lightPoint(x, y, z) {
+    point.set(x - park.center, y, z);
+    return projected.set(point.dot(shadowAcross.value), point.dot(shadowUp.value), point.dot(shadowLight.value));
+  }
+  const checkPoint = (index, x, y, z) => {
+    const expected = lightPoint(x, y, z), { x: a, y: b, z: c } = shadowSegments.value[index];
+    close(expected.distanceTo(cast.set(a, b, c)), 0);
+  };
+  const lighting = [];
+  for (const sky of [94, 68, 32]) {
+    const time = 97.3;
+    advance(1, time, 0, 0.38, sky);
+    holder.rotation.y = -0.31;
+    const { pitch, roll } = shipMotion(time);
+    ship.rotation.set(pitch, Math.PI, roll, 'YXZ');
+    ship.position.set(1452, -9.6, 62);
+
+    skate.update(time, 12, true);
+    ship.getWorldQuaternion(world);
+    close(shadowLight.value.clone().applyQuaternion(world).distanceTo(u.sun.value), 0);
+    close(shadowLight.value.dot(shadowAcross.value), 0);
+    close(shadowLight.value.dot(shadowUp.value), 0);
+    lighting.push(shadowStyle.value.toArray());
+    assert(shadowStyle.value.x > 0.1);
+    checkPoint(0, grindRail.from, grindRail.y, grindRail.z);
+    const anchor = new Vector3(grindRail.to, grindRail.y, grindRail.z);
+    ray.set(anchor, shadowLight.value.clone().negate());
+    const hit = ray.intersectObject(receiver)[0];
+    assert(hit && parkRadius(hit.point.x, hit.point.z) < 1);
+    const shadowAtRailEnd = shadowSegments.value[1];
+    const hitLight = lightPoint(...hit.point);
+    close(Math.hypot(hitLight.x - shadowAtRailEnd.x, hitLight.y - shadowAtRailEnd.y), 0);
+    assert(shadowAtRailEnd.z > hitLight.z, 'the caster is towards the light from the curved receiver');
+  }
+
+  assert(lighting[0][0] > lighting[1][0] && lighting[1][0] > lighting[2][0]);
+  assert(lighting[0][1] < lighting[1][1] && lighting[1][1] < lighting[2][1]);
+
+  const time = 94.835;
+  const state = sample(time, skaters[0]);
+  skatePose(rig, state, skaters[0]);
+  advance(1, time, 0, 0.38, 94);
+  skate.update(time, 12, true);
+  turn.setFromAxisAngle(up, state.yaw);
+  const origin = new Vector3(state.x, state.y, state.z);
+  const posed = new Vector3(0, 0.125, -0.024).applyMatrix4(rig[2]).applyQuaternion(turn).add(origin);
+  const firstRiderCapsule = 3; // bar and two posts
+  const headEnd = 2 * (firstRiderCapsule + 1) + 1;
+  const deckStart = 2 * (firstRiderCapsule + 10);
+  checkPoint(headEnd, ...posed);
+  const halfWidth = shadowSegments.value[deckStart].w;
+  assert(halfWidth > 0.01 && halfWidth <= 0.116);
+  const deckPoint = new Vector3(0, grip + 0.015, -0.418 + halfWidth)
+    .applyQuaternion(state.board).applyQuaternion(turn).add(origin);
+  checkPoint(deckStart, ...deckPoint);
+  receiver.material.dispose();
+  skate.dispose();
+});

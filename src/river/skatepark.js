@@ -2,6 +2,8 @@ import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { performer } from './performer.js';
 import { axle, grip, skatePose, skateSample, skaters, wheelRadius } from './skateMotion.js';
+import { cues, railEntry, railExit, skateLine } from './skateRuns.js';
+import { shadowShader, skateShadows } from './skateShadows.js';
 import { grindRail, park, parkHeight, parkPoint, parkRim } from './skateTerrain.js';
 
 const vertex = `
@@ -21,52 +23,58 @@ const fragment = `
   uniform vec3 sun, warm, haze;
   uniform float night, lamps;
   #ifdef FOREDECK
-    uniform vec4 contacts[3];
+    ${shadowShader}
+
+    float stoneHash(vec2 p) {
+      vec3 q = fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
+      q += dot(q,q.yzx+33.33);
+      return fract((q.x+q.y)*q.z);
+    }
+
+    float stone(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f*f*(3.-2.*f);
+      return mix(mix(stoneHash(i),stoneHash(i+vec2(1.,0.)),f.x),
+                 mix(stoneHash(i+vec2(0.,1.)),stoneHash(i+1.),f.x),f.y)-.5;
+    }
   #endif
+
   void main() {
     vec3 n = normalize(normalW);
     vec3 view = normalize(cameraPosition - positionW);
+    vec3 halfVector = normalize(sun + view);
     float diffuse = max(0., dot(n, sun));
-    float specular = pow(max(0., dot(normalize(sun + view), n)), 47.);
-    vec3 value = pigment * (vec3(.39,.45,.56) * (1.-.39*night) + warm*diffuse*.66);
-    value += warm*specular*.14 + pigment*vec3(1.,.72,.44)*lamps*.32;
-    #ifdef FOREDECK
-      vec2 p = local.xz;
-      float a = dot(p,vec2(79.,-47.)), b = dot(p,vec2(33.,89.));
-      float grain = cos(a)*sin(b)*(1.-smoothstep(.65,2.4,max(fwidth(a),fwidth(b))));
-      float fleck = sin(dot(p,vec2(11.,19.)))*sin(dot(p,vec2(-9.,15.)));
-      float joint = abs(fract((p.x+p.y*.26)/2.45+.13)-.5);
-      float seam = 1.-smoothstep(.004,.004+fwidth(joint),joint);
-      float lap = length(vec2((p.x-36.5)/4.3,(p.y-.14)/2.85));
-      float worn = exp(-24.*abs(lap-1.))*(.55+.45*sin(p.x*3.1+p.y*2.7));
-      float scuff = exp(-95.*abs(lap-.902-.009*sin(p.x*8.)))*smoothstep(.05,.96,fleck);
-      float railSpan = smoothstep(34.56,34.8,p.x)*(1.-smoothstep(38.,38.23,p.x));
-      float railOffset = p.y+.87;
-      float railShade = exp(-48.*railOffset*railOffset)*railSpan;
-      value *= (1.+grain*.021+fleck*.019-.11*seam-.071*worn-.09*scuff-.10*railShade)
-             * (1.-.26*smoothstep(4.23,5.02,local.y));
-      for (int i=0;i<3;i++) {
-        vec4 c = contacts[i];
-        vec2 d = local.xz-c.xy;
-        vec2 shadow = d-vec2(.34,-.18)*(1.+c.z);
-        float contact = exp(-dot(d,d)*8./(1.+3.*c.z))*.42/(1.+8.*c.z);
-        float body = exp(-dot(shadow*vec2(.85,1.4),shadow*vec2(.85,1.4))*2.4)*.31;
-        value *= 1.-c.w*(contact+body);
-      }
+    float specular = max(0., dot(halfVector, n));
+    vec3 value;
+    #if defined(FOREDECK)
+      vec3 p = local-vec3(${park.center},0.,0.);
+      float footprint = max(length(dFdx(p)),length(dFdy(p)));
+      float edge = min(.15,.55*footprint);
+      float rim = mix(1.,rimLight(p),.76*shadowStyle.x);
+      float castShadow = castBowl(p,edge);
+      float contact = bowlContact(p.xz,edge);
+      float grit = stone(p.xz*17.3)*(1.-smoothstep(.025,.11,footprint));
+      float mottle = stone(p.xz*2.7)*(1.-smoothstep(.16,.42,footprint));
+      vec3 concrete = pigment*(1.+.054*mottle+.042*grit);
+      vec3 ambient = vec3(.43,.465,.50)*(1.-.39*night) + vec3(1.,.72,.44)*lamps*.24;
+      vec3 direct = warm*(diffuse*.67+pow(specular,19.)*.026);
+      value = concrete*(ambient*(1.-(.34-.11*night)*contact) +
+        direct*rim*(1.-castShadow)*(1.-.29*contact));
+    #elif defined(PARK_METAL)
+      vec3 key = warm*(.31*diffuse+.23*pow(specular,12.)+.29*pow(specular,62.));
+      vec3 sky = vec3(.47,.53,.60)*(1.-.36*night);
+      value = pigment*(sky+key+vec3(.22,.15,.095)*lamps)+key*.22;
+    #else
+      value = pigment * (vec3(.39,.45,.56) * (1.-.39*night) + warm*diffuse*.66);
+      value += warm*pow(specular,47.)*.14 + pigment*vec3(1.,.72,.44)*lamps*.32;
     #endif
     value = mix(value,haze,1.-exp(-.0038*max(0.,length(positionW-cameraPosition)-29.)));
     gl_FragColor = vec4(value,1.);
   }
 `;
 
-function material(light, contacts) {
-  return new T.ShaderMaterial({
-    vertexShader: vertex,
-    fragmentShader: fragment,
-    vertexColors: true,
-    uniforms: contacts ? { ...light, contacts: { value: contacts } } : light,
-    defines: contacts ? { FOREDECK: 1 } : {},
-  });
+function material(uniforms, defines = {}) {
+  return new T.ShaderMaterial({ vertexShader: vertex, fragmentShader: fragment, vertexColors: true, uniforms, defines });
 }
 
 function paint(source, color) {
@@ -99,6 +107,33 @@ function tube(a, b, radius, color) {
     .translate(p.x, p.y, p.z), color);
 }
 
+// Bake broad wheel wear into the bowl's vertex colors. The route intervals
+// that are airborne or supported by the rail contribute no concrete wear.
+const wheelPaths = skaters.flatMap(({ line }) => {
+  const segments = [], a = new T.Vector3(), b = new T.Vector3();
+  for (let t = 0; t < 16; t += 0.125) {
+    const mid = t + 0.0625;
+    if (cues[line].some(({ start, end }) => mid > start && mid < end) ||
+        (line === 0 && mid > railEntry && mid < railExit)) continue;
+    skateLine(line, t, a);
+    skateLine(line, t + 0.125, b);
+    const dx = b.x - a.x, dz = b.z - a.z;
+    segments.push({ x: a.x, z: a.z, dx, dz, inverseLengthSq: 1 / (dx * dx + dz * dz) });
+  }
+  return segments;
+});
+
+function wheelWear(x, z) {
+  let distanceSq = .16;
+  for (const path of wheelPaths) {
+    const dx = x - path.x, dz = z - path.z;
+    const t = T.MathUtils.clamp((dx * path.dx + dz * path.dz) * path.inverseLengthSq, 0, 1);
+    distanceSq = Math.min(distanceSq, (dx - t * path.dx) ** 2 + (dz - t * path.dz) ** 2);
+  }
+  const patch = .69 + .17 * Math.sin(x * 2.3 + z * 1.7) + .14 * Math.sin(z * 4.9 - x * 1.1 + Math.sin(x));
+  return .055 * patch * (1 - T.MathUtils.smoothstep(distanceSq, .013, .16));
+}
+
 export function ridingSurface() {
   const geometry = new T.BufferGeometry();
   const positions = [park.center, parkHeight(park.center, 0), 0];
@@ -113,8 +148,10 @@ export function ridingSurface() {
       positions.push(x, parkHeight(x, z), z);
       const tint = T.MathUtils.smoothstep(r, 0.42, 0.96);
       const warmth = 0.018 * Math.cos(angle - 0.6) * tint;
+      const wear = wheelWear(x, z);
       if (row === 32 || row === 33) colors.push(0.315, 0.43, 0.43);
-      else colors.push(0.63 + 0.15 * tint + warmth, 0.67 + 0.08 * tint, 0.65 + 0.04 * tint - warmth);
+      else colors.push(0.63 + 0.13 * tint + warmth - wear,
+        0.655 + 0.09 * tint - wear, 0.645 + 0.056 * tint - warmth - wear * 0.8);
       const a = 1 + (row - 1) * count + i, b = 1 + (row - 1) * count + (i + 1) % count;
       if (row === 1) indices.push(0, b, a);
       else indices.push(a - count, b - count, a, b - count, b, a);
@@ -132,7 +169,7 @@ function fixtures() {
   const coping = new T.CatmullRomCurve3(parkRim.map(([x, z]) => new T.Vector3(x, park.rim + 0.006, z)), true);
   parts.push(paint(new T.TubeGeometry(coping, parkRim.length, 0.037, 8, true), 0xa5aaa0));
   const { from, to, y, z, radius } = grindRail;
-  const rail = 0xa8aaa1, bracket = 0x42565a;
+  const rail = 0xbfc6c9, bracket = 0x50636f;
   parts.push(tube([from, y, z], [to, y, z], radius, rail));
   for (const x of [from, to]) {
     const floor = parkHeight(x, z);
@@ -218,7 +255,7 @@ function protectivePads() {
   ]);
 }
 
-function addRider(group, light, finish, wheels, pads, kit) {
+function addRider(group, light, finish, wheels, pads, kit, shadows, index) {
   const rigRoot = new T.Group(), boardRoot = new T.Group();
   rigRoot.name = 'Skater ' + (group.children.length + 1);
   boardRoot.name = 'Skateboard';
@@ -267,7 +304,7 @@ function addRider(group, light, finish, wheels, pads, kit) {
         if (joint === 5 || joint === 11) mesh.matrix.multiply(elbowPad);
         mesh.matrixWorldNeedsUpdate = true;
       }
-      return state;
+      shadows.rider(index, state, actor.rig, kit.style === 2 ? 0.164 : 0.134);
     },
     dispose() {
       actor.dispose();
@@ -282,29 +319,23 @@ export function skatepark(parent, light) {
   root.name = 'Foredeck skatepark';
   const riders = new T.Group();
   riders.name = 'Foredeck skaters';
-  const contacts = skaters.map(() => new T.Vector4());
-  const surfaceMaterial = material(light, contacts), trim = material(light);
+  const shadows = skateShadows(root, light);
+  const surfaceMaterial = material({ ...light, ...shadows.uniforms }, { FOREDECK: 1 });
+  const trim = material(light), metal = material(light, { PARK_METAL: 1 });
   const floor = new T.Mesh(ridingSurface(), surfaceMaterial);
   floor.name = 'Recessed bowl';
-  const fittings = new T.Mesh(fixtures(), trim);
+  const fittings = new T.Mesh(fixtures(), metal);
   const wheels = wheelsGeometry(), pads = protectivePads();
-  const figures = skaters.map((kit) => addRider(riders, light, trim, wheels, pads, kit));
+  const figures = skaters.map((kit, i) => addRider(riders, light, trim, wheels, pads, kit, shadows, i));
   root.add(floor, fittings, riders);
   parent.add(root);
   return {
     update(time, distance, inView) {
       // The bowl closes the hole in the hull at every level of detail.
       const active = inView && distance < 69;
-      if (!riders.visible && !active) return;
       riders.visible = active;
-      for (let i = 0; i < figures.length; i++) {
-        const c = contacts[i];
-        if (!riders.visible) c.w = 0;
-        else {
-          const s = figures[i].update(time);
-          c.set(s.x, s.z, s.air, 1);
-        }
-      }
+      shadows.update(active);
+      if (active) for (const rider of figures) rider.update(time);
     },
     dispose() {
       root.removeFromParent();
@@ -312,6 +343,7 @@ export function skatepark(parent, light) {
       for (const geometry of [floor.geometry, fittings.geometry, wheels, pads]) geometry.dispose();
       surfaceMaterial.dispose();
       trim.dispose();
+      metal.dispose();
     },
   };
 }
