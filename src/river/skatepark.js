@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { performer } from './performer.js';
+import { curlAroundEdge } from './skateGrab.js';
 import { axle, grip, skatePose, skateSample, skaters, wheelRadius } from './skateMotion.js';
 import { cues, railEntry, railExit, skateLine } from './skateRuns.js';
 import { shadowShader, skateShadows } from './skateShadows.js';
@@ -267,6 +268,8 @@ function addRider(group, light, finish, wheels, pads, kit, shadows, index) {
   actor.mesh.frustumCulled = false;
   const fingers = actor.mesh.material.uniforms.digitRig.value;
   const curl = fingers.map((finger, i) => actor.rig[6 + 6 * Math.floor(i / 10)].clone().invert().multiply(finger));
+  const hinges = kit.line === 0 ? curl.slice(0, 10).map((finger, i) =>
+    i % 2 ? curl[i - 1].clone().invert().multiply(finger) : finger) : null;
   const board = new T.Mesh(boardGeometry(kit.deck), finish);
   const helmet = new T.Mesh(helmetGeometry(kit.helmet, kit.style === 2), finish);
   helmet.matrixAutoUpdate = false;
@@ -295,7 +298,9 @@ function addRider(group, light, finish, wheels, pads, kit, shadows, index) {
       boardRoot.quaternion.copy(state.board);
       for (const wheels of axles) wheels.rotation.x = state.wheel;
       skatePose(actor.rig, state, kit, time);
-      for (let i = 0; i < fingers.length; i++)
+      const grabbing = hinges && state.grab > 0;
+      if (grabbing) curlAroundEdge(fingers, hinges, actor.rig[6], T.MathUtils.smoothstep(state.grab, 0.48, 1));
+      for (let i = grabbing ? 10 : 0; i < fingers.length; i++)
         fingers[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], curl[i]);
       helmet.matrix.copy(actor.rig[2]);
       helmet.matrixWorldNeedsUpdate = true;

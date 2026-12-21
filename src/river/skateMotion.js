@@ -2,6 +2,7 @@ import { Euler, MathUtils, Quaternion, Vector3 } from 'three';
 import { grindRail, parkHeight } from './skateTerrain.js';
 import { cues, railEntry, railExit, runPhase, skateLine, wheelTravel } from './skateRuns.js';
 import { voyagePeriod } from './voyage.js';
+import { reachForEdge } from './skateGrab.js';
 
 export const wheelRadius = 0.029;
 export const axle = 0.242;
@@ -73,16 +74,21 @@ export function skateSample() {
   const schedules = cues.map((route, line) => route.map((cue) => {
     ground(line, cue.start, endpoint, takeoff);
     const y0 = cue.fromRail ? top + 0.014 : endpoint.y;
+    const departureX = cue.fromRail ? 0 : state.gradeX;
+    const departureZ = cue.fromRail ? 0 : state.gradeZ;
     const departureSpeed = cue.fromRail ? 0 : (y0 - groundHeight(line, cue.start - 0.002)) / 0.002;
     ground(line, cue.start, endpoint, takeoff);
     ground(line, cue.end, endpoint, landing);
     const y1 = cue.toRail ? top + 0.014 : endpoint.y;
+    const arrivalX = cue.toRail ? 0 : state.gradeX, arrivalZ = cue.toRail ? 0 : state.gradeZ;
     const span = cue.end - cue.start;
     const ballisticImpact = (y1 - y0) / span - cue.gravity * span / 2;
     const landingSpeed = cue.toRail ? 0 : (groundHeight(line, cue.end + 0.002) - y1) / 0.002;
-    const impact = Math.min(3.35, Math.max(0, landingSpeed - ballisticImpact));
+    const impact = Math.min(3.35, Math.max(0, landingSpeed - ballisticImpact)) *
+      (cue.trick === 'spin' ? 0.68 : 1);
     return {
-      ...cue, y0, y1, span, impact,
+      ...cue, y0, y1, span, impact, departureX, departureZ,
+      arrivalX, arrivalZ,
       launchCorrection: departureSpeed - (y1 - y0) / span - cue.gravity * span / 2,
       landingCorrection: landingSpeed - impact - ballisticImpact,
       takeoff: cue.fromRail ? new Quaternion() : takeoff.clone(),
@@ -114,23 +120,43 @@ export function skateSample() {
     let absorb = last ? last.impact * 0.16 / 3 *
       (1 - (1 - Math.min(1, recovery)) ** 3) * ease((0.45 - (phase - last.end)) / 0.29) : 0;
     let air = 0, flight = 0, spin = 0, tweak = 0, flick = 0, anticipation = load;
+    let gather = 0, grab = 0, twist = 0;
     state.feet.copy(state.board);
     if (grind) {
       // The hanger skims the rail. The wheels straddle the round stock.
       point.y = top + 0.014;
+      state.gradeX = state.gradeZ = 0;
       state.feet.identity();
       state.board.identity();
     }
     if (cue && !grind) {
       const u = (phase - cue.start) / cue.span;
       flight = Math.sin(Math.PI * u) ** 2;
-      state.feet.copy(cue.takeoff).slerp(cue.landing, ease(u));
-      if (cue.trick === 'spin') spin = 2 * Math.PI * ease(u);
-      if (cue.trick === 'shifty') tweak = 0.56 * flight;
-      if (cue.trick === 'tuck') tweak = -0.28 * flight;
+      const arc = ease(u);
+      state.feet.copy(cue.takeoff).slerp(cue.landing, arc);
+      // The bank below a released board can change abruptly at the lip.
+      // Carry the departure bank out and reintroduce the arrival bank before contact.
+      const leaving = 1 - ease(u / 0.27), arriving = ease((u - 0.68) / 0.32);
+      state.gradeX = leaving * cue.departureX + arriving * cue.arrivalX;
+      state.gradeZ = leaving * cue.departureZ + arriving * cue.arrivalZ;
+      if (cue.trick === 'spin') {
+        spin = 2 * Math.PI * arc;
+        gather = weight(u, 0.03, 0.84, 0.32);
+        grab = weight(u, 0.11, 0.79, 0.255);
+        twist = -0.38 * gather + 0.36 * Math.sin(2 * Math.PI * u) * flight;
+      }
+      if (cue.trick === 'shifty') {
+        tweak = 0.56 * flight;
+        twist = -0.63 * flight;
+      }
+      if (cue.trick === 'tuck') {
+        tweak = -0.28 * flight;
+        twist = 0.25 * flight + 0.30 * Math.sin(2 * Math.PI * u) * flight;
+      }
       anticipation = -Math.sin(2 * Math.PI * u) * flight;
       state.feet.premultiply(tilt.setFromAxisAngle(up, tweak))
         .multiply(tilt.setFromAxisAngle(rightAxis, -0.25 * Math.sin(2 * Math.PI * u) * flight));
+      state.feet.multiply(tilt.setFromAxisAngle(forwardAxis, -0.23 * gather));
       state.board.copy(state.feet);
       if (cue.trick === 'flip') {
         flick = weight(u, 0.03, 0.97, 0.25);
@@ -161,12 +187,15 @@ export function skateSample() {
     state.trick = grind ? 'grind' : cue?.trick ?? (manual > 0 ? 'manual' : 'carve');
     state.steer = steer;
     state.tweak = tweak;
+    state.gather = gather;
+    state.grab = grab;
+    state.twist = twist;
     state.flick = flick;
     state.manual = manual;
     state.anticipation = anticipation;
     state.lean = 0.32 * steer;
     state.cushion = 0.039 + 0.065 * pump + 0.04 * Math.abs(steer) + 0.14 * load +
-      (cue?.trick === 'tuck' ? 0.31 : 0.205) * flight + absorb + 0.055 * manual;
+      (cue?.trick === 'tuck' ? 0.31 : 0.205) * flight + absorb + 0.055 * manual + 0.139 * gather;
     state.fold = state.cushion + 0.025 * flight;
     state.wheel = wheelTravel(line, phase, wheelRadius);
     return state;
@@ -187,18 +216,23 @@ export function skatePose(rig, state, rider) {
   const sway = Math.sin(2 * Math.PI * state.phase / 4 + rider.style);
   const turn = stance * (1.22 - 0.17 * state.steer) + state.tweak * 0.35 - state.anticipation * 0.19;
   bodyTurn.setFromAxisAngle(up, turn);
-  const airborne = 1 - state.flight;
-  const fall = airborne * MathUtils.smoothstep(Math.hypot(state.gradeX, state.gradeZ), 0.33, 1.52);
+  const fall = MathUtils.smoothstep(Math.hypot(state.gradeX, state.gradeZ), 0.33, 1.52);
   // Sink the hips towards the basin as the board climbs a steep wall.
   const downhillX = -0.235 * fall * state.gradeX;
   const downhillZ = -0.19 * fall * state.gradeZ;
   const inward = state.lean + 0.08 * stance * state.manual;
   const h = grip + 0.797 - state.cushion;
   const z = 0.024 * sway - 0.15 * state.manual;
-  const fold = 0.11 + state.fold * 1.48;
-  rotate(rig[0], null, inward * 0.45 + downhillX, h + 0.073 * fall, z + downhillZ, 0, turn, 0);
-  rotate(rig[1], null, inward * 0.45 + downhillX, h + 0.073 * fall, z + downhillZ, fold, turn - stance * 0.08, -0.68 * state.lean);
-  rotate(rig[2], rig[1], 0, 0.679, 0.02, -fold * 0.64, -stance * (0.49 + 0.1 * sway + stance * state.steer * 0.51), 0.07);
+  const tuck = state.trick === 'tuck' ? state.flight : 0;
+  const shifty = state.trick === 'shifty' ? state.flight : 0;
+  const fold = 0.11 + state.fold * 1.48 + 0.19 * state.gather + 0.17 * tuck;
+  const hipX = inward * 0.45 + downhillX + 0.295 * state.gather;
+  const hipY = h + 0.073 * fall;
+  const hipZ = z + downhillZ;
+  const chestRoll = -0.68 * state.lean + 0.22 * shifty - 0.16 * tuck;
+  rotate(rig[0], null, hipX, hipY, hipZ, 0, turn, 0);
+  rotate(rig[1], null, hipX, hipY, hipZ, fold, turn - stance * 0.08 + state.twist, chestRoll);
+  rotate(rig[2], rig[1], 0, 0.679, 0.02, -fold * 0.64, -stance * (0.49 + 0.1 * sway + stance * state.steer * 0.51) - 0.57 * state.twist, 0.07);
   rotate(rig[3], rig[2], 0, 0.085, -0.132, 0.02 * sway, 0, 0.08);
   for (let i = 0; i < 2; i++) {
     const side = i ? 1 : -1;
@@ -217,8 +251,10 @@ export function skatePose(rig, state, rider) {
     axis.multiplyScalar(1 / length);
     const along = (length ** 2 + 0.448 ** 2 - 0.434 ** 2) / (2 * length);
     pole.set(side * 0.27, 0, 1).applyQuaternion(bodyTurn);
-    pole.x += downhillX * 3.9;
-    pole.z += downhillZ * 3.9;
+    // A steep bank can otherwise cancel the forward bend vector and flip the knee.
+    const bankBend = 3.9 / Math.hypot(1, downhillX * 6, downhillZ * 6);
+    pole.x += downhillX * bankBend;
+    pole.z += downhillZ * bankBend + side * 1.05 * state.gather;
     pole.addScaledVector(axis, -pole.dot(axis)).normalize();
     knee.copy(from).addScaledVector(axis, along)
       .addScaledVector(pole, Math.sqrt(Math.max(0, 0.448 ** 2 - along ** 2)));
@@ -227,10 +263,15 @@ export function skatePose(rig, state, rider) {
     spin.setFromUnitVectors(down, pole.subVectors(to, knee).normalize());
     rig[j + 4].makeRotationFromQuaternion(spin).setPosition(knee);
     rig[j + 5].makeRotationFromQuaternion(shoe).setPosition(to);
-    const reach = 0.41 + 0.66 * state.flight + side * state.lean + 0.11 * side * sway;
+    const reach = 0.41 + 0.66 * state.flight + side * state.lean + 0.11 * side * sway +
+      side * (0.68 * shifty - 0.55 * tuck) - (i ? 0.13 : 0.31) * state.gather;
+    const sweep = side * (0.38 * shifty + 0.34 * tuck) - 0.25 * tuck;
+    const bend = -0.38 - 0.34 * state.cushion - (i ? 0.10 * shifty : 0.36 * shifty) -
+      (i ? 0.67 : 0.30) * tuck;
     rotate(rig[j], rig[1], side * (rider.style === 3 ? 0.178 : 0.212), 0.465, 0.008,
-      -0.18 + side * 0.17 * sway + state.anticipation * side * 0.44, -0.22 - side * stance * 0.19, side * reach);
-    rotate(rig[j + 1], rig[j], 0, -0.32, 0, -0.38 - 0.34 * state.cushion, -side * 0.17, 0);
+      -0.18 + side * 0.17 * sway + state.anticipation * side * 0.44 + sweep, -0.22 - side * stance * 0.19, side * reach);
+    rotate(rig[j + 1], rig[j], 0, -0.32, 0, bend, -side * 0.17, 0);
     rotate(rig[j + 2], rig[j + 1], 0, -0.264, 0, -0.06 - 0.08 * sway, side * 0.08, 0.08 * side);
   }
+  if (state.grab > 0) reachForEdge(rig, state.board, grip, state.grab);
 }
