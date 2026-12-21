@@ -3,6 +3,7 @@ import {
   DancerArchetype,
   DancerId,
   GlobeDancerPalette,
+  dancerHeight,
   renderAsciiGlobeDancer,
   triggerGlobeDancerFlourish,
 } from './asciiGlobeDancer';
@@ -726,10 +727,10 @@ function isInteractiveUiElement(target: EventTarget | null): boolean {
 
 function getGlobeMinV(ball: GlobeBody, viewportH: number): number {
   const vh = Math.max(320, viewportH);
-  // In standard mode, keep full-height ASCII dancers below the top header bar.
-  // In screensaver mode, the header disappears so dancers can soar right across the top above the turntable!
-  const normalMinV = Math.min(0.47, Math.max(0.35, (ball.screenRadius * 3.45 + 86) / vh));
-  const freeMinV = Math.min(0.31, Math.max(0.17, (ball.screenRadius * 2.75 + 16) / vh));
+  // The text has a minimum font size even when the globe is small.
+  const top = 0.93 * ball.screenRadius + dancerHeight(ball.screenRadius);
+  const freeMinV = Math.min(0.54, Math.max(0.17, (top + 8) / vh));
+  const normalMinV = Math.max(freeMinV, Math.min(0.47, Math.max(0.35, (top + 86) / vh)));
   return lerp(normalMinV, freeMinV, worldState.screensaverBlend);
 }
 
@@ -1371,10 +1372,17 @@ function stepSingleGlobe(
   ball.collisionGlow *= Math.exp(-dt * 2.8);
 }
 
-/**
- * Strict 3-circle vertical capsule collision (sphere + dancer torso + dancer head/arms)
- * across all pairs of floating globes so neither spheres, Saturn rings, nor dancers ever overlap.
- */
+// Reserve space for the globe, torso and head, including outstretched arms.
+function dancerBounds(ball: GlobeBody, x: number, y: number): [number, number, number][] {
+  const feet = y - 0.93 * ball.screenRadius;
+  const height = dancerHeight(ball.screenRadius);
+  return [
+    [x, y, ball.screenRadius + getRingPadPx(ball)],
+    [x, feet - height * 0.23, height * 0.33],
+    [x, feet - height * 0.64, height * 0.32],
+  ];
+}
+
 function resolveGlobeCollision(
   dt: number,
   viewportW: number,
@@ -1393,28 +1401,8 @@ function resolveGlobeCollision(
       const bx = b.u * viewportW;
       const by = b.v * viewportH;
 
-      const aSphereR = a.screenRadius + getRingPadPx(a);
-      const aTorsoY = ay - a.screenRadius * 1.42;
-      const aTorsoR = a.screenRadius * 0.86;
-      const aHeadY = ay - a.screenRadius * 2.28;
-      const aHeadR = a.screenRadius * 0.82;
-
-      const bSphereR = b.screenRadius + getRingPadPx(b);
-      const bTorsoY = by - b.screenRadius * 1.42;
-      const bTorsoR = b.screenRadius * 0.86;
-      const bHeadY = by - b.screenRadius * 2.28;
-      const bHeadR = b.screenRadius * 0.82;
-
-      const aNodes: readonly [number, number, number][] = [
-        [ax, ay, aSphereR],
-        [ax, aTorsoY, aTorsoR],
-        [ax, aHeadY, aHeadR],
-      ];
-      const bNodes: readonly [number, number, number][] = [
-        [bx, by, bSphereR],
-        [bx, bTorsoY, bTorsoR],
-        [bx, bHeadY, bHeadR],
-      ];
+      const aNodes = dancerBounds(a, ax, ay);
+      const bNodes = dancerBounds(b, bx, by);
 
       let bestOverlap = 0;
       let bestDx = 0;

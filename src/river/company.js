@@ -1,5 +1,7 @@
 import * as T from 'three';
 import { expression, carriageMotion } from './expression.js';
+import { createDanceScore } from '../utils/danceScore.ts';
+import { danceRig } from './danceRig.js';
 import { hairGuides } from './hair.js';
 import { forearmRoll, handGesture } from './gesture.js';
 import { costumeVertex, costumeFragment } from './costume.js';
@@ -263,6 +265,9 @@ export function dancer(id, company, light) {
   const hair = hairGuides(id);
   const face = expression(id);
   const body = carriageMotion(id, bind, rig);
+  const score = createDanceScore();
+  const movement = danceRig(bind);
+  const part = { index: id, soloBars: company.tracks[id].size / (4 * company.rate) };
   const uniforms = {
     ...light,
     rig: { value: rig },
@@ -304,13 +309,18 @@ export function dancer(id, company, light) {
     mesh.geometry = distance > 21 ? company.distant : company.mesh;
     const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
     sample(t);
+    const pose = score(beat, part, energy, accent);
+    movement.step(rig, pose);
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);
     uniforms.motion.value.set(phase, energy, accent * weight, breathe);
     const time = light.time?.value ?? 0;
     body(time, t, energy, attention);
+    movement.gesture(rig, pose, beat, id, id === 6);
     const head = rig[5].elements;
-    mesh.rotation.y = heading + 0.14 * Math.sin(t * 0.267 + id) + 0.065 * breathe;
+    // Put the stance on a fixed mark. A changing mesh yaw would rotate
+    // both shoes around the origin even when their soles are planted.
+    mesh.rotation.y = heading + 0.12 * Math.cos(id);
     // Express the camera direction in the dancer's rotating head frame.
     // The eyes can meet the lens briefly without making the body follow it.
     const delta = mesh.rotation.y - bearing;

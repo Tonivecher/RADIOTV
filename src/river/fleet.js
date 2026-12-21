@@ -316,6 +316,7 @@ export function createFleet(scene, light, invalidate) {
   return {
     group,
     subject: studios.subject,
+    hitCabin: studios.hitCabin,
     get company() {
       return studios.company;
     },

@@ -1,0 +1,150 @@
+import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
+import { danceHands } from './danceHands.js';
+
+const up = new Vector3(0, 1, 0);
+const across = new Vector3(1, 0, 0);
+
+// Use the same joint angles on the two different skeletons. The returned
+// orientations take a hanging limb (-Y) into its posed direction.
+export function armFrames() {
+  const turn = new Euler(), rotation = new Quaternion();
+  const upper = new Quaternion(), lower = new Quaternion();
+  const frame = { upper, lower };
+  return (hand, side) => {
+    upper.setFromEuler(turn.set(0, -side * hand.sweep, side * hand.lift, 'YZX'));
+    upper.multiply(rotation.setFromAxisAngle(up, side * hand.twist));
+    lower.copy(upper).multiply(rotation.setFromAxisAngle(across, -hand.bend));
+    return frame;
+  };
+}
+
+export function danceRig(bind) {
+  const rest = Array.from({ length: 42 }, (_, i) =>
+    new Vector3().fromArray(bind, 3 * i).multiplyScalar(0.0001)
+  );
+  const frames = armFrames();
+  const arms = [11, 24].map((i) => {
+    // The bind pose already flexes the elbow. Undo that flexion in the
+    // arm's own plane before applying the new hinge angle.
+    const y = new Vector3().subVectors(rest[i], rest[i + 1]).normalize();
+    const z = new Vector3().subVectors(rest[i + 2], rest[i + 1]).normalize();
+    const x = new Vector3().crossVectors(y, z).normalize();
+    const basis = new Matrix4();
+    const upper = new Quaternion().setFromRotationMatrix(basis.makeBasis(x, y, z.crossVectors(x, y))).invert();
+    y.subVectors(rest[i + 1], rest[i + 2]).normalize();
+    const lower = new Quaternion().setFromRotationMatrix(basis.makeBasis(x, y, z.crossVectors(x, y))).invert();
+    return { i, upper, lower };
+  });
+  const legs = [6, 19].map((i) => ({
+    i, hip: new Vector3(), ankle: new Vector3(),
+    a: rest[i].distanceTo(rest[i + 1]), b: rest[i + 1].distanceTo(rest[i + 2]),
+    thigh: new Vector3().subVectors(rest[i + 1], rest[i]).normalize(),
+    shin: new Vector3().subVectors(rest[i + 2], rest[i + 1]).normalize(),
+  }));
+  const root = new Vector3(), pivot = new Vector3(), offset = new Vector3();
+  const axis = new Vector3(), pole = new Vector3(), knee = new Vector3();
+  const q = new Quaternion(), turn = new Quaternion(), euler = new Euler();
+  const transform = new Matrix4(), delta = new Matrix4();
+  const hands = danceHands(rest, place);
+  function place(matrix, i, position, orientation) {
+    offset.copy(rest[i]).applyQuaternion(orientation).negate().add(position);
+    matrix.makeRotationFromQuaternion(orientation).setPosition(offset);
+  }
+  function aim(matrix, i, from, to, direction, swing) {
+    axis.subVectors(to, from).normalize();
+    q.setFromAxisAngle(up, swing);
+    turn.setFromUnitVectors(pole.copy(direction).applyQuaternion(q), axis);
+    place(matrix, i, from, q.premultiply(turn));
+  }
+
+  function step(rig, pose) {
+    // Preserve the take's hip sway and the spine above it. Reduce the
+    // captured excursion before adding the new weight transfer.
+    pivot.copy(rest[0]).applyMatrix4(rig[0]);
+    root.set(pose.x + 0.24 * pivot.x, rest[0].y - pose.sink + 0.27 * (pivot.y - rest[0].y),
+      pose.z + 0.28 * pivot.z);
+    q.setFromRotationMatrix(rig[0]).slerp(turn.identity(), 0.53);
+    q.premultiply(turn.setFromEuler(euler.set(0, pose.yaw, pose.tilt, 'YXZ')));
+    // Both feet must be reachable, even at the widest point of a cross step.
+    for (let k = 0; k < 2; k++) {
+      const { i, hip, ankle, a, b } = legs[k];
+      const foot = pose.feet[k];
+      const toe = Math.sin(foot.pitch);
+      ankle.set(foot.x, rest[i + 2].y + foot.y + Math.max(0.193 * toe, -0.053 * toe), foot.z);
+      hip.subVectors(rest[i], rest[0]).applyQuaternion(q);
+      const dx = root.x + hip.x - ankle.x, dz = root.z + hip.z - ankle.z;
+      const limit = Math.sqrt(Math.max(0, (a + b - 0.003) ** 2 - dx * dx - dz * dz));
+      root.y = Math.min(root.y, ankle.y + limit - hip.y);
+    }
+    place(rig[0], 0, root, q);
+    q.setFromEuler(euler.set(pose.pitch, pose.turn, pose.lean, 'YXZ'));
+    offset.copy(pivot).applyQuaternion(q).negate().add(root);
+    transform.makeRotationFromQuaternion(q).setPosition(offset);
+    for (let i = 1; i < rig.length; i++) {
+      if (i === 6 || i === 19) i += 4;
+      rig[i].premultiply(transform);
+    }
+    pivot.copy(rest[5]).applyMatrix4(rig[5]);
+    q.setFromEuler(euler.set(pose.nod - 0.45 * pose.pitch, -0.34 * pose.turn, -0.36 * pose.lean));
+    offset.copy(pivot).applyQuaternion(q).negate().add(pivot);
+    rig[5].premultiply(transform.makeRotationFromQuaternion(q).setPosition(offset));
+
+    for (let k = 0; k < 2; k++) {
+      const { i, hip, ankle, a, b, thigh, shin } = legs[k];
+      const foot = pose.feet[k];
+      hip.add(root);
+      axis.subVectors(ankle, hip);
+      const d = axis.length();
+      axis.multiplyScalar(1 / d);
+      const along = (a * a - b * b + d * d) / (2 * d);
+      const swing = 0.5 * (pose.yaw + foot.yaw);
+      pole.set(k ? -0.21 : 0.21, 0, 1).applyAxisAngle(up, swing);
+      pole.addScaledVector(axis, -pole.dot(axis)).normalize();
+      knee.copy(hip).addScaledVector(axis, along)
+        .addScaledVector(pole, Math.sqrt(Math.max(0, a * a - along * along)));
+      aim(rig[i], i, hip, knee, thigh, swing);
+      aim(rig[i + 1], i + 1, knee, ankle, shin, swing);
+      q.setFromEuler(euler.set(foot.pitch, foot.yaw, 0, 'YXZ'));
+      place(rig[i + 2], i + 2, ankle, q);
+      rig[i + 3].copy(rig[i + 2]);
+    }
+  }
+
+  const chest = new Quaternion();
+  function gesture(rig, pose, beat, id, prop = false) {
+    chest.setFromRotationMatrix(rig[3]).slerp(turn.identity(), 0.32);
+    for (let k = 0; k < 2; k++) {
+      const { i, upper, lower } = arms[k];
+      const side = k ? -1 : 1;
+      if (prop && k === 1) continue;
+      const hand = pose.arms[k];
+      const frame = frames(hand, side);
+      pivot.copy(rest[i]).applyMatrix4(rig[i]);
+      pivot.y += side * 0.24 * pose.shrug;
+      // Move the clavicle with the shoulder socket, keeping both ends attached.
+      const clavicle = i - 1;
+      axis.copy(rest[clavicle]).applyMatrix4(rig[clavicle]);
+      pole.subVectors(rest[i], rest[clavicle]).normalize().transformDirection(rig[clavicle]);
+      turn.setFromUnitVectors(pole, offset.subVectors(pivot, axis).normalize());
+      q.setFromRotationMatrix(rig[clavicle]).premultiply(turn);
+      place(rig[clavicle], clavicle, axis, q);
+      pivot.copy(rest[i]).applyMatrix4(rig[clavicle]);
+      q.copy(chest).multiply(frame.upper).multiply(upper);
+      place(rig[i], i, pivot, q);
+      pivot.copy(rest[i + 1]).applyMatrix4(rig[i]);
+      delta.copy(rig[i + 1]).invert();
+      q.copy(chest).multiply(frame.lower).multiply(lower);
+      place(rig[i + 1], i + 1, pivot, q);
+      // Carry the captured wrist and all ten finger joints through the same
+      // rigid transform, then add delayed wrist motion and independent curl.
+      delta.premultiply(rig[i + 1]);
+      for (let j = i + 2; j < i + 8; j++) rig[j].premultiply(delta);
+      for (let j = 32 + 5 * k; j < 37 + 5 * k; j++) rig[j].premultiply(delta);
+      const release = 0.5 + 0.5 * Math.sin(0.5 * Math.PI * beat + 0.71 * id + side * 0.85);
+      const open = Math.min(1, hand.lift / 2.5);
+      hands(rig, side, 0.94 - 0.44 * open, -0.14 * pose.wrist,
+        0.33 + 0.48 * release - 0.22 * open + 0.19 * Math.sin(Math.PI * beat - 0.53), open);
+    }
+  }
+  return { step, gesture };
+}

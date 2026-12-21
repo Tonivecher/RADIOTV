@@ -398,42 +398,43 @@ export function guestList() {
   };
   // Leave a winding path between the pairs, from the stern past the
   // bar to the front of the booth. These marks stay fixed as the lens passes.
+  // Stagger the rows so a wide sweep clears the next dancer's torso.
   const floorMarks = [
-    [-18.88, -4.79],
-    [-18.63, -3.5],
-    [-19.6, -1.94],
-    [-19.17, -0.4],
-    [-19.36, 0.81],
-    [-19.41, 2.02],
-    [-19.74, 5.55],
-    [-20.33, -4.47],
-    [-20.47, -3.1],
-    [-20.82, -1.91],
-    [-20.41, -0.76],
-    [-20.53, 0.45],
-    [-21.31, 3.73],
-    [-20.7, 4.79],
+    [-18.89, -4.89],
+    [-18.62, -3.43],
+    [-19.47, -2.11],
+    [-19.14, -0.5],
+    [-19.28, 0.97],
+    [-19.31, 2.36],
+    [-19.5, 5.69],
+    [-20.43, -4.74],
+    [-20.14, -3.31],
+    [-21.2, -2.33],
+    [-20.45, -0.92],
+    [-20.67, 0.42],
+    [-21.3, 3.62],
+    [-20.74, 4.95],
     [-21.98, -4.82],
-    [-22.38, -2.89],
-    [-22.42, -1.48],
-    [-21.8, -0.43],
-    [-22.57, 1.89],
-    [-22.48, 3.26],
-    [-22.13, 5.11],
+    [-22.57, -3.1],
+    [-22.49, -1.65],
+    [-21.85, -0.45],
+    [-22.5, 1.83],
+    [-22.62, 3.27],
+    [-22.19, 5.12],
     [-23.85, -5.1],
-    [-24.15, -3.31],
-    [-23.65, -1.72],
-    [-24.09, -0.58],
-    [-23.94, 1.84],
-    [-24.02, 3.06],
+    [-24.17, -3.56],
+    [-24.03, -2.14],
+    [-24.14, -0.54],
+    [-24.07, 1.79],
+    [-24.03, 3.39],
     [-23.64, 4.76],
-    [-25.76, -4.72],
-    [-25.68, -3.48],
-    [-25.31, -1.8],
-    [-25.66, -0.39],
-    [-25.77, 2.08],
-    [-25.4, 3.24],
-    [-25.38, 4.47],
+    [-25.77, -4.83],
+    [-25.67, -3.38],
+    [-25.34, -1.81],
+    [-25.66, -0.38],
+    [-25.54, 2.03],
+    [-25.6, 3.43],
+    [-25.27, 5.07],
   ];
   floorMarks.forEach(([x, z], i) => {
     const row = Math.floor(i / 7),
@@ -445,7 +446,7 @@ export function guestList() {
   // The outer wings are clear of the video wall on the upper promenade.
   for (const side of [-1, 1]) {
     for (let i = 0; i < 3; i++)
-      add(-12.22 + 0.46 * Math.cos(i), side * (4.15 + 1.39 * i), -1.6 - 0.61 * side, 8.79);
+      add(-12.22 + 0.46 * Math.cos(i), side * (4.02 + 1.65 * i), -1.6 - 0.61 * side, 8.79);
   }
   // Small groups by the bars and sofas. Toe out instead of facing dead-on so that
   // guests can look from their partner to the dance floor mid-conversation.
@@ -514,7 +515,8 @@ export function guestList() {
       v = list[b];
     u.heading = Math.atan2(v.x - u.x, v.z - u.z);
     v.heading = u.heading + Math.PI;
-    u.partner = v.partner = true;
+    u.partner = b;
+    v.partner = a;
     v.phase = u.phase + 0.235;
   }
   list[30].heading = -0.52;
@@ -828,7 +830,7 @@ export function deckParty(parent, light, invalidate) {
       if (fallback) {
         const { role, seat } = spot;
         actor = performer(style, { ...light, energy, arrival: { value: 1 } }, {
-          sharedGeometry: shared[style], role, seat,
+          sharedGeometry: shared[style], role, seat, spot,
         });
         shared[style] = actor.mesh.geometry;
       } else {
@@ -859,7 +861,7 @@ export function deckParty(parent, light, invalidate) {
         const mixer = spot.role === 'dj' ? mixDesk(mesh, company.bind, rig) : null;
         actor = {
           mesh,
-          update(groove, level, accent, heading, beat, distance) {
+          update(groove, level, accent, heading, beat, distance, hz) {
             if (spot.role === 'lounge') {
               const centre = motion.lounge(rig, mesh, spot, light.time.value, beat);
               effects.place(spot.drink, mesh, centre);
@@ -867,13 +869,13 @@ export function deckParty(parent, light, invalidate) {
               return;
             }
             sample(groove);
+            let pose;
             if (mixer) mixer.update(groove);
-            else
-              mesh.rotation.y =
-                heading +
-                0.165 * Math.sin(groove * 0.41 + style) +
-                0.076 * level * Math.cos(beat * 1.57);
-            motion.dance(rig, mesh, spot, beat, level, accent);
+            else {
+              mesh.rotation.y = heading;
+              pose = motion.step(rig, spot, beat, level, accent, hz);
+            }
+            motion.dance(rig, mesh, spot, beat, level, accent, pose);
           },
           dispose() {
             smoke?.dispose();
@@ -905,9 +907,7 @@ export function deckParty(parent, light, invalidate) {
         if (!who) continue;
         const sway = Math.sin(0.14 * beat + i * 2.72);
         const groove = beat + phase + 0.083 * sway + 0.052 * Math.sin(Math.PI * beat + phase);
-        const turn = spots[i].role === 'dj' ? 0 :
-          spots[i].partner ? 0.57 * Math.sin(0.82 * beat + phase) : 0.383 * sway;
-        who.update(groove, energy.value, pulse, heading + turn, beat, distance);
+        who.update(groove, energy.value, pulse, heading, beat, distance, radio.beatHz);
         shadows.cast(who, fallback ? null : company.bind, y);
       }
       effects.update(beat, !fallback, distance);

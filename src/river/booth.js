@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { cabinTones as tones } from '../constants/cabinTones.ts';
 import { Batch } from './coach.js';
 import { performer } from './performer.js';
 import { dancer, loadCompany } from './company.js';
@@ -28,7 +29,7 @@ const frame = `
   varying float type;
   varying vec2 sight;
   uniform vec3 warm,zenith,haze,sun;
-  uniform float arrival,night,energy,time,roomId,focus;
+  uniform float arrival,night,energy,time,roomId,focus,highlight;
   uniform vec3 accent;
   uniform vec4 feet;
   void main(){
@@ -61,7 +62,7 @@ const frame = `
       col+=vec3(.11,.12,.16)*pow(1.-abs(dot(N,V)),6.);
       col+=accent*.12*exp(-abs(1.33-abs(uv.y))*8.);
     }
-    if(type>1.5&&type<2.5)col=accent*(1.04+.23*energy)+.17*warm;
+    if(type>1.5&&type<2.5)col=accent*(1.04+.23*energy+.7*highlight)+.17*warm;
     if(type>2.5&&type<3.5)col=vec3(1.,.86,.64)*(1.+.18*energy);
     if(type>3.5&&type<4.5){
       float reflection=.23+.62*smoothstep(-.24,.45,R.y)+.11*sin(R.y*45.);
@@ -247,16 +248,112 @@ function pavilion() {
   }
   return b.geometry();
 }
-const tones = [
-  [1, 0.48, 0.19],
-  [0.24, 0.79, 0.96],
-  [1, 0.65, 0.25],
-  [0.92, 0.34, 0.21],
-  [1, 0.48, 0.23],
-  [0.41, 0.84, 0.83],
-  [1, 0.71, 0.37],
-];
+const plateHeight = 0.3;
+// One shared mask. Draw a camera-facing destination plate on each roof so
+// that the numerals also read correctly from the end of the mirrored tail.
+function numberAtlas() {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.font = 'bold 96px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < tones.length; i++) {
+    const y = 128 * i;
+    ctx.beginPath();
+    ctx.moveTo(38, y + 6);
+    ctx.arcTo(240, y + 6, 240, y + 122, 22);
+    ctx.arcTo(240, y + 122, 16, y + 122, 22);
+    ctx.arcTo(16, y + 122, 16, y + 6, 22);
+    ctx.arcTo(16, y + 6, 240, y + 6, 22);
+    ctx.closePath();
+    ctx.fillStyle = '#000';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#777';
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(String(i + 1).padStart(2, '0'), 128, y + 69);
+  }
+  const texture = new T.CanvasTexture(canvas);
+  texture.flipY = false;
+  return texture;
+}
+
+function numberPlate(geometry, uniforms) {
+  const material = new T.ShaderMaterial({
+    uniforms,
+    transparent: true,
+    depthWrite: true,
+    vertexShader: `
+      uniform float roomId, minHeight;
+      varying vec2 cell;
+      void main() {
+        cell = vec2(uv.x, (roomId + 1. - uv.y) / 8.);
+        vec4 p = modelViewMatrix * vec4(0.,0.,0.,1.);
+        float height = max(${plateHeight}, -p.z * minHeight / projectionMatrix[1][1]);
+        p.xy += height * vec2(position.x * 2.,position.y + .18);
+        gl_Position = projectionMatrix * p;
+      }`,
+    fragmentShader: `
+      uniform sampler2D numbers;
+      uniform vec3 accent;
+      uniform float arrival, highlight;
+      varying vec2 cell;
+      void main() {
+        vec4 mask = texture2D(numbers,cell);
+        if (mask.a < .12) discard;
+        vec3 ink = accent * (1.12 + .45 * highlight) + .14 * highlight;
+        gl_FragColor = vec4(mix(vec3(.012,.017,.029),ink,mask.r),mask.a * arrival);
+      }`,
+  });
+  const sign = new T.Mesh(geometry, material);
+  sign.userData.skipReflection = true;
+  sign.renderOrder = 12;
+  return sign;
+}
+
+// Transform the ray into each car's own frame, including suspension and roll.
+export function cabinPicker(rooms) {
+  const bounds = new T.Box3(
+    new T.Vector3(-deckWidth / 2, 0, -deckDepth / 2),
+    new T.Vector3(deckWidth / 2, clearance, deckDepth / 2)
+  );
+  const inverse = new T.Matrix4(), local = new T.Ray(), hit = new T.Vector3();
+  const clip = new T.Vector4();
+  return (ray, camera, point) => {
+    let nearest = Infinity, result = null;
+    for (let i = 0; i < rooms.length; i++) {
+      const { room, sign } = rooms[i];
+      if (!room.visible) continue;
+      local.copy(ray).applyMatrix4(inverse.copy(room.matrixWorld).invert());
+      if (local.intersectBox(bounds, hit)) {
+        hit.applyMatrix4(room.matrixWorld);
+      } else if (sign && camera) {
+        // The small plate extends past the glass. Match its projected size.
+        hit.setFromMatrixPosition(sign.matrixWorld);
+        clip.set(hit.x, hit.y, hit.z, 1).applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix);
+        if (clip.w < camera.near) continue;
+        const height = Math.max(plateHeight * camera.projectionMatrix.elements[5] / clip.w,
+          sign.material.uniforms.minHeight.value);
+        if (Math.abs(point.x - clip.x / clip.w) > height / camera.aspect ||
+            Math.abs(point.y - clip.y / clip.w - 0.18 * height) > height / 2) continue;
+      } else continue;
+      const distance = hit.distanceToSquared(ray.origin);
+      if (distance < nearest) {
+        nearest = distance;
+        result = i;
+      }
+    }
+    return result;
+  };
+}
+
 export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
+  const numbers = numberAtlas(), plate = new T.PlaneGeometry();
   const structure = pavilion(),
     panel = new T.BoxGeometry(deckWidth, clearance, deckDepth);
   const rooms = coaches.map((car, i) => {
@@ -272,6 +369,9 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
       energy: { value: 0 },
       focus: { value: 0 },
       roomId: { value: i },
+      highlight: { value: 0 },
+      numbers: { value: numbers },
+      minHeight: { value: 0 },
     };
     const frameMat = new T.ShaderMaterial({
       vertexShader: vertex,
@@ -291,8 +391,10 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
     windows.renderOrder = 9;
     const actor = castAssets ? dancer(i, castAssets, uniforms) : performer(i, uniforms, { roof: true });
     room.add(new T.Mesh(structure, frameMat), actor.mesh, windows);
+    const sign = numberPlate(plate, uniforms);
+    room.add(sign);
     car.add(room);
-    return { actor, frameMat, glassMat, room, uniforms };
+    return { sign, actor, frameMat, glassMat, room, uniforms };
   });
   const shoe = new T.Vector3(),
     subject = new T.Vector3();
@@ -325,6 +427,7 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
   }
   return {
     subject,
+    hitCabin: cabinPicker(rooms),
     get company() {
       return company;
     },
@@ -340,10 +443,9 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
       const energy = Math.min(1, 0.7 * (r.bass || 0) + 0.33 * (r.mid || 0));
       const accent = Math.max(0, Math.cos(beat * Math.PI * 2)) ** 3 * (0.16 + energy * 0.84);
       for (let i = 0; i < rooms.length; i++) {
-        const { room, uniforms, frameMat } = rooms[i];
+        const { room, sign, uniforms, frameMat } = rooms[i];
         const id = (i + cast) % rooms.length;
         const actor = rooms[id].actor;
-        uniforms.accent.value.fromArray(tones[id]);
         uniforms.energy.value = energy * 0.56 + accent * 0.44;
         actor.mesh.material.transparent = s.arrival < 1;
         room.visible = s.arrival > 0.001;
@@ -351,11 +453,21 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         // A fixed mark on the deck, never a turntable that faces the lens.
         const look = (s.shots?.[i].heading ?? i * Math.PI) + 0.08 * Math.cos(1.7 * id);
         const attention = s.soloist === i ? s.focus : 0;
+        // Keep the readable minimum on the subject, not on blurred cars behind it.
+        uniforms.minHeight.value = (s.minSignHeight ?? 0) * (1 - s.focus + attention);
         frameMat.transparent = attention > 0 || s.arrival < 1;
         uniforms.focus.value = attention;
+        uniforms.highlight.value = s.hovered === i ? 1 : attention * 0.7;
         const relative =
           s.cameraX - s.trainX - room.position.x * coaches[i].scale.x - coaches[i].position.x;
         const distance = Math.hypot(relative, s.cameraZ);
+        // Anchor at the near lip. At eye level the roof hides its own centre.
+        const rim = Math.max(1, Math.abs(relative) / (deckWidth / 2 + 0.13), Math.abs(s.cameraZ) / (deckDepth / 2 + 0.13));
+        // In the long portrait shot the distant roofs converge in projection.
+        const lift = (s.reveal || 0) + (s.signSpread || 0) * (1 + (Math.max(0, distance - 130) / 30) ** 2);
+        if (Number.isFinite(rim)) {
+          sign.position.set(relative / rim, clearance + 0.045 + lift, s.cameraZ / rim);
+        }
         actor.update(
           beat,
           energy,
@@ -383,8 +495,11 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         x.actor.dispose();
         x.frameMat.dispose();
         x.glassMat.dispose();
+        x.sign.material.dispose();
       }
       company?.dispose();
+      numbers?.dispose();
+      plate.dispose();
       panel.dispose();
       structure.dispose();
     },

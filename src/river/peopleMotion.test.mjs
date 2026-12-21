@@ -7,6 +7,7 @@ import { danceTrack, readCompany } from './company.js';
 import { guestList, readDeck } from './deck.js';
 import { partyMotion } from './partyMotion.js';
 import { performer } from './performer.js';
+import { createDanceScore } from '../utils/danceScore.ts';
 
 function cast(name) {
   const bytes = gunzipSync(readFileSync(new URL('./cast/' + name + '.bin', import.meta.url)));
@@ -49,7 +50,7 @@ test('the seven takes wrap in both directions with attached wrists and digits', 
   }
 });
 
-test('deck dances stay attached through four phrase cycles at 60 fps', () => {
+test('all deck dancers keep planted feet and attached limbs at 60 fps', () => {
   const motion = partyMotion(company.bind);
   const arms = [11, 24];
   const rotations = arms.flatMap(() => [new Quaternion(), new Quaternion()]);
@@ -57,9 +58,11 @@ test('deck dances stay attached through four phrase cycles at 60 fps', () => {
   const upper = new Vector3(), lower = new Vector3(), elbow = new Vector3();
   const elbowBendLimit = (145 * Math.PI) / 180;
   const frameFlipLimit = Math.PI / 4;
-  for (const spot of guestList().filter(({ role }) => role === 'dance')) {
+  for (const spot of guestList().filter(({ role }) => role === 'dance' || role === 'balcony')) {
     const model = new Group();
     const { rig, sample } = danceTrack(company, spot.take);
+    const planted = [false, false], contacts = [new Matrix4(), new Matrix4()];
+    let highStep = 0, highestJump = 0;
     for (let frame = 0; frame < 64 * 60; frame++) {
       const beat = frame / 30;
       const groove = beat + spot.phase + 0.083 * Math.sin(0.14 * beat + spot.index * 2.72)
@@ -67,8 +70,27 @@ test('deck dances stay attached through four phrase cycles at 60 fps', () => {
       const energy = 0.49 * 0.71 + 0.31 * 0.41;
       const accent = Math.max(0, Math.cos(beat * 2 * Math.PI)) ** 3 * (0.19 + 0.81 * energy);
       sample(groove);
-      motion.dance(rig, model, spot, beat, energy, accent);
+      const pose = motion.step(rig, spot, beat, energy, accent, 2);
+      motion.dance(rig, model, spot, beat, energy, accent, pose);
+      highestJump = Math.max(highestJump, model.position.y - spot.y - 0.008);
+      assert(pose.feet.some((foot) => foot.y === 0));
       for (const [side, i] of arms.entries()) {
+        const hip = i - 5, ankle = hip + 2;
+        attachment(rig, 0, hip);
+        attachment(rig, hip, hip + 1);
+        attachment(rig, hip + 1, ankle);
+        attachment(rig, ankle, ankle + 1);
+        const foot = pose.feet[side];
+        highStep = Math.max(foot.y, highStep);
+        const down = foot.y === 0 && pose.jump === 0;
+        if (down && planted[side]) {
+          const previous = contacts[side].elements;
+          assert(rig[ankle].elements.every((x, k) => Math.abs(x - previous[k]) < 1e-8),
+            'a planted foot translated or pivoted');
+        }
+        contacts[side].copy(rig[ankle]);
+        planted[side] = down;
+        attachment(rig, i - 1, i);
         attachment(rig, i, i + 1);
         attachment(rig, i + 1, i + 2);
         elbow.copy(rest[i + 1]).applyMatrix4(rig[i + 1]);
@@ -83,6 +105,62 @@ test('deck dances stay attached through four phrase cycles at 60 fps', () => {
         }
       }
     }
+    assert(highStep > 0.12, 'missing high steps');
+    if (spot.role === 'balcony') assert(highestJump < 1e-8);
+    else assert(highestJump > 0.04);
+  }
+});
+
+test('eight facing pairs trade their lead and answering gestures', () => {
+  const score = createDanceScore(), spots = guestList();
+  const pairs = spots.filter((spot) => spot.partner > spot.index);
+  assert.equal(pairs.length, 8);
+  function gestures(spot, bar) {
+    const trace = [];
+    for (let count = 0; count < 4; count++) {
+      const { arms } = score(4 * bar + count, spot, 1, 0);
+      // Compare leading arms first, independent of which hand leads.
+      for (const i of spot.index % 2 ? [0, 1] : [1, 0]) {
+        trace.push(arms[i].lift, arms[i].sweep, arms[i].bend, arms[i].twist);
+      }
+    }
+    return trace;
+  }
+  const difference = (a, b) => Math.max(...a.map((value, i) => Math.abs(value - b[i])));
+  for (const a of pairs) {
+    const b = spots[a.partner], bar = 2 + 2 * (a.index % 3);
+    assert.equal(b.partner, a.index);
+    const call = gestures(a, bar), answer = gestures(b, bar);
+    assert(difference(call, answer) > 1, 'both dancers performed the same part');
+    // Allow the small individual delay and wrist accents in each response.
+    assert(difference(call, gestures(b, bar + 1)) < 0.4);
+    assert(difference(answer, gestures(a, bar + 1)) < 0.4);
+  }
+});
+
+test('jumps follow gravity at different tempos and stay grounded in the cabins', () => {
+  const score = createDanceScore();
+  for (const hz of [1.5, 2, 2.6]) {
+    const y = (t) => score(6.5 + t * hz, { index: 0 }, 1, 0, hz).jump;
+    const dt = 1 / 60;
+    assert(y(0) > 0.04);
+    assert(Math.abs((y(-dt) - 2 * y(0) + y(dt)) / dt ** 2 + 9.81) < 1e-8);
+    assert.equal(y(-0.2), 0);
+    assert.equal(y(0.2), 0);
+  }
+  for (const [index, track] of company.tracks.entries()) {
+    const part = { index, soloBars: track.size / company.rate / 4 };
+    const phrases = new Set();
+    for (let bar = 0; bar < 64; bar++) {
+      const trace = [];
+      for (let count = 0; count < 4; count++) {
+        const pose = score(4 * bar + count, part, 1, 0);
+        assert.equal(pose.jump, 0);
+        trace.push(...pose.arms.map((arm) => arm.lift.toFixed(2)));
+      }
+      phrases.add(trace.join());
+    }
+    assert(phrases.size >= 24, 'a solo repeats too few arm sequences');
   }
 });
 

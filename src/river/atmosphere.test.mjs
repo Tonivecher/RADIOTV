@@ -45,6 +45,16 @@ for (const uv of ['uv', 'uvLit']) {
   assert.match(skyBeforeBranches, new RegExp(`textureGrad\\(clouds,\\s*${uv},\\s*dx,\\s*dy\\)`));
 }
 assert.match(skyBeforeBranches, /fwidth\(sunDist\)/, 'filter the limb at the projected disc size');
+
+// The two cirrus taps must read the same mip at both plate resolutions.
+assert.match(skyBeforeBranches, /highLitUv\s*=\s*uvHigh\s*\+\s*lightStep\b/);
+for (const uv of ['uvHigh', 'highLitUv']) {
+  assert.match(skyBeforeBranches, new RegExp(`textureLod\\(clouds,\\s*${uv},\\s*highLod\\)`));
+}
+assert.match(skyBeforeBranches, /highDensity\s*-\s*highLit\b/, 'cirrus shading follows a signed light gradient');
+const grazing = skyBeforeBranches.match(/float grazing\s*=([^;]+);/)?.[1] ?? '';
+assert.match(grazing, /\blowSun\b.*\bairy\b.*\bcosSun\b/s, 'limit relief to low solar light and cloud elevation');
+assert.match(grazing, /\bsunDist\b.*\breadyTex\b/s, 'protect the solar limb and clear-sky fallback');
 assert.match(skyFrag, /cell\.x\s*=\s*mod\(cell\.x,\s*rate\.x\)/, 'star positions repeat across a full turn');
 
 for (const m of skyFrag.matchAll(/starLayer\([^,]+,[^,]+,\s*([0-9.]+)\s*,/g)) {

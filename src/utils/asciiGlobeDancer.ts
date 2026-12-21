@@ -1,4 +1,5 @@
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
+import { createDanceScore, type DancePose } from './danceScore';
 
 export type Rgb = [number, number, number];
 export type DancerId = 0 | 1 | 2 | 3;
@@ -156,10 +157,16 @@ const COLS = 30;
 const ROWS = 32;
 const SS = 3;
 const GROUND_Y = ROWS - 2.1;
-const HIP_BASE_Y = 19.2;
 const RAMP = [':', '-', '=', '+', '*', '#', '%', '@'];
 const LIGHT = { x: -0.58, y: -0.8 };
 const THICK = 1.08;
+
+const dancerCell = (radius: number) => Math.max(3.8, Math.min(5.5, radius * 0.084));
+
+// Keep the full grid above the contact point available for jumps and raised arms.
+export function dancerHeight(radius: number): number {
+  return GROUND_Y * dancerCell(radius);
+}
 
 const MALE_STYLE: BodyStyle = {
   shoulderW: 3.25,
@@ -2130,6 +2137,38 @@ const RAVE_MOVES: readonly MoveFn[] = [
   },
 ];
 
+// Translate the stage steps to the globe's shorter, wider silhouettes.
+// A planted sneaker stays under the support side while the hips travel.
+const sampleSteps = createDanceScore();
+const spins = new Set([MALE_MOVES[2], MALE_MOVES[22], FEMALE_MOVES[1], FEMALE_MOVES[20],
+  FUNK_MOVES[10], RAVE_MOVES[8]]);
+function globeFootwork(move: DancePose, style: BodyStyle): Pose {
+  const hipX = 12 * move.x;
+  function leg(side: number) {
+    const foot = move.feet[side > 0 ? 0 : 1];
+    const x = 12 * foot.x - 0.9 * hipX - side * (style.hipW - 1.12);
+    const y = 10.1 - 11 * (move.sink + foot.y);
+    const z = 12 * (foot.z + 0.052 - move.z);
+    const angle = Math.atan2(x, y);
+    const pitch = Math.atan2(z, Math.hypot(x, y));
+    const bend = Math.acos(Math.min(0.998, Math.hypot(x, y, z) / 10.5));
+    return limb(angle, pitch + bend, angle, pitch - bend);
+  }
+  function arm(side: number) {
+    const { lift, sweep, bend, twist } = move.arms[side > 0 ? 0 : 1];
+    const reach = side * lift * (1 - 0.38 * Math.max(0, Math.sin(sweep)));
+    return limb(reach, 0.57 * sweep, reach + side * bend * Math.sin(twist),
+      0.34 * sweep + 0.66 * bend * Math.cos(twist));
+  }
+  return {
+    hipX, hop: 16 * move.jump, lean: -move.lean, bodyRoll: -move.tilt,
+    torsoPitch: move.pitch, shoulderYaw: move.turn, hipYaw: move.yaw, globalYaw: 0,
+    headTilt: move.shrug - move.lean, headNod: move.nod, hairSwing: 9 * move.x + move.wrist * 0.32,
+    skirtFlare: 0.45 + Math.abs(move.yaw) + 4 * move.jump,
+    legL: leg(-1), legR: leg(1), armL: arm(-1), armR: arm(1),
+  };
+}
+
 // Lively idle groove when music is paused
 const idleGroovePose = (r: RhythmCtx, isFeminine: boolean): Pose => {
   const sway = Math.sin(Math.PI * r.beat * 0.5);
@@ -2207,7 +2246,7 @@ interface DancerRuntime {
   smoothStereo: number;
   smoothInertia: number;
   flourishBoost: number;
-  barOffset: number;
+  musicBeat: number;
   smoothedPose: Pose | null;
   hi: HTMLCanvasElement | null;
   hiCtx: CanvasRenderingContext2D | null;
@@ -2262,7 +2301,7 @@ function createRuntime(id: DancerId): DancerRuntime {
     smoothStereo: 0,
     smoothInertia: 0,
     flourishBoost: 0,
-    barOffset: 0, // Shared bar clock aligns periodic 4-dancer chorus syncs
+    musicBeat: 0,
     smoothedPose: null,
     hi: null,
     hiCtx: null,
@@ -2375,10 +2414,12 @@ function buildFigure(
   const elbowR = along(sR, dirOf(pose.armR.a1, pose.armR.f1), upperArmLen);
   const wristR = along(elbowR, dirOf(pose.armR.a2, pose.armR.f2), foreArmLen);
 
-  const kneeL = along(hL, dirOf(pose.legL.a1, pose.legL.f1), thighLen);
-  const ankleL = along(kneeL, dirOf(pose.legL.a2, pose.legL.f2), shinLen);
-  const kneeR = along(hR, dirOf(pose.legR.a1, pose.legR.f1), thighLen);
-  const ankleR = along(kneeR, dirOf(pose.legR.a2, pose.legR.f2), shinLen);
+  // Negative hop is compression. Absorb it at the knees before projection.
+  const compression = Math.min(0.34, Math.max(0, -pose.hop) * 0.18);
+  const kneeL = along(hL, dirOf(pose.legL.a1, pose.legL.f1 + compression), thighLen);
+  const ankleL = along(kneeL, dirOf(pose.legL.a2, pose.legL.f2 - compression), shinLen);
+  const kneeR = along(hR, dirOf(pose.legR.a1, pose.legR.f1 + compression), thighLen);
+  const ankleR = along(kneeR, dirOf(pose.legR.a2, pose.legR.f2 - compression), shinLen);
 
   const toeL: V3 = { x: ankleL.x - 0.88, y: ankleL.y + 0.56, z: ankleL.z + 1.7 };
   const toeR: V3 = { x: ankleR.x + 0.88, y: ankleR.y + 0.56, z: ankleR.z + 1.7 };
@@ -2448,16 +2489,23 @@ function buildFigure(
     skirtR: world(skirtROff),
   };
 
-  const lowestFootY = Math.max(W.aL.y + 0.72, W.aR.y + 0.72, W.tL.y + 0.25, W.tR.y + 0.25);
-  const hipBaseY = GROUND_Y - lowestFootY - Math.max(-2.2, pose.hop * 0.92);
+  // Test the projected toe and heel radii, including the perspective
+  // change when a kick brings the shoe towards the viewer.
+  const perspective = (p: V3) => 50 / (50 - p.z * 0.85);
+  const sole = (ankle: V3, toe: V3) => Math.max(
+    (ankle.y + THICK) * perspective(ankle),
+    (toe.y + 0.86 * THICK) * perspective(toe)
+  );
+  const left = sole(W.aL, W.tL), right = sole(W.aR, W.tR);
+  const hop = Math.max(0, pose.hop);
+  const hipBaseY = GROUND_Y - Math.max(left, right) - hop * 0.92;
   const cx = COLS * 0.5 + pose.hipX * 0.9;
-  const clampedHipY = Math.min(HIP_BASE_Y + 3.4, hipBaseY);
 
   const proj = (p: V3): Projected => {
-    const k = 50 / (50 - p.z * 0.85);
+    const k = perspective(p);
     return {
       x: cx + p.x * k,
-      y: clampedHipY + p.y * k,
+      y: hipBaseY + p.y * k,
       z: p.z,
       k,
     };
@@ -2703,7 +2751,9 @@ function buildFigure(
   }
 
   items.sort((a, b) => a.z - b.z);
-  return { items, shadowX: pose.hipX * 0.9, hop: Math.max(0, pose.hop) };
+  const support = smooth(0.5 + (right - left) * 0.3);
+  const shadowX = lerp(P.aL.x, P.aR.x, support) - COLS * 0.5;
+  return { items, shadowX, hop };
 }
 
 // ─────────────── Reusable Glyph Cell Batch Buffer (zero per-frame GC) ───────────────
@@ -2721,8 +2771,7 @@ const activeCells: ActiveCell[] = [];
 // ─────────────── Main Canvas Layer Entrypoint ───────────────
 
 /**
- * Renders a crisp, high-energy, rhythm-locked volumetric 3D ASCII dancer standing directly
- * on top of a globe. Supports male (Globe 0) and female (Globe 1), with 48 unique moves + duo showcases.
+ * Render one of the four dancers on its moving globe.
  */
 export function renderAsciiGlobeDancer(
   ctx: CanvasRenderingContext2D,
@@ -2765,8 +2814,9 @@ export function renderAsciiGlobeDancer(
   const stereoBias = audio.isPlaying ? (audio.right - audio.left) * 0.9 : 0;
 
   const beatHz = grooveBpm / 60;
-  const musicBeat = timeSec * beatHz;
-  const shiftedBeat = musicBeat + rt.barOffset;
+  // Integrate tempo changes without rescaling all the elapsed music.
+  if (animate) rt.musicBeat += dt * beatHz;
+  const musicBeat = rt.musicBeat;
 
   if (animate) {
     const targetPlayBlend = audio.isPlaying ? 1 : 0;
@@ -2786,7 +2836,7 @@ export function renderAsciiGlobeDancer(
     const targetInertia = Math.max(-0.26, Math.min(0.26, -globeVelU * 0.44));
     rt.smoothInertia += (targetInertia - rt.smoothInertia) * (1 - Math.exp(-dt * 7.5));
 
-    const bar = Math.floor(shiftedBeat / MOVE_BEATS);
+    const bar = Math.floor(musicBeat / MOVE_BEATS);
     if (bar !== rt.currentBar) {
       rt.currentBar = bar;
       rt.currentMoveIdx = rt.nextMoveIdx;
@@ -2811,7 +2861,7 @@ export function renderAsciiGlobeDancer(
     rt.flourishBoost * 0.16;
   const kick = clamp01(rt.kickPulse * 0.72 + collisionGlow * 0.55);
 
-  const localBeat = shiftedBeat - Math.floor(shiftedBeat / MOVE_BEATS) * MOVE_BEATS;
+  const localBeat = musicBeat - Math.floor(musicBeat / MOVE_BEATS) * MOVE_BEATS;
   const barProgress = localBeat / MOVE_BEATS;
 
   const rhythmCtx: RhythmCtx = {
@@ -2828,6 +2878,14 @@ export function renderAsciiGlobeDancer(
   const curMove = moves[rt.currentMoveIdx] || moves[0];
   const nxtMove = moves[rt.nextMoveIdx] || moves[1];
   let musicPose = curMove(rhythmCtx);
+
+  // Alternate a full solo with a four-count response. Leave spins and
+  // the synchronized eight-count chorus their full duration.
+  if (rt.currentBar % 2 === 1 && localBeat > 3 && !spins.has(curMove)) {
+    const count = 4 * Math.floor(rt.currentBar / 2) + localBeat - 4;
+    const steps = sampleSteps(count, { index: rt.id }, liveLevel, kick, beatHz);
+    musicPose = blendPose(musicPose, globeFootwork(steps, style), smooth(localBeat - 3));
+  }
 
   const blendStart = MOVE_BEATS - BLEND_BEATS;
   if (localBeat > blendStart) {
@@ -2890,7 +2948,7 @@ export function renderAsciiGlobeDancer(
   const data = loCtx.getImageData(0, 0, COLS, ROWS).data;
 
   // 3. Anchor feet directly onto the north pole of the globe
-  const cell = Math.max(3.8, Math.min(5.5, globeRadius * 0.084));
+  const cell = dancerCell(globeRadius);
   const dancerW = COLS * cell;
   const footAnchorY = globeCy - globeRadius + globeRadius * 0.07;
   const originX = globeCx - dancerW * 0.5;

@@ -1,9 +1,9 @@
 import { Euler, Matrix4, Quaternion, Vector3, MathUtils } from 'three';
 import { forearmRoll } from './gesture.js';
-import { danceHands } from './danceHands.js';
+import { createDanceScore } from '../utils/danceScore.ts';
+import { danceRig } from './danceRig.js';
 
 const { euclideanModulo } = MathUtils;
-const tau = Math.PI * 2;
 const phrase = (x, start, end, fade) =>
   MathUtils.smootherstep(x, start, start + fade) * (1 - MathUtils.smootherstep(x, end - fade, end));
 
@@ -15,11 +15,8 @@ export function partyMotion(bind) {
   );
   const lengths = rest.map((v, i) => (i === 0 ? 0 : v.distanceTo(rest[i - 1])));
   const softenRoll = forearmRoll(bind);
-  const poseHands = danceHands(rest, place);
-  const elbowPlanes = [11, 24].map((upper) => {
-    const humerus = new Vector3().subVectors(rest[upper + 1], rest[upper]).normalize();
-    return new Vector3().crossVectors(humerus, new Vector3().subVectors(rest[upper + 2], rest[upper + 1])).normalize();
-  });
+  const score = createDanceScore();
+  const movement = danceRig(bind);
   const origin = new Vector3(),
     reach = new Vector3(),
     pole = new Vector3(),
@@ -83,14 +80,6 @@ export function partyMotion(bind) {
     for (let j = tips; j < tips + 5; j++) rig[j].premultiply(delta);
   }
 
-  function turnArm(rig, arm, start, pivot, rotation) {
-    offset.copy(pivot).applyQuaternion(rotation).negate().add(pivot);
-    m.makeRotationFromQuaternion(rotation).setPosition(offset);
-    for (let i = start; i < arm + 8; i++) rig[i].premultiply(m);
-    const tips = arm === 11 ? 32 : 37;
-    for (let i = tips; i < tips + 5; i++) rig[i].premultiply(m);
-  }
-
   function lean(rig, x, y, z) {
     at(rig, 0, pivot);
     q.setFromEuler(euler.set(x, y, z, 'YXZ'));
@@ -102,106 +91,19 @@ export function partyMotion(bind) {
     }
   }
 
-  // Sink into the beat on landing. Keep each captured ankle where it
-  // was and fold the knee in the leg's original plane as the hips lower.
-  function land(rig, amount) {
-    if (amount < 0.00001) return;
-    for (let i = 0; i < rig.length; i++) {
-      if ((i >= 7 && i <= 9) || (i >= 20 && i <= 22)) continue;
-      rig[i].elements[13] -= amount;
-    }
-    for (let s = 1; s >= -1; s -= 2) {
-      const hip = s === 1 ? 6 : 19;
-      at(rig, hip, origin);
-      at(rig, hip + 2, goal);
-      reach.subVectors(goal, origin).normalize();
-      at(rig, hip + 1, pole).sub(origin);
-      pole.addScaledVector(reach, -pole.dot(reach));
-      pole.addScaledVector(from.set(0, 0, 1).transformDirection(rig[0]), 0.043);
-      limb(rig, hip);
-    }
+  // The upper-body pass also accepts an unmodified take with captured
+  // foot contacts. In the live ensemble, step first sets the new contacts.
+  function step(rig, spot, beat, energy, accent, hz) {
+    const pose = score(beat, spot, energy, accent, hz);
+    movement.step(rig, pose);
+    return pose;
   }
 
-  function dance(rig, mesh, spot, beat, energy, accent) {
-    const { index, phase, role } = spot;
-    if (role === 'dj') return softenRoll(rig);
-    const bar = euclideanModulo(beat + 0.28 * Math.sin(phase), 16);
-    const call = phrase(bar, 1, 9.3, 1.56);
-    const local = euclideanModulo(beat + phase, 13);
-    const answer = phrase(local, 1, 8.3, 1.48);
-    const mode = index % 5;
-    const groupLift = call * (mode === 3 ? 0.46 : 1);
-    let lift = groupLift + answer * (1 - groupLift);
-    if (mode === 0) lift = answer;
-    if (mode === 1) lift = call;
-    const beatOffset = 0.056 * Math.cos(index * 1.14);
-    const pulse = Math.sin(tau * (beat + beatOffset));
-    const wave = Math.sin((beat + 0.19 * phase) * Math.PI * 0.5);
-    const kick = 0.37 + 0.63 * energy;
-    const bouncing = mode === 2 || mode === 4;
-    const step = euclideanModulo(beat + beatOffset, bouncing ? 1 : 2);
-    const airborne = Math.sin(Math.PI * MathUtils.clamp((step - 0.08) / 0.78, 0, 1)) ** 4;
-    const load = 1 - MathUtils.smootherstep(Math.min(step, (bouncing ? 1 : 2) - step), 0, 0.26);
-    land(rig, load * lift * kick * (bouncing ? 0.049 : 0.029));
-    mesh.position.y =
-      spot.y + 0.008 + (bouncing ? 0.032 + 0.054 * kick : 0.039) * lift * airborne;
-    lean(
-      rig,
-      0.056 * pulse * kick - 0.069 * lift + 0.052 * accent,
-      0.115 * wave,
-      0.104 * wave * (0.51 + lift) * kick
-    );
-    const clap = mode === 1;
-    const both = clap || mode === 2 || mode === 3;
-    const leader = index % 2 ? 1 : -1;
-    const close = 0.5 + 0.5 * Math.cos(tau * (beat + beatOffset) - 0.31);
-    for (let side = 1; side >= -1; side -= 2) {
-      const upper = side === 1 ? 11 : 24;
-      const swing = side === leader ? pulse : -pulse;
-      const up = mode === 3 ? 2.11 : 2.29;
-      const drive = both || side === leader ? lift * kick : 0;
-      if (drive) {
-        at(rig, upper, pivot);
-        q.setFromEuler(euler.set(
-          -drive * (clap ? 0.17 + 0.19 * close : 0.26 + 0.08 * swing),
-          -side * drive * (clap ? 0.39 * close : 0.119 * wave),
-          side * drive * (clap ? 2.06 + 0.33 * (1 - close) : up + 0.25 * swing),
-          'YXZ'
-        ));
-        turnArm(rig, upper, upper, pivot, q);
-      }
-
-      at(rig, upper, origin);
-      at(rig, upper + 1, pivot);
-      at(rig, upper + 2, end);
-      from.subVectors(pivot, origin).normalize();
-      to.subVectors(end, pivot).normalize();
-      const bend = from.angleTo(to);
-      const curl = drive * (clap ? -0.56 + 0.22 * close : -0.69 + 0.17 * swing);
-      reach.crossVectors(from, to);
-      const requested = curl * MathUtils.smoothstep(reach.length(), 0.06, 0.29) *
-        (1 - MathUtils.smoothstep(bend, 1.72, 2.26));
-      // Brake before full extension. Add a small bend in the upper arm's own
-      // plane near straight, where the captured cross product loses direction.
-      // Combining rotation vectors keeps that correction continuous at zero.
-      const reserve = 0.83 * bend + 0.0001;
-      const flex = reserve * Math.tanh(requested / reserve);
-      const release = 0.5 + 0.5 * Math.sin(0.5 * Math.PI * beat + 0.27 * phase + side * 0.85);
-      const rebound = (0.18 + 0.16 * release) *
-        (1 - MathUtils.smootherstep(bend + flex, 0.025, 0.57));
-      reach.normalize().multiplyScalar(flex).addScaledVector(
-        goal.copy(elbowPlanes[side === 1 ? 0 : 1]).transformDirection(rig[upper]), rebound);
-      const correction = reach.length();
-      if (correction > 1e-8) {
-        q.setFromAxisAngle(reach.multiplyScalar(1 / correction), correction);
-        turnArm(rig, upper, upper + 1, pivot, q);
-      }
-      const handPhase = tau * (beat + beatOffset - 0.105) + side * 0.34;
-      const drag = -0.16 * kick * (0.35 + 0.65 * drive) * Math.cos(handPhase);
-      const relaxed = 1 - 0.48 * drive + 0.10 * release;
-      const gather = 0.50 + 0.29 * release + 0.21 * Math.sin(handPhase - 0.55) - 0.26 * drive;
-      poseHands(rig, side, relaxed, drag, gather, 1 - MathUtils.smoothstep(bend + flex, 0.15, 0.88));
-    }
+  function dance(rig, mesh, spot, beat, energy, accent, pose) {
+    if (spot.role === 'dj') return softenRoll(rig);
+    pose ??= score(beat, spot, energy, accent);
+    mesh.position.y = spot.y + 0.008 + pose.jump;
+    movement.gesture(rig, pose, beat, spot.index);
     softenRoll(rig);
   }
 
@@ -301,5 +203,5 @@ export function partyMotion(bind) {
     softenRoll(rig);
     return cup.sub(goal).add(end);
   }
-  return { dance, lounge };
+  return { step, dance, lounge };
 }

@@ -109,7 +109,8 @@ const skyFragment = `
    float highFootprint=max(dot(highPixelX,highPixelX),dot(highPixelY,highPixelY));
    float highLod=max(2.-cloudBias,.5*log2(max(1.,highFootprint)));
    float highLuma=dot(textureLod(clouds,uvHigh,highLod).rgb,weights);
-   float cirrus=smoothstep(.31,.66,highLuma-plateMask(uvHigh)*.16)
+   float highDensity=highLuma-plateMask(uvHigh)*.16;
+   float cirrus=smoothstep(.31,.66,highDensity)
           *smoothstep(.022,.23,posElev)*(1.-smoothstep(.74,1.29,posElev))*(1.-.65*lowCloud);
 
    float cloudOpacity=(.86*lowCloud+.24*cirrus)*readyTex;
@@ -171,6 +172,25 @@ const skyFragment = `
    // Delicate sunlit cirrus wisps aloft.
    vec3 cirrusCol=mix(mix(warm*1.08,vec3(.96,.98,1.),day),vec3(.24,.35,.55),night);
    c=mix(c,cirrusCol,cirrus*readyTex*horizonFade*(.30+.19*twilight-.17*night));
+
+   // Grazing sunlight brings out thin cloud bodies on the sunward side.
+   float lowSun=smoothstep(.015,.14,solar.y)*(1.-smoothstep(.29,.43,solar.y));
+   float airy=smoothstep(.04,.16,posElev)*(1.-smoothstep(.49,.77,posElev));
+   float grazing=lowSun*airy*smoothstep(-.18,.88,cosSun)
+       *smoothstep(.035,.12,sunDist)*readyTex;
+   // Compare locally against the plate's blue background to isolate sparse low clouds.
+   vec3 cloudWeights=vec3(.55,.45,-.65);
+   float thinDetail=dot(raw-avg,cloudWeights)+.45*max(ridge,0.);
+   float thinBody=smoothstep(.004,.052,thinDetail)*(1.-plateSuppression)
+       *(1.-smoothstep(.13,.39,baseDensity));
+   float thinLight=smoothstep(-.09,.11,luma-lumaLit);
+   // Use the cirrus layer's own footprint for both sides of its light gradient.
+   vec2 highLitUv=uvHigh+lightStep*vec2(1.,.78);
+   float highLit=dot(textureLod(clouds,highLitUv,highLod).rgb,weights)-plateMask(highLitUv)*.16;
+   float cirrusLight=smoothstep(-.13,.17,highDensity-highLit);
+   vec3 shade=vec3(-.15,-.17,-.20), crest=vec3(.31,.24,.18);
+   c+=grazing*(mix(shade,crest,thinLight)*thinBody*.34
+       +mix(shade,crest,cirrusLight)*cirrus*(1.-lowCloud));
 
    // A screen-space limb width keeps the disc stable from wide shots to a close-up.
    float limbWidth=max(.00065,fwidth(sunDist)*.72);

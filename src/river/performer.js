@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { createDanceScore } from '../utils/danceScore.ts';
+import { armFrames } from './danceRig.js';
 
 // All measurements in metres. Hip, chest, head and hair are followed by
 // two chains of upper arm, forearm, hand, thigh, shin and trainer.
@@ -574,25 +576,8 @@ function wardrobe(id, roof) {
   return g;
 }
 
-// Hand level, elbow bend, reach, outward sweep. A held arm still responds
-// to the shoulder. Each row is a phrase, not a single repeated pose.
-const gestures = [
-  [0.11, 0.72, 0.07, 0.07],
-  [0.4, 1.51, 0.12, 0.19],
-  [0.81, 0.84, 0.29, 0.12],
-  [1.32, 1.39, 0.31, 0.34],
-  [2.67, 0.42, 0.24, 0.14],
-  [1.84, 0.94, 0.33, 0.33],
-  [0.29, 0.25, 0.13, 0.06],
-  [0.66, 1.19, 0.67, 0.26],
-  [1.02, 0.57, 0.53, 0.27],
-];
-const phrases = [
-  [1, 1, 3, 0, 4, 1, 2, 7, 1, 6, 0, 1, 4, 1, 5, 0],
-  [0, 2, 3, 1, 4, 0, 4, 5, 2, 3, 6, 7, 8, 2, 0, 1],
-  [7, 1, 3, 2, 8, 8, 2, 0, 1, 7, 3, 2, 1, 5, 1, 0],
-  [6, 1, 7, 3, 1, 4, 2, 5, 5, 4, 4, 4, 3, 5, 1, 4],
-];
+const score = createDanceScore();
+const frames = armFrames();
 const a = new V(),
   b = new V(),
   knee = new V(),
@@ -605,15 +590,20 @@ function local(matrix, base, x, y, z, yaw, pitch, roll) {
   matrix.makeRotationFromEuler(euler.set(pitch, yaw, roll, 'YXZ')).setPosition(x, y, z);
   if (base) matrix.premultiply(base);
 }
+function ankleHeight(foot) {
+  if (!foot) return 0.084;
+  const toe = sin(foot.pitch);
+  return 0.084 + foot.y + Math.max(0.211 * toe, -0.101 * toe);
+}
 // Solve a planted ankle and a pole-directed knee, never stretch the shin.
-function solveLeg(thigh, shin, side) {
+function solveLeg(thigh, shin, side, yaw) {
   axis.subVectors(b, a);
   const distance = axis.length();
   const length = Math.min(distance, 0.879);
   axis.multiplyScalar(1 / distance);
   b.copy(a).addScaledVector(axis, length);
   const along = (length * length + 0.448 ** 2 - 0.434 ** 2) / (2 * length);
-  pole.set(side * 0.28, 0, 1);
+  pole.set(side * 0.28, 0, 1).applyAxisAngle(axisY, -yaw);
   pole.addScaledVector(axis, -pole.dot(axis)).normalize();
   knee
     .copy(a)
@@ -637,133 +627,70 @@ function poseDigits(matrices, side, palm, relaxed, gather) {
     tip.setPosition(pole.copy(middle).sub(knee.copy(middle).applyMatrix4(tip))).premultiply(base);
   }
 }
-export function dancerPose(rig, id, beat, energy, accent = 0, { roof, role, seatHeight, digitRig } = {}) {
-  const cut = kit(id)[5],
-    femme = roof || cut === 1 || cut === 3;
+export function dancerPose(rig, id, beat, energy, accent = 0,
+  { roof, role, seatHeight, digitRig, spot, hz } = {}) {
+  const cut = kit(id)[5], femme = roof || cut === 1 || cut === 3;
   const phase = id * 2.39;
-  const t = beat + 0.065 * sin(phase) - 0.04;
-  const pulse = 2 * pi * t,
-    bar = pi * t;
+  const bar = pi * (beat + 0.065 * sin(phase) - 0.04);
+  const pulse = 2 * bar, groove = sin(bar - 0.44);
   const quiet = role === 'lounge' || role === 'dj';
-  const weight = sin(bar * 0.5 + phase * 0.06) * (quiet ? 0.28 : 1),
-    groove = sin(bar - 0.44);
-  const drive = (0.74 + 0.25 * energy + 0.09 * accent) * (quiet ? 0.48 : 1);
-  const strike = (0.5 + 0.5 * cos(pulse - 0.42)) ** 2;
-  const slide = (cut === 2 ? 0.18 : 0.127) * weight * drive + 0.027 * groove;
-  const yaw =
-    0.24 * sin(bar * 0.5 - 0.55) + 0.18 * sin(bar * 0.25 + phase) + 0.12 * sin(bar * 0.125);
-  const h = seatHeight ??
-    (0.915 - drive * (0.046 * strike + 0.028 * (1 + sin(0.5 * bar + phase)) + 0.013 * groove));
-  const dip =
-    (cut === 0 ? 0.19 : 0.1) + 0.07 * drive * sin(pulse - 0.95) + 0.092 * cos(bar * 0.25 + 0.1);
-  local(rig[0], null, slide, h, 0.031 * cos(bar + 0.4), yaw * 0.62, 0.018, 0.102 * weight);
-  local(
-    rig[1],
-    null,
-    slide,
-    h,
-    0.031 * cos(bar + 0.4),
-    yaw - 0.24 * groove * drive,
-    dip,
-    -0.137 * weight + 0.056 * sin(bar - 0.78)
-  );
-  local(
-    rig[2],
-    rig[1],
-    0,
-    0.679,
-    0.02,
-    0.37 * sin(0.56 * bar + phase) - 0.25 * yaw,
-    0.127 * cos(pulse - 0.74) - 0.52 * dip,
-    0.106 * sin(0.5 * bar - 0.84)
-  );
-  local(
-    rig[3],
-    rig[2],
-    0,
-    0.085,
-    -0.132,
-    0.14 * cos(bar),
-    0.39 + 0.19 * cos(pulse - 1.6),
-    0.33 * sin(bar - 1.03)
-  );
+  const move = quiet ? null : score(beat, spot ?? { index: id, soloBars: roof ? 12 : 0 }, energy, accent, hz);
+  const slide = move ? move.x : 0.022 * sin(0.5 * bar + phase) + 0.027 * groove;
+  const z = move ? move.z : 0.031 * cos(bar + 0.4);
+  const yaw = move ? move.yaw : 0.14 * sin(0.5 * bar - 0.55) + 0.12 * sin(0.25 * bar + phase);
+  const dip = (cut === 0 ? 0.14 : 0.085) + (move ? move.pitch : 0.07 * cos(bar * 0.25));
+  let h = seatHeight ?? (move ? 0.949 - move.sink : 0.89 - 0.013 * cos(pulse));
+  local(rig[0], null, slide, h, z, yaw, 0.018, move?.tilt ?? 0);
+  // Fit the loaded hip to both trainer contacts before solving either leg.
+  for (let i = 0; move && i < 2; i++) {
+    const foot = move.feet[i];
+    a.set(i ? -0.102 : 0.102, 0, 0).applyMatrix4(rig[0]);
+    const reach = 0.879 ** 2 - (foot.x - a.x) ** 2 - (foot.z - a.z) ** 2;
+    h = Math.min(h, ankleHeight(foot) + Math.sqrt(Math.max(0, reach)) - (a.y - rig[0].elements[13]));
+  }
+  rig[0].elements[13] = h;
+  local(rig[1], null, slide, h, z, move?.turn ?? yaw - 0.1 * groove, dip,
+    move?.lean ?? 0.04 * sin(bar - 0.78));
+  local(rig[2], rig[1], 0, 0.679, 0.02, 0.29 * sin(0.56 * bar + phase) - 0.25 * yaw,
+    (move?.nod ?? 0.127 * cos(pulse - 0.74)) - 0.52 * dip, 0.106 * sin(0.5 * bar - 0.84));
+  local(rig[3], rig[2], 0, 0.085, -0.132, 0.14 * cos(bar),
+    0.39 + 0.19 * cos(pulse - 1.6), 0.33 * sin(bar - 1.03));
   for (let i = 0; i < 2; i++) {
-    const j = 4 + i * 6,
-      s = i ? 1 : -1;
-    const step = bar * 0.5 + (i ? 0 : pi) + phase * 0.06;
-    const lift = quiet ? 0 : Math.max(0, cos(step)) ** 4;
-    const tap = sin(step) * lift;
-    const heel = lift * (0.12 + 0.21 * sin(step + 0.62));
-    const ankle = 0.084 + 0.081 * lift + 0.16 * sin(heel);
-    b.set(
-      s * (0.19 + 0.051 * sin(phase) + 0.12 * tap),
-      ankle,
-      seatHeight ? 0.413 + 0.04 * s : 0.055 * s + 0.114 * tap + 0.031 * lift
-    );
+    const j = 4 + i * 6, s = i ? 1 : -1;
+    const foot = move?.feet[1 - i];
+    b.set(foot?.x ?? s * (0.19 + 0.051 * sin(phase)), ankleHeight(foot),
+      foot?.z ?? (seatHeight ? 0.413 + 0.04 * s : 0.055 * s));
     a.set(s * 0.102, 0, 0).applyMatrix4(rig[0]);
-    solveLeg(rig[j + 3], rig[j + 4], s);
-    local(rig[j + 5], null, b.x, b.y, b.z, s * 0.144 + 0.21 * tap, heel, 0);
-    const phrase = phrases[cut];
-    const clock = t / 4 + id * 1.72 + (i ? 0.135 : 0) + 16;
-    const slot = Math.floor(clock);
-    const f = clock - slot;
-    const previous = gestures[phrase[((slot + 7) % 8) * 2 + i]];
-    const from = gestures[phrase[(slot % 8) * 2 + i]];
-    const to = gestures[phrase[((slot + 1) % 8) * 2 + i]];
-    const next = gestures[phrase[((slot + 2) % 8) * 2 + i]];
-    const left = (1 - f) ** 3 / 6;
-    const right = f ** 3 / 6;
-    const centre = (4 - 6 * f ** 2 + 3 * f ** 3) / 6;
-    const forward = 1 - left - right - centre;
-    const blend = (k) => previous[k] * left + from[k] * centre + to[k] * forward + next[k] * right;
-    const mixing = role === 'dj';
-    const roll = quiet ? 0.18 + 0.09 * groove : blend(0) + 0.125 * sin(bar * 0.5 + s) +
-      0.102 * drive * sin(pulse - 0.74 + s * 0.29);
-    const elbow = quiet ? 0.92 + 0.16 * sin(bar * 0.49 + s) :
-      blend(1) + drive * (0.22 * cos(bar + s * 1.12) + 0.128 * sin(pulse - 1.47));
-    const reach = quiet ? (mixing ? 0.48 : 0.24) + 0.073 * groove * s : blend(2) + 0.14 * groove * s;
-    const swing = quiet ? 0.04 : blend(3);
-    local(
-      rig[j],
-      rig[1],
-      s * (femme ? 0.178 : 0.212),
-      0.467 + s * 0.029 * cos(bar - 0.39),
-      0.006,
-      -s * (0.22 + 0.24 * cos(0.5 * bar + s)),
-      -reach,
-      s * (roll + swing * 0.27 * cos(bar - 0.37))
-    );
-    if (roof || quiet) {
-      local(rig[j + 1], rig[j], 0, elbowY, 0, -s * 0.26, -(0.18 + 1.45 * Math.tanh(Math.max(0, elbow) / 1.45)), -s * 0.075);
+    solveLeg(rig[j + 3], rig[j + 4], s, 0.5 * (yaw + (foot?.yaw ?? 0)));
+    local(rig[j + 5], null, b.x, b.y, b.z, s * 0.144 + (foot?.yaw ?? 0), foot?.pitch ?? 0, 0);
+
+    const width = s * (femme ? 0.178 : 0.212);
+    if (!move) {
+      const reach = (role === 'dj' ? 0.48 : 0.24) + 0.073 * groove * s;
+      const bend = 0.92 + 0.16 * sin(bar * 0.49 + s);
+      local(rig[j], rig[1], width, 0.467 + s * 0.029 * cos(bar - 0.39), 0.006,
+        -s * (0.22 + 0.24 * cos(0.5 * bar + s)), -reach, s * (0.18 + 0.09 * groove));
+      local(rig[j + 1], rig[j], 0, elbowY, 0, -s * 0.26,
+        -(0.18 + 1.45 * Math.tanh(bend / 1.45)), -s * 0.075);
       local(rig[j + 2], rig[j + 1], 0, -forearmLength, 0,
         0.14 * sin(bar + s - 0.37), -0.10 + 0.14 * cos(pulse - 1.85), s * 0.12 * sin(bar - 1.08));
       if (digitRig) poseDigits(digitRig, i, rig[j + 2], 0.90, 0.31 + 0.14 * groove);
       continue;
     }
-
-    const extension = 1 - ease(elbow / 0.89);
-    const open = 0.5 + 0.5 * sin(bar * 0.45 + phase * 0.29 + s * 0.96);
-    const relaxed = 0.72 + 0.37 * open;
-    const flex = 0.5 * (elbow + Math.sqrt(elbow * elbow + 0.08 ** 2));
-    const bend = 0.16 + 1.36 * Math.tanh(flex / 1.36) + 0.14 * extension * relaxed;
-    local(rig[j + 1], rig[j], 0, elbowY, 0, -s * (0.17 + 0.07 * open), -bend, -s * 0.053);
-    // The wrist yields as the elbow reverses, with a delayed accent.
-    const lag = -0.21 * drive * cos(pulse - 2.25 + 0.35 * s) - 0.09 * sin(bar + s * 1.12 - 0.28);
-    local(
-      rig[j + 2],
-      rig[j + 1],
-      0,
-      -forearmLength,
-      0,
-      0.17 * sin(bar * 0.68 + s - 0.69),
-      -0.09 - 0.19 * extension * relaxed + lag,
-      s * (0.10 + 0.12 * sin(bar - 1.08))
-    );
-    if (digitRig) poseDigits(digitRig, i, rig[j + 2], relaxed,
-      0.32 + 0.25 * sin(pulse - 2.8 + s * 0.4) + 0.17 * open);
+    const hand = move.arms[1 - i];
+    const { upper, lower } = frames(hand, s);
+    rig[j].makeRotationFromQuaternion(upper)
+      .setPosition(width, 0.467 + s * 0.32 * move.shrug, 0.006).premultiply(rig[1]);
+    a.set(0, elbowY, 0).applyMatrix4(rig[j]);
+    rig[j + 1].makeRotationFromQuaternion(lower).premultiply(rig[1]).setPosition(a);
+    local(rig[j + 2], rig[j + 1], 0, -forearmLength, 0, 0.17 * sin(bar + s),
+      -0.13 - 0.19 * move.wrist, s * (0.10 + 0.12 * sin(bar - 1.08)));
+    if (digitRig) poseDigits(digitRig, i, rig[j + 2], 1.03 - 0.18 * hand.lift,
+      0.38 + 0.23 * sin(pulse - 2.8 + s * 0.4) + 0.11 * groove);
   }
+  return move?.jump ?? 0;
 }
-export function performer(id, uniforms, { sharedGeometry, roof, role, seat } = {}) {
+export function performer(id, uniforms, { sharedGeometry, roof, role, seat, spot } = {}) {
   const rig = Array.from({ length: 16 }, () => new M());
   const digitRig = roof ? undefined : Array.from({ length: 20 }, () => new M());
   const material = new T.ShaderMaterial({
@@ -779,17 +706,20 @@ export function performer(id, uniforms, { sharedGeometry, roof, role, seat } = {
   const mesh = new T.Mesh(sharedGeometry || wardrobe(id, roof), material);
   const feet = [new V(), new V()];
   const centre = new V();
-  const pose = { roof, role, seatHeight: undefined, digitRig };
+  const part = spot ?? { index: id, role, soloBars: roof ? 12 : 0 };
+  const pose = { roof, role, seatHeight: undefined, digitRig, spot: part, hz: 2 };
   if (roof) mesh.name = 'Roof dancer ' + (id + 1);
   return {
     mesh,
     rig,
     feet,
     centre,
-    update(beat, energy, accent, look) {
+    update(beat, energy, accent, look, masterBeat, _distance, hz) {
       if (seat) pose.seatHeight = 0.724 / mesh.scale.y;
-      dancerPose(rig, id, beat, energy, accent, pose);
-      const turn = role === 'dj' || role === 'lounge' ? 0.25 : 1;
+      pose.hz = hz;
+      const jump = dancerPose(rig, id, spot ? masterBeat ?? beat : beat, energy, accent, pose);
+      if (spot) mesh.position.y = spot.y + 0.008 + jump;
+      const turn = role === 'dj' || role === 'lounge' ? 0.25 : 0;
       mesh.rotation.y = look + turn * (0.22 * sin(beat * 0.41 + id * 0.78) + 0.11 * sin(beat * 0.24 + id));
       centre.set(0, 0.23, 0).applyMatrix4(rig[1]).applyQuaternion(mesh.quaternion);
       for (let i = 0; i < feet.length; i++) {
