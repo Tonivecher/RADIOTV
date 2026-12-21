@@ -1,10 +1,11 @@
 import { MathUtils, Vector3 } from 'three';
 import { boardingLookout, galleryRoute, passengerRoutes, stair, stairGrade } from './passengerRoutes.js';
 import { promenadeMeetings, promenadeSignal } from './socialPromenade.js';
+import { lateralRoom, noticeTraffic } from './passengerTraffic.js';
 
 const hz = 24;
 const dt = 1 / hz;
-const channels = 18;
+const channels = 20;
 const arrival = 0.0001;
 const rampIn = 19.5; // Each voyage starts walking before the liner enters the shot.
 const headway = 0.79;
@@ -80,7 +81,10 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       const f = path.sample(start + Math.min(length, offset + 0.1), new Vector3());
       const yaw = Math.atan2(f.x - p.x, f.z - p.z);
       const narrow = route.y === 12.13;
-      const style = (id * 3 + Math.floor(id / 7)) % 7;
+      const style = route.y === 18.35 ? [2, 5, 3, 0][i] : (id * 3 + Math.floor(id / 7)) % 7;
+      const temperament = makeRandom(48719 + id * 37217);
+      const gait = temperament();
+      const reaction = 0.16 + 0.39 * temperament();
       agents.push({
         id, style: gallery?.[0] ?? style, route, random, edge, offset, p, yaw, look: 0,
         scale: gallery?.[2] ?? (narrow ? 0.885 : 0.94) + random() * 0.066,
@@ -89,7 +93,9 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
         pause: gallery?.[5] ?? 1,
         speed: 0.72 + 0.2 * random(), pace: 0.26 + random() * 1.7,
         goal: -1, plan: [], stop: 0, distance: 0, yielding: false, nextNode: to,
-        settling: null, blockedFor: 0, turn: 0,
+        settling: null, blockedFor: 0, turn: 0, gait, reaction,
+        toeOut: route.stairs || gallery ? 0.075 : 0.045 + 0.088 * gait,
+        lane: 0, traffic: { ready: 0, seenAt: 0, brake: 0, glance: 0, bias: 0, lane: 0 },
         frames: new Float32Array((Math.ceil((period + 4.2) * hz) + 1) * channels),
       });
     }
@@ -107,6 +113,12 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
   let frame = -1;
   const forecast = new Vector3(), nose = new Vector3(), candidate = new Vector3();
 
+  function position(route, lane, edge, offset, out) {
+    edge.path.sample(edge.start + Math.min(offset, edge.length), out);
+    out.z -= Math.sign(out.z) * lane * lateralRoom(route, out.x, out.z);
+    return out;
+  }
+
   function ahead(person, d, out) {
     const { edges } = person.route;
     let e = edges[person.edge], x = person.offset + d;
@@ -115,11 +127,12 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       x -= e.length;
       e = edges[next];
     }
-    return e.path.sample(e.start + Math.min(x, e.length), out);
+    return position(person.route, person.lane, e, x, out);
   }
 
   function tick(person, now) {
-    const { route, p, random } = person;
+    const { route, p, random, traffic } = person;
+    const previousSpeed = person.actual ?? person.speed;
     if (person.stop && now >= person.stop) {
       choose(person, route.edges[person.edge].to);
       person.stop = 0;
@@ -141,22 +154,27 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
     const bend = 1 - 0.41 * clamp(Math.abs(anticipation), 0, 1);
     let speed = lerp(person.cruise, 0.37 + 0.05 * (person.id % 2), onStairs) * bend;
     if (signal) speed = lerp(speed + 0.21 * signal.catchingUp, signal.pace, signal.weight);
+    else speed *= 1 - traffic.brake;
     const destination = person.plan.length ? Infinity : e.length - person.offset;
     speed = Math.min(speed, Math.sqrt(2 * 1.12 * destination));
-    person.yielding = false;
+    person.yielding = traffic.brake > 0.04;
     const dx = Math.sin(ideal), dz = Math.cos(ideal);
     for (const other of agents) {
       if (other === person || other.route !== route) continue;
       const x = other.p.x - p.x, z = other.p.z - p.z;
       const gap = x * dx + z * dz;
       if (gap <= 0 || gap > 2.55 || Math.abs(dz * x - dx * z) > 0.76) continue;
-      const traffic = Math.max(0, other.speed * Math.cos(other.yaw - ideal));
-      const cap = Math.max(0, traffic + 1.35 * (gap - headway));
+      const forwardSpeed = Math.max(0, other.speed * Math.cos(other.yaw - ideal));
+      const spacing = !signal && route.y === 18.35 ? headway + 0.14 + 0.09 * person.gait : headway;
+      const cap = Math.max(0, forwardSpeed + 1.35 * (gap - spacing));
       if (cap < speed) person.yielding = true;
       speed = Math.min(speed, cap);
     }
     person.speed = approach(person.speed, speed, dt * (person.speed > speed ? 1.85 : 1.15));
     let advance = Math.min(person.speed * dt, destination);
+    const previousLane = person.lane;
+    // Rate limit from both directions without an abrupt lateral start.
+    person.lane += (traffic.lane - person.lane) * (1 - Math.exp(-3.2 * dt)) * smooth(person.speed / 0.48);
     ahead(person, advance, candidate);
     // The following margin is for braking. This second check protects the
     // merge even when two people approach it from different edges.
@@ -165,6 +183,7 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       if (candidate.distanceToSquared(other.p) < 0.68 ** 2 &&
           candidate.distanceToSquared(other.p) < p.distanceToSquared(other.p)) {
         advance = 0;
+        person.lane = previousLane;
         person.yielding = true;
       }
     }
@@ -184,7 +203,7 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
     if (advance < 0.00036) {
       person.blockedFor += dt;
       const fraction = person.pace - Math.floor(person.pace);
-      if (!person.settling && person.blockedFor >= 2 * dt && fraction > (route.stairs ? 0.17 : 0.10) && fraction < 0.9998) {
+      if (!person.settling && person.blockedFor >= 2 * dt && fraction > (route.stairs ? 0.035 : 0.10) && fraction < 0.9998) {
         person.settling = { from: person.pace, to: Math.ceil(person.pace), start: now };
       }
       if (person.settling) {
@@ -200,7 +219,7 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       if (route === boardingLookout && e.to === 0) person.stop = Math.max(person.stop, boardingPause(now - rampIn) + rampIn);
       person.speed = 0;
     }
-    e.path.sample(e.start + person.offset, p);
+    position(route, person.lane, e, person.offset, p);
     person.yaw += clamp(angle(ideal - person.yaw) * dt * 10, -2.55 * dt, 2.55 * dt);
     const scan = (person.stop ? 0.34 : 0.10) * Math.sin(now * (0.77 + 0.023 * person.id) + person.id * 2.19);
     let glance = anticipation * 0.69 + scan;
@@ -211,10 +230,13 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       glance -= watch * interest * (0.32 - 0.09 * smooth(person.speed));
       glance = clamp(glance, -0.32, 0.32);
     }
+    glance += traffic.glance * (route === galleryRoute ? 0.57 : 1);
     glance = clamp(glance, -0.75, 0.75);
     person.look = approach(person.look, signal ? lerp(glance, signal.look, signal.weight) : glance, dt * 1.75);
-    person.turn = approach(person.turn, signal ? signal.yaw * signal.weight : 0, dt * 2.2);
+    person.turn = approach(person.turn, signal ? signal.yaw * signal.weight : traffic.bias, dt * 2.2);
     person.actual = advance / dt;
+    person.brake = approach(person.brake || 0,
+      clamp((previousSpeed - person.actual) / (1.55 * dt), 0, 1), dt * 3.0);
   }
 
   function fill(time) {
@@ -224,6 +246,7 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       const now = frame * dt;
       const base = frame * channels;
       meet?.(now);
+      if (frame) for (const person of agents) noticeTraffic(person, agents, now);
       for (const person of agents) {
         if (frame) tick(person, now);
         const { frames, p, route } = person;
@@ -245,6 +268,8 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
         frames[base + 15] = person.signal?.open || 0;
         frames[base + 16] = person.signal?.partner || 0;
         frames[base + 17] = person.signal?.size || 0;
+        frames[base + 18] = person.brake || 0;
+        frames[base + 19] = person.signal?.tuck || 0;
       }
     }
   }
@@ -290,11 +315,13 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
     out.yielding = !!data[b + 10];
     out.distance = curve(11);
     out.turn = filtered(12, 3);
-    out.hand = filtered(13, 2);
+    out.hand = filtered(13, 5);
     out.nod = filtered(14, 2);
-    out.open = filtered(15, 2);
+    out.open = filtered(15, 4);
     out.partner = data[b + 16];
     out.meetingSize = data[b + 17];
+    out.brake = filtered(18, 5);
+    out.gestureTuck = filtered(19, 3);
     return out;
   }
 

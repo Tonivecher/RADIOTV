@@ -267,6 +267,70 @@ test('planted shoes hold their mark, roll above the deck and land on stair tread
   assert.equal(steps.size, 20);
 });
 
+test('knees and arms retain clearance at risers, the boarding gate and narrow promenade rails', () => {
+  const walk = passengerWalk(voyagePeriod, true, { boardingPause, foredeckId: foredeckGuest.id });
+  const pose = passengerPoser(), reactions = passengerReactions();
+  const rig = Array.from({ length: 16 }, () => new Matrix4());
+  const geometry = buildLiner(), faces = [];
+  triangles(geometry, (positions, a, b, c) => {
+    const points = [a, b, c].map(i => new Vector3().fromArray(positions, i));
+    if (points.every(p => p.x < -34) || points.every(p => p.y > 12.6 && p.y < 13.3))
+      faces.push(new Triangle(...points));
+  });
+  for (const mesh of geometry) mesh.dispose();
+  const up = new Vector3(0, 1, 0), point = new Vector3(), nearest = new Vector3();
+  const intervals = [
+    { id: 17, start: 22.8, end: 24.0, joints: [[8, 0, 0.075], [14, 0, 0.075]] },
+    { id: 17, start: 30.1, end: 31.0, joints: [[8, 0, 0.075], [14, 0, 0.075]] },
+    { id: 16, start: 48.0, end: 50.0, joints: [[8, 0, 0.075], [14, 0, 0.075]] },
+    { id: 17, start: 181.4, end: 182.0, joints: [[5, 0, 0.075], [6, -0.07, 0.045], [6, -0.13, 0.042]] },
+    { id: 2, start: 60.8, end: 61.5, joints: [[5, 0, 0.075], [6, -0.07, 0.045], [6, -0.13, 0.042]] },
+    { id: 0, start: 258.8, end: 259.4, joints: [[11, 0, 0.075], [12, -0.07, 0.045], [12, -0.13, 0.042]] },
+  ];
+  for (const { id, start, end, joints } of intervals) {
+    const person = walk.agents.find(p => p.id === id);
+    for (let frame = Math.ceil(start * 60); frame <= end * 60; frame++) {
+      const time = frame / 60, now = walk.at(time), state = walk.sample(person, now, {});
+      state.yaw += state.turn;
+      reactions.wave(person, time, state);
+      pose(rig, walk, person, state, now);
+      for (const [joint, offset, radius] of joints) {
+        point.set(0, offset, 0).applyMatrix4(rig[joint]).multiplyScalar(person.scale)
+          .applyAxisAngle(up, state.yaw).add(state);
+        for (const face of faces) {
+          face.closestPointToPoint(point, nearest);
+          assert(point.distanceToSquared(nearest) >= (radius * person.scale) ** 2,
+            `passenger ${id}, joint ${joint} at ${time}s`);
+        }
+      }
+    }
+  }
+});
+
+test('a close greeting keeps the fingertips clear of the listener’s chest', () => {
+  const walk = passengerWalk(voyagePeriod, true, { boardingPause, foredeckId: foredeckGuest.id });
+  const pose = passengerPoser(), rig = Array.from({ length: 16 }, () => new Matrix4());
+  const [speaker, listener] = [14, 12].map(id => walk.agents.find(p => p.id === id));
+  const up = new Vector3(0, 1, 0), fingertip = new Vector3(), chest = new Vector3();
+  let greetings = 0;
+  for (let frame = 113 * 60; frame < 115 * 60; frame++) {
+    const now = walk.at(frame / 60);
+    const a = walk.sample(speaker, now, {}), b = walk.sample(listener, now, {});
+    a.yaw += a.turn;
+    b.yaw += b.turn;
+    if (a.partner !== listener.id + 1 || Math.hypot(a.x - b.x, a.z - b.z) >= 0.9 || a.hand < 0.45) continue;
+    if (a.hand > 0.60) greetings++;
+    pose(rig, walk, speaker, a, now);
+    fingertip.set(0, -0.13, 0).applyMatrix4(rig[12]).multiplyScalar(speaker.scale)
+      .applyAxisAngle(up, a.yaw).add(a);
+    pose(rig, walk, listener, b, now);
+    chest.set(0, 0.32, 0).applyMatrix4(rig[1]).multiplyScalar(listener.scale)
+      .applyAxisAngle(up, b.yaw).add(b);
+    assert(fingertip.distanceTo(chest) > 0.042 * speaker.scale + 0.146 * listener.scale);
+  }
+  assert(greetings > 15);
+});
+
 test('full steps drive opposite wrists and counter-rotate the chest on decks and stairs', () => {
   const walk = passengerWalk(voyagePeriod), pose = passengerPoser(), state = {};
   const rig = Array.from({ length: 16 }, () => new Matrix4());

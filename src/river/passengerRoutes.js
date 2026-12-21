@@ -1,4 +1,5 @@
 import { CatmullRomCurve3, Vector3 } from 'three';
+import { uphillSoleReach } from './passengerSole.js';
 
 export const stair = {
   firstX: -39.43, firstY: 1.175, run: 0.198, rise: 0.192, count: 20,
@@ -13,14 +14,14 @@ export function stairSurface(x) {
 
 export function stairFooting(x, yaw, scale) {
   const edge = stair.firstX - 0.155;
-  const n = Math.floor((x - edge) / stair.run);
-  if (n < 0) {
-    const along = Math.sin(yaw);
-    const toe = Math.max(0.165 * along, -0.154 * along) + 0.075 * Math.abs(Math.cos(yaw));
-    return Math.min(x, edge - toe * scale - 0.009);
-  }
-  if (n >= stair.count || x >= stair.bridgeStart) return x;
-  return edge + n * stair.run + 0.025;
+  // On ascent the grade leads the uphill placement. Give each side of the
+  // stance the same tread near a riser, then fit the shoe under the next tread.
+  const supportX = x - 0.28 * stair.run * Math.max(0, Math.sin(yaw)) ** 4;
+  if (supportX >= stair.bridgeStart) return x;
+  const n = Math.floor((supportX - edge) / stair.run);
+  const uphill = Math.min(stair.bridgeStart, edge + (n + 1) * stair.run);
+  const fit = uphill - uphillSoleReach(yaw) * scale - (n < 0 ? 0.009 : 0.035);
+  return n < 0 ? Math.min(x, fit) : Math.max(edge + n * stair.run + 0.003, fit);
 }
 
 export function stairGrade(x) {

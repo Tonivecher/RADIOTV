@@ -94,6 +94,7 @@ export function promenadeSignal(person, now) {
     look: outside * (lead ? -1.02 : order === 1 && group.people.length === 3 && age > 5
       ? -0.24 - 0.54 * smooth((age - 5) / 0.48) * smooth((group.end - now) / 0.75) : 0.31),
     hand: outside * gesture.hand * weight,
+    tuck: weight * (1 - smooth((gap - 0.82) / 0.34)),
     nod: gesture.nod * weight,
     open: gesture.open * weight,
     partner: partner.id + 1,

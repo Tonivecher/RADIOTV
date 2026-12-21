@@ -152,12 +152,12 @@ export function passengers(parent, light) {
           digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], shape);
         }
         if (detailed) for (const foot of feet) {
-          const shadow = social ? foot.shadow : Number(foot.planted);
+          const shadow = foot.shadow;
           if (!shadow) continue;
           sole.copy(foot.sole).multiplyScalar(person.scale).applyQuaternion(mesh.quaternion);
           dummy.position.copy(mesh.position).add(sole);
           dummy.position.y = social ? state.y + 0.009 : dummy.position.y + 0.009;
-          dummy.rotation.y = social ? state.yaw + foot.shoeYaw : state.yaw;
+          dummy.rotation.y = state.yaw + foot.shoeYaw;
           dummy.scale.set(0.39 * shadow, 1, (person.route.stairs ? 0.25 : 0.48) * shadow);
           dummy.updateMatrix();
           shadows.setMatrixAt(contacts++, dummy.matrix);

@@ -3,17 +3,19 @@ import test from 'node:test';
 import { Matrix4, Vector3 } from 'three';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
-import { boardingPause, foredeckGuest } from './passengerReactions.js';
-import { galleryRoute } from './passengerRoutes.js';
+import { boardingPause, foredeckGuest, passengerReactions } from './passengerReactions.js';
+import { galleryRoute, stair, stairSurface } from './passengerRoutes.js';
+import { performer } from './performer.js';
 import { deckActivities, socialGuests } from './socialDeck.js';
 import { voyagePeriod } from './voyage.js';
 
 const up = new Vector3(0, 1, 0);
 const jointIds = [0, 2, 6, 8, 12, 14];
 
-function cast(galleryOnly = false) {
-  const walk = passengerWalk(voyagePeriod, true, galleryOnly ? { boardingPause, foredeckId: foredeckGuest.id } : {});
+function cast(galleryOnly = false, live = galleryOnly) {
+  const walk = passengerWalk(voyagePeriod, true, live ? { boardingPause, foredeckId: foredeckGuest.id } : {});
   const activities = deckActivities(voyagePeriod);
+  const reactions = passengerReactions();
   const pose = passengerPoser();
   const people = galleryOnly ? walk.agents.filter(p => p.route === galleryRoute) : [...walk.agents, ...socialGuests];
   const state = people.map(() => ({}));
@@ -28,6 +30,7 @@ function cast(galleryOnly = false) {
       else {
         walk.sample(person, now, s);
         s.yaw += s.turn;
+        if (live) reactions.wave(person, time, s);
       }
       const feet = pose(rig, social ? activities : walk, person, s, social ? time : now);
       inspect(person, s, rig, feet);
@@ -89,6 +92,99 @@ test('the 60 Hz world-space speed changes stay below the gait and gesture budget
 
 test('the live gallery cast stays within the deck gait budgets for the full voyage', () => {
   checkGait(cast(true), -19.5, voyagePeriod, { deck: deckBudget });
+});
+
+test('real trainer soles stay on the deck and find all treads on each ascent and descent', () => {
+  const render = cast(false, true);
+  const actor = performer(0, { energy: { value: 0 }, arrival: { value: 1 } });
+  const { position, joint } = actor.mesh.geometry.attributes;
+  const vertices = [];
+  for (let i = 0; i < position.count; i++) {
+    if (joint.getX(i) === 9 && position.getY(i) < -0.083)
+      vertices.push(new Vector3().fromBufferAttribute(position, i));
+  }
+  actor.dispose();
+  assert(vertices.length > 10);
+  const coverage = new Map(), world = new Matrix4(), shoe = new Matrix4();
+  const point = new Vector3(), scale = new Vector3(), knee = new Vector3(), hip = new Vector3();
+  let contacts = 0;
+  for (let frame = 0; frame < 133 * 60; frame++) {
+    const time = frame / 60;
+    render(time, (person, state, rig, feet) => {
+      if (person.name) return;
+      const onStairs = person.route.stairs;
+      world.makeRotationY(state.yaw).scale(scale.setScalar(person.scale)).setPosition(state.x, state.y, state.z);
+      for (const [i, foot] of feet.entries()) {
+        const ankleId = 9 + 6 * i;
+        knee.setFromMatrixPosition(rig[ankleId - 1]);
+        hip.setFromMatrixPosition(rig[ankleId - 2]);
+        assert(Math.abs(knee.distanceTo(hip) - 0.448) < 0.002);
+        assert(Math.abs(knee.distanceTo(foot.ankle) - 0.434) < 0.002);
+        shoe.multiplyMatrices(world, rig[ankleId]);
+        let gap = Infinity;
+        for (const vertex of vertices) {
+          point.copy(vertex).applyMatrix4(shoe);
+          gap = Math.min(gap, point.y - (onStairs ? stairSurface(point.x) : state.y));
+        }
+        assert(gap >= -0.003, `shoe intersection for ${person.id} at ${time}`);
+        if (!foot.planted) continue;
+        assert(gap < 0.003, `floating sole for ${person.id} at ${time}`);
+        contacts++;
+        if (!onStairs) continue;
+        const elevation = state.y + foot.sole.y * person.scale;
+        const step = Math.round((elevation - stair.firstY - 0.026) / stair.rise);
+        if (Math.abs(elevation - stair.firstY - 0.026 - step * stair.rise) > 0.001) continue;
+        const key = `${person.id}:${Math.sin(state.yaw) > 0 ? 'up' : 'down'}`;
+        if (!coverage.has(key)) coverage.set(key, new Set());
+        coverage.get(key).add(step);
+      }
+    });
+  }
+  assert(contacts > 190000);
+  assert.equal(coverage.size, 4);
+  for (const [key, steps] of coverage) assert.equal(steps.size, stair.count, key);
+});
+
+test('live stair poses absorb step changes below the original joint peak budgets', () => {
+  checkGait(cast(false, true), 0, 133, {
+    deck: { ...deckBudget, peaks: [0.58, 0.66, 0.97] },
+    stairs: { p95: 0.37, peaks: [0.72, 1.15, 1.22] },
+    actors: { p95: 0.05, peaks: [0.46, 1.53, 0.94] },
+  });
+});
+
+test('more than one pair eases off while the faster guest pulls away', () => {
+  const walk = passengerWalk(voyagePeriod, true, { boardingPause, foredeckId: foredeckGuest.id });
+  const walkers = walk.agents.filter(p => p.route.y === 15.37 || p.route.y === 18.35);
+  const states = walkers.map(() => ({}));
+  const follow = new Map(), separated = new Set();
+  for (let frame = 0; frame < 133 * 30; frame++) {
+    const now = walk.at(frame / 30);
+    walkers.forEach((person, i) => walk.sample(person, now, states[i]));
+    for (const [i, rear] of states.entries()) {
+      if (rear.partner || rear.wait || rear.speed < 0.22 || !rear.yielding || Math.abs(rear.turn) < 0.03) continue;
+      let front = -1, distance = 2.8;
+      for (const [j, other] of states.entries()) {
+        if (i === j || walkers[i].route !== walkers[j].route || other.speed < rear.speed + 0.14) continue;
+        const dx = other.x - rear.x, dz = other.z - rear.z;
+        const gap = Math.hypot(dx, dz);
+        if (gap < distance && dx * Math.sin(rear.yaw) + dz * Math.cos(rear.yaw) > 0) {
+          front = j;
+          distance = gap;
+        }
+      }
+      if (front < 0) continue;
+      const pair = `${Math.min(i, front)}:${Math.max(i, front)}`;
+      const tracked = follow.get(pair);
+      if (!tracked || frame - tracked.last > 8) follow.set(pair, { last: frame, distance });
+      else {
+        if (distance > tracked.distance + 0.35) separated.add(pair);
+        tracked.last = frame;
+      }
+    }
+  }
+  assert(separated.size >= 4, `only ${separated.size} pairs give each other room`);
+  assert.equal(new Set(walkers.filter(p => p.route.y === 18.35).map(p => p.style)).size, 4);
 });
 
 test('stopped walkers finish the swing and hold both shoes in ship space', () => {
