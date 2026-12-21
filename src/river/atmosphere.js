@@ -27,10 +27,13 @@ const skyFragment = `
    float g2=g*g;
    return (1.-g2)/(4.*pi*pow(max(.001,1.+g2-2.*g*cosTheta),1.5));
  }
- vec3 starLayer(vec2 polar,float density,float phaseFreq,float threshold,vec2 footprint){
-   vec2 st=polar*density;
-   vec3 random=hash(floor(st));
-   vec2 d=(fract(st)-(.14+.72*random.xy))/max(footprint,vec2(.0001));
+ vec3 starLayer(vec2 polar,float density,float phaseFreq,float threshold,vec2 angularWidth){
+   vec2 rate=vec2(round(tau*density),density);
+   vec2 st=polar*rate;
+   vec2 cell=floor(st);
+   cell.x=mod(cell.x,rate.x);
+   vec3 random=hash(cell);
+   vec2 d=(fract(st)-(.14+.72*random.xy))/max(angularWidth*rate,vec2(.0001));
    float r=dot(d,d);
    float tw=.86+.14*sin(skyPhase*tau*phaseFreq+random.x*tau*5.+random.y*11.);
    float b=smoothstep(threshold,.997,random.z)*tw*(.78*exp(-r*1.95)+.11*exp(-r*.26));
@@ -42,24 +45,31 @@ const skyFragment = `
    float dx=(fract(uv.x-.111939)-.5)*tau;
    float dy=(uv.y-.105)*1.22;
    float r=length(vec2(dx,dy));
-   float beam=exp(-pow(abs(dx-.22*dy)*4.2,2.))*smoothstep(.34,.02,dy)*smoothstep(-.05,.04,dy);
+   float beam=exp(-pow(abs(dx-.22*dy)*4.2,2.))*(1.-smoothstep(.02,.34,dy))*smoothstep(-.05,.04,dy);
    return clamp((1.-smoothstep(.01,.24,r))+.58*beam,0.,1.);
  }
  void main(){
    vec3 dir=normalize(ray);
    float elev=asin(clamp(dir.y,-1.,1.));
    float posElev=max(elev,0.);
-   float angle=atan(-dir.x,-dir.z);
-   // Take screen-space derivatives before any conditional branch and bridge the +/-pi seam.
-   vec2 starPolar=vec2(angle,elev);
-   vec2 dStarPolar=vec2(min(fwidth(angle),fwidth(mod(angle+tau,tau))),fwidth(elev));
-   float cell=atan(sin(angle-bearing),cos(angle-bearing));
-   float span=skyPhase;
-   float wind=span*tau;
+   float angle=dot(dir.xz,dir.xz)>1e-10?atan(-dir.x,-dir.z):0.;
+   // Use the nearby longitude branch in each screen direction to preserve mip selection across the seam.
+   float longitude=angle/tau;
+   vec2 angleGrad=vec2(dFdx(longitude),dFdy(longitude));
+   angleGrad-=round(angleGrad);
+   vec2 starPolar=vec2(longitude,elev);
+   vec2 dStarPolar=vec2(abs(angleGrad.x)+abs(angleGrad.y),fwidth(elev));
+   float cell=angle-bearing;
+   float wind=skyPhase*tau;
    float lift=smoothstep(.02,.35,elev);
-   vec2 uv=vec2(.611939+cell/tau+span+lift*.011*sin(wind*3.+elev*9.),
-                clamp(elev*.875+.019*sin(wind*2.+cell*4.)*lift,.019,.996));
-   vec3 raw=texture2D(clouds,uv).rgb;
+   float drift=lift*.011*sin(wind*3.+elev*9.);
+   // Map both layers inside the latitude crop, then fade their polar caps as longitude converges.
+   float cloudLatitude=.024+.89*max(dir.y,0.)+.016*sin(wind*2.+cell*4.)*lift;
+   float cirrusLatitude=.066+.87*posElev/(.70+.58*posElev);
+   vec2 uv=vec2(.611939+longitude-bearing/tau+skyPhase+drift,cloudLatitude);
+   vec2 dx=vec2(angleGrad.x+dFdx(drift),dFdx(cloudLatitude));
+   vec2 dy=vec2(angleGrad.y+dFdy(drift),dFdy(cloudLatitude));
+   vec3 raw=textureGrad(clouds,uv,dx,dy).rgb;
    vec3 avg=textureLod(clouds,uv,5.4-cloudBias).rgb;
    vec3 weights=vec3(.31,.56,.13);
    float luma=dot(raw,weights),soft=dot(avg,weights);
@@ -79,23 +89,31 @@ const skyFragment = `
    float hLen=length(horiz);
    vec3 eastVec=hLen>1e-3?vec3(horiz.x/hLen,0.,horiz.y/hLen):vec3(1.,0.,0.);
    vec3 upVec=cross(eastVec,dir);
-   vec2 lightStep=vec2(dot(sun,eastVec)/tau,dot(sun,upVec)*.85)*.024;
-   vec2 uvLit=vec2(uv.x+lightStep.x,clamp(uv.y+lightStep.y,.019,.996));
-   float lumaLit=dot(texture2D(clouds,uvLit).rgb,weights);
+   vec2 lightStep=vec2(-dot(sun,eastVec)/tau,dot(sun,upVec)*.7)*.024;
+   vec2 uvLit=uv+lightStep;
+   float lumaLit=dot(textureGrad(clouds,uvLit,dx,dy).rgb,weights);
 
-   // Suppress baked sunset highlight when simulated sun has moved away.
-   float plateSuppression=plateMask(uv)*smoothstep(.06,.32,sunDist);
-   float baseDensity=clamp((luma-.355)*1.08+ridge*1.15-plateSuppression*.19,0.,1.);
-   float litDensity=clamp((lumaLit-.355)*1.08-plateMask(uvLit)*smoothstep(.06,.32,sunDist)*.19,0.,1.);
+   // Remove the plate's baked highlight from the density used by the moving light.
+   float plateSuppression=plateMask(uv);
+   float baseDensity=clamp((luma-.30)*1.12+ridge*.90-plateSuppression*.18,0.,1.);
+   float litDensity=clamp((lumaLit-.30)*1.12-plateMask(uvLit)*.18,0.,1.);
+   float cloudCap=1.-smoothstep(.67,1.22,posElev);
+   float lowCloud=smoothstep(.055,.54,baseDensity)*cloudCap;
 
    // Subtle high-altitude cirrus layer (integer skyPhase multiplier preserves 0..1 wrap).
-   vec2 uvHigh=vec2(uv.x+span+.37,clamp(posElev*1.12+.07,.03,.97));
-   float highLuma=dot(textureLod(clouds,uvHigh,2.1-cloudBias).rgb,weights);
-   float cirrus=smoothstep(.46,.76,highLuma)*smoothstep(.06,.34,posElev)*(1.-.55*baseDensity);
+   vec2 uvHigh=vec2(uv.x+skyPhase+.18,cirrusLatitude);
+   vec2 highDx=vec2(dx.x,dFdx(cirrusLatitude));
+   vec2 highDy=vec2(dy.x,dFdy(cirrusLatitude));
+   vec2 plateSize=vec2(textureSize(clouds,0));
+   vec2 highPixelX=highDx*plateSize,highPixelY=highDy*plateSize;
+   float highFootprint=max(dot(highPixelX,highPixelX),dot(highPixelY,highPixelY));
+   float highLod=max(2.-cloudBias,.5*log2(max(1.,highFootprint)));
+   float highLuma=dot(textureLod(clouds,uvHigh,highLod).rgb,weights);
+   float cirrus=smoothstep(.31,.66,highLuma-plateMask(uvHigh)*.16)
+          *smoothstep(.022,.23,posElev)*(1.-smoothstep(.74,1.29,posElev))*(1.-.65*lowCloud);
 
-   float field=clamp((luma-.382)*.64+ridge*.72-plateSuppression*.14,-.16,.183);
-   float cloudOpacity=clamp(smoothstep(.16,.78,baseDensity)*.88+cirrus*.32,0.,1.)*readyTex;
-   float cloudSlope=clamp((baseDensity-litDensity)*2.4+ridge*1.35,-.45,.55);
+   float cloudOpacity=(.86*lowCloud+.24*cirrus)*readyTex;
+   float cloudSlope=clamp((baseDensity-litDensity)*1.8+ridge*.65,-.45,.55);
 
    // Physically motivated Rayleigh + horizon air-mass sky gradient.
    float horizonBand=exp(-posElev*8.6);
@@ -105,28 +123,30 @@ const skyFragment = `
    vec3 clearHaze=mix(haze,mix(haze,vec3(.84,.88,.96),.16),highDay*.45);
    vec3 c=mix(clearHaze,clearZenith,pow(upper,.62));
    // Anti-solar Belt of Venus & subtle Earth shadow at dawn/sunset.
-   float antiSun=smoothstep(.18,-.78,cosSun);
+   float antiSun=1.-smoothstep(-.78,.18,cosSun);
    float venusBand=exp(-pow((posElev-.088)*11.5,2.))*antiSun*twilight;
-   float earthShadow=smoothstep(.075,0.,posElev)*antiSun*twilight;
+   float earthShadow=(1.-smoothstep(0.,.075,posElev))*antiSun*twilight;
    c=mix(c,c*vec3(.68,.75,.92),earthShadow*.34);
    c+=vec3(.24,.105,.155)*venusBand*.48;
    // Subtle warm urban horizon glow behind the lit skyline at night.
    float cityGlow=exp(-posElev*13.5)*night*smoothstep(-.04,.01,elev);
    c+=vec3(.135,.098,.066)*cityGlow;
 
-   // Atmospheric Mie forward scattering around sun.
-   float mieWide=hg(cosSun,.56);
-   float mieTight=hg(cosSun,.84);
+   // Broad Mie scatter and a compact aureole behind the clouds.
+   float mieWide=hg(cosSun,.56)*(.29+.37*twilight);
+   float aureole=exp(-22.*sunDist)*(.23+.22*twilight);
    float horizonExt=mix(.68,1.,smoothstep(-.04,.22,solar.y));
-   vec3 sunWarmth=mix(warm,vec3(1.,.96,.88),day*.65);
-   c+=sunWarmth*(mieWide*(.26+.34*twilight)+mieTight*.14)*sunshine*(.45+.55*horizonBand);
+   vec3 sunWarmth=mix(mix(warm,vec3(1.,.78,.57),.42),vec3(.95,.97,1.),day*.86);
+   float scatter=(mieWide*(.5+.5*horizonBand)+aureole)*sunshine*horizonExt;
+   vec3 scatteringColor=mix(vec3(1.,.86,.70),vec3(.95,.98,1.),day);
+   c+=max(scatteringColor-c,vec3(0.))*scatter;
 
    // Sculpted clouds: bright lit crests + silver lining vs cool self-shadowed bellies.
-   float horizonFade=smoothstep(.004,.092,elev);
+   float horizonFade=smoothstep(.008,.102,elev);
    float sunScatter=pow(max(0.,cosSun*.5+.5),5.)*sunshine;
    float moonScatter=pow(max(0.,cosMoon*.5+.5),4.)*lunar*night;
    vec3 cloudShadowCol=mix(
-     mix(clearZenith*.64+clearHaze*.38,vec3(.56,.66,.80),day*.55),
+     mix(clearZenith*.76+clearHaze*.37,vec3(.48,.59,.73),day*.58),
      vec3(.032,.054,.105)+clearZenith*.42,
      night
    );
@@ -135,31 +155,35 @@ const skyFragment = `
      vec3(.28,.40,.62),
      night
    );
-   float litFactor=clamp(.44+cloudSlope*.85+.28*sunScatter+.24*moonScatter,0.,1.25);
-   vec3 cloudColor=mix(cloudShadowCol,cloudLitCol,clamp(litFactor,0.,1.));
+   float litFactor=clamp(.42+cloudSlope*1.10+.18*sunScatter+.24*moonScatter,0.,1.);
+   vec3 cloudColor=mix(cloudShadowCol,cloudLitCol,litFactor);
    // Warm golden/silver rim on thin cloud edges near sun or moon.
-   float rimMask=smoothstep(.12,.52,baseDensity)*(1.-smoothstep(.54,.92,baseDensity));
-   cloudColor+=sunWarmth*rimMask*(.28+.62*twilight)*pow(max(0.,cosSun),4.)*sunshine;
-   cloudColor+=vec3(.42,.60,.94)*rimMask*.42*pow(max(0.,cosMoon),3.)*lunar*night;
+   float rimMask=smoothstep(.055,.24,baseDensity)*(1.-smoothstep(.30,.66,baseDensity));
+   float backlight=pow(max(0.,cosSun),4.)*sunshine;
+   cloudColor=mix(cloudColor,sunWarmth,rimMask*(.22+.42*twilight)*backlight);
+   cloudColor+=vec3(.42,.60,.94)*rimMask*.30*moonScatter;
    // Subtle warm sunset under-glow on cloud undersides only during real dawn/dusk.
    float underGlow=twilight*smoothstep(-.14,.14,solar.y)*smoothstep(.02,.28,posElev);
-   cloudColor+=warm*vec3(1.,.64,.42)*max(0.,-cloudSlope+.25)*underGlow*.42;
+   cloudColor=mix(cloudColor,sunWarmth,max(0.,.24-cloudSlope)*underGlow*.50);
    // Blend clouds into aerial haze with altitude & distance.
    vec3 cloudFinal=mix(clearHaze,cloudColor,smoothstep(.012,.14,posElev)*.84+.16);
-   c=mix(c,cloudFinal,cloudOpacity*horizonFade*(.74+.16*day-.18*night));
+   c=mix(c,cloudFinal,lowCloud*readyTex*horizonFade*(.88+.02*day-.30*night));
    // Delicate sunlit cirrus wisps aloft.
    vec3 cirrusCol=mix(mix(warm*1.08,vec3(.96,.98,1.),day),vec3(.24,.35,.55),night);
-   c=mix(c,cirrusCol,cirrus*readyTex*horizonFade*(.24+.14*twilight-.10*night));
+   c=mix(c,cirrusCol,cirrus*readyTex*horizonFade*(.30+.19*twilight-.17*night));
 
-   // Solar corona & crisp limb-softened disc (attenuated gently through thick clouds).
-   float cloudTrans=1.-cloudOpacity*.58;
-   c+=sunshine*mix(vec3(1.,.81,.44),vec3(.88,.94,1.),day)*
-        (.38*exp(-15.*sunDist)+1.05*exp(-58.*sunDist))*cloudTrans*horizonExt;
-   c+=mix(vec3(1.,.88,.66),vec3(1.,.98,.90),day)*(1.-smoothstep(.0072,.0098,sunDist))*sunshine*cloudTrans;
+   // A screen-space limb width keeps the disc stable from wide shots to a close-up.
+   float limbWidth=max(.00065,fwidth(sunDist)*.72);
+   float solarDisc=1.-smoothstep(.0085-limbWidth,.0085+limbWidth,sunDist);
+   float cloudTrans=1.-cloudOpacity*horizonFade*.74;
+   vec3 solarColor=mix(vec3(1.,.978,.918),vec3(1.,.999,.984),smoothstep(.02,.25,solar.y));
+   float innerHalo=.44*exp(-58.*sunDist);
+   c+=max(solarColor-c,vec3(0.))*innerHalo*sunshine*cloudTrans*horizonExt;
+   c=mix(c,max(c,solarColor),solarDisc*smoothstep(-.013,.018,solar.y)*cloudTrans);
 
    // Moon halo, detailed lunar maria and atmospheric cloud veil.
    float moonMask=1.-smoothstep(.0101,.0115,moonDist);
-   float cloudCover=smoothstep(-.084,-.014,field)*.35+.65;
+   float cloudCover=1.-cloudOpacity*horizonFade*.35;
    c+=vec3(.38,.58,.94)*lunar*(.24*exp(-9.5*moonDist)+.40*exp(-52.*moonDist))*(.55+.45*cloudTrans);
    if(moonMask*lunar>0.){
      vec3 east=normalize(vec3(-moon.z,0.,moon.x));
@@ -176,8 +200,8 @@ const skyFragment = `
    float starVis=smoothstep(.42,.95,night)*smoothstep(.03,.22,posElev)
         *(1.-cloudOpacity*.82)*smoothstep(.02,.095,moonDist);
    if(starVis>.001){
-     vec3 s1=starLayer(starPolar,46.,36.,.73,dStarPolar*46.);
-     vec3 s2=starLayer(starPolar+vec2(.31,.17),84.,54.,.83,dStarPolar*84.)*.58;
+     vec3 s1=starLayer(starPolar,46.,36.,.73,dStarPolar);
+     vec3 s2=starLayer(starPolar+vec2(.31/tau,.17),84.,54.,.83,dStarPolar)*.58;
      c+=(s1+s2)*starVis;
    }
 
