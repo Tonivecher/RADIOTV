@@ -188,6 +188,8 @@ export function createScooterCourse(period, shipSpeed, lane) {
     let waveY = 0;
     let launchPitch = 0;
     const cue = activeEvent(id, time);
+    out.takeoffTime = cue ? time - cue.at : Infinity;
+    out.flightTime = cue ? cue.land - cue.at : 0;
     if (cue) {
       const age = time - cue.at;
       const base = packetHeight(cue, time);

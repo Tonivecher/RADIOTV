@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { performer } from './performer.js';
+import { gripEnds, scooterGrip, shapeScooterPalms } from './scooterGrip.js';
 import { scooterDirectLight } from './scooterLighting.js';
 import { easeScooter } from './scooterMotion.js';
 
@@ -241,7 +242,7 @@ function buildBar(material) {
   box(parts, 0x7d9ca3, 0, .068, .064, .14, .011, .091);
   for (const s of [-1, 1]) {
     tube(parts, silver, [s*.08,0,.025],[s*.23,.012,0],.025);
-    tube(parts, rubber, [s*.23,.012,0],[s*.385,.025,-.031],.031);
+    tube(parts, rubber, ...gripEnds(s), .031);
     tube(parts, silver, [s*.25,.014,.025],[s*.364,.001,.056],.009,.007);
   }
   const bar = solid(parts, material, 'Steering and grips');
@@ -251,39 +252,45 @@ function buildBar(material) {
 function buildVest(kit, material) {
   const parts = [];
   const stations = [
-    [.135,.151,.117], [.185,.195,.161], [.29,.204,.155], [.393,.22,.166],
-    [.465,.217,.151], [.512,.168,.126], [.524,.105,.099],
+    [.145,.185,.140], [.185,.204,.159], [.29,.209,.154], [.393,.228,.165],
+    [.465,.232,.151], [.507,.214,.126], [.526,.110,.098],
   ];
-  const contour = stations.map(([y,w,d]) => new T.Vector2(w / .205, y));
-  const vest = new T.LatheGeometry(contour, 24);
-  const pos = vest.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const d = stations[i % stations.length][2];
-    pos.setXYZ(i, pos.getX(i) * .205, pos.getY(i), pos.getZ(i) * d + .01);
-  }
-  vest.computeVertexNormals();
-  tint(parts, vest, kit.vest, cloth);
-  for (const y of [.218,.322]) {
-    for (const s of [-1,1]) {
-      tube(parts, rubber, [s*.082,y,.156],[s*.198,y,.071],.012);
-      tube(parts, rubber, [s*.198,y,.071],[s*.196,y,-.064],.011);
+  function shell(rows) {
+    const shape = new T.LatheGeometry(rows.map(([y, w]) => new T.Vector2(w, y)), 24);
+    const pos = shape.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const [, w, d] = rows[i % rows.length];
+      pos.setZ(i, pos.getZ(i) * d / w + .01);
     }
-    box(parts, graphite, 0,y,.169,.065,.028,.021);
+    shape.computeVertexNormals();
+    return shape;
   }
-  box(parts, graphite, 0,.365,.171,.016,.28,.011);
+  tint(parts, shell(stations), kit.vest, cloth);
+  for (const y of [.218,.322]) {
+    const upper = stations.findIndex(station => station[0] > y);
+    const [y0, w0, d0] = stations[upper - 1], [y1, w1, d1] = stations[upper];
+    const strap = [y - .0095, y + .0095].map(edge => {
+      const t = (edge - y0) / (y1 - y0);
+      return [edge, T.MathUtils.lerp(w0, w1, t) + .004, T.MathUtils.lerp(d0, d1, t) + .004];
+    });
+    tint(parts, shell(strap), rubber, cloth);
+    const d = T.MathUtils.lerp(d0, d1, (y - y0) / (y1 - y0));
+    box(parts, graphite, 0,y,d+.017,.065,.028,.021);
+  }
+  tube(parts, graphite, [0,.205,.174],[0,.397,.179],.008);
+  tube(parts, graphite, [0,.397,.179],[0,.513,.137],.008);
   box(parts, kit.stripe, 0,.396,-.155,.24,.046,.017);
   const vestMesh = solid(parts, material, 'Rider flotation vest');
   vestMesh.matrixAutoUpdate = false;
   return vestMesh;
 }
 
-function limb(upper, lower, a, b, first, second, side, arm) {
+function limb(upper, lower, a, b, first, second, bias) {
   axis.subVectors(b, a);
-  const length = Math.min(axis.length(), first + second - .001);
+  const length = axis.length();
   axis.normalize();
-  b.copy(a).addScaledVector(axis, length);
   const along = (length * length + first ** 2 - second ** 2) / (2 * length);
-  pole.set(side * (arm ? .78 : .29), arm ? -.88 : 0, arm ? -.28 : 1);
+  pole.copy(bias);
   pole.addScaledVector(axis, -pole.dot(axis)).normalize();
   hinge.copy(a).addScaledVector(axis, along)
     .addScaledVector(pole, Math.sqrt(Math.max(0, first ** 2 - along ** 2)));
@@ -293,48 +300,80 @@ function limb(upper, lower, a, b, first, second, side, arm) {
   lower.makeRotationFromQuaternion(spin).setPosition(hinge);
 }
 
+function fitVest(geometry) {
+  const { position, joint } = geometry.attributes;
+  // Give the shirt under the vest the same torso frame, with a soft
+  // transition back to the original waist skinning below the hem.
+  for (let i = 0; i < joint.count; i++) {
+    const blend = joint.getX(i);
+    if (blend > 0 && blend < 1) {
+      const fit = easeScooter((position.getY(i) - .08) / .088);
+      joint.setX(i, T.MathUtils.lerp(blend, 1, fit));
+    }
+  }
+}
+
 export function createScooter(id, light) {
   const kit = liveries[id];
   const material = new T.ShaderMaterial({ vertexShader: vertex, fragmentShader: fragment, uniforms: light, vertexColors: true });
   const rigged = performer(kit.rider, { ...light, arrival: { value: 1 }, energy: { value: .42 } });
   const { mesh, rig } = rigged;
-  // Retain the performer hand contours, expressed relative to each wrist.
-  rigged.update(2.4, .18, 0, 0);
-  mesh.rotation.set(0, 0, 0);
+  shapeScooterPalms(mesh.geometry);
+  fitVest(mesh.geometry);
   const fingers = mesh.material.uniforms.digitRig.value;
-  const inv = new T.Matrix4();
-  const grasp = fingers.map((bone, i) => bone.clone().premultiply(inv.copy(rig[6 + 6 * (i >= 10)]).invert()));
+  const grips = [-1, 1].map(scooterGrip);
   const group = new T.Group();
   group.name = 'Sport watercraft · ' + kit.title;
   mesh.name = 'Rider · ' + kit.title;
   mesh.frustumCulled = false;
   const hull = buildHull(kit, material, id), bar = buildBar(material), vest = buildVest(kit, material);
   const steerFrame = new T.Matrix4();
+  const bias = new T.Vector3(), handDirection = new T.Vector3(), wristWidth = new T.Vector3();
   group.add(hull, bar, mesh, vest);
-  function pose(state, time) {
-    const impact = easeScooter(state.impact / .145) * (1 - easeScooter((state.impact - .145) / .385));
-    const hover = .025 * Math.sin(6.6 * time + id);
-    const lean = -state.roll * .37;
-    const fold = .47 + .22 * impact + .09 * state.pitch;
-    rig[0].makeRotationFromEuler(euler.set(.07, .07 * id, lean*.47, 'YXZ'))
-      .setPosition(.14 * lean, 1.024 + hover - .16 * impact, -.43 + .085 * impact);
-    rig[1].makeRotationFromEuler(euler.set(fold, state.steer*.36, lean, 'YXZ'))
-      .setPosition(.25 * lean, rig[0].elements[13], rig[0].elements[14]);
-    rig[2].makeRotationFromEuler(euler.set(-fold * .52 - state.pitch*.44, state.steer * 1.1 + .044*Math.sin(time * 2.1),
-      -lean*.36, 'YXZ')).setPosition(origin.set(0, .549, .004).applyMatrix4(rig[1]));
+  function pose(state) {
+    const age = state.takeoffTime ?? Infinity;
+    const duration = state.flightTime ?? 0;
+    const phase = duration ? age / duration : Infinity;
+    const preload = easeScooter((age + .78) / .49) * (1 - easeScooter((age + .27) / .39));
+    const rise = easeScooter((age + .18) / .37) * (1 - easeScooter((phase - .23) / .55));
+    const brace = easeScooter((phase - .55) / .45) * (1 - easeScooter((age - duration) / .37));
+    const impact = easeScooter(state.impact / .205) * (1 - easeScooter((state.impact - .205) / .52));
+    const lean = -state.roll * (id ? .23 : .40);
+    const shift = -state.steer * (id ? .06 : .105);
+    const hipY = 1.076 + id*.036 - (.071 + id*.012)*preload + (.103 - id*.019)*rise
+      - .042*brace - (.132 - id*.019)*impact - 1.6*shift*shift;
+    const hipZ = -.381 + id*.043 - .034*preload - (.032 + id*.009)*rise + .06*brace - .056*impact
+      + (.59 + id*.22)*state.steer*state.steer;
+    const fold = .52 - id*.07 + .20*preload + .13*rise + .13*brace + .024*impact + .10*state.pitch;
+    rig[0].makeRotationFromEuler(euler.set(.11 + .16*impact, .065*id + shift, lean*.40, 'YXZ'))
+      .setPosition(shift, hipY, hipZ);
+    rig[1].makeRotationFromEuler(euler.set(fold, state.steer*(id ? .99 : .88), lean, 'YXZ'))
+      .setPosition(shift, hipY, hipZ);
+    rig[2].makeRotationFromEuler(euler.set(.05 + .7*state.pitch + .23*brace + .11*impact - .06*rise + id*.035,
+      state.steer*(id ? 1.65 : 1.19) + (id ? -.12 : .055) + .075*rise - .07*brace,
+      -lean*.48, 'YXZ')).setPosition(origin.set(0, .549, .004).applyMatrix4(rig[1]));
     rig[3].copy(rig[2]);
     bar.rotation.y = state.steer;
     steerFrame.makeRotationY(state.steer).setPosition(bar.position);
     for (let i = 0; i < 2; i++) {
       const s = 2 * i - 1, j = 4 + 6 * i;
+      const { palm, digits } = grips[i];
       start.set(s * .212, .463, .011).applyMatrix4(rig[1]);
-      end.set(s * .307, .09, -.049).applyMatrix4(steerFrame);
-      limb(rig[j], rig[j + 1], start, end, .32, .264, s, true);
-      rig[j + 2].makeRotationFromEuler(euler.set(-.42, state.steer + s*.61, -s*.12, 'YXZ')).setPosition(end);
-      for (let k = 10*i; k < 10*(i+1); k++) fingers[k].multiplyMatrices(rig[j + 2], grasp[k]);
+      rig[j + 2].multiplyMatrices(steerFrame, palm);
+      end.setFromMatrixPosition(rig[j + 2]);
+      handDirection.copy(down).transformDirection(rig[j + 2]);
+      bias.copy(handDirection).negate().add(origin.set(s * (.12 + .14*impact), -.07, 0));
+      limb(rig[j], rig[j + 1], start, end, .32, .264, bias);
+      axis.subVectors(hinge, end).normalize();
+      wristWidth.setFromMatrixColumn(rig[j + 2], 2);
+      pole.crossVectors(axis, wristWidth).normalize();
+      wristWidth.crossVectors(pole, axis);
+      rig[j + 1].makeBasis(pole, axis, wristWidth).setPosition(hinge);
+      for (let k = 0; k < digits.length; k++) fingers[10*i + k].multiplyMatrices(rig[j + 2], digits[k]);
       start.set(s * .102, 0, 0).applyMatrix4(rig[0]);
       end.set(s * .408, .453, -.47 + i * .13);
-      limb(rig[j + 3], rig[j + 4], start, end, .448, .434, s, false);
+      bias.set(s * (.35 + .23*impact), 0, 1);
+      limb(rig[j + 3], rig[j + 4], start, end, .448, .434, bias);
       rig[j + 5].makeRotationY(s*.1).setPosition(end);
     }
     vest.matrix.copy(rig[1]);
