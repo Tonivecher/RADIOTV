@@ -8,7 +8,7 @@ const ease = (a, b, k) => a + (b - a) * k;
  * Bake the bespoke TONI ORBITAL broadcast marquee into a single-period RGBA texture:
  *   R = razor-sharp wordmark mask (RADIO.TONIVECHER.ONLINE, slot u: 0.02..0.855)
  *   G = soft volumetric halo for subtle engraved/lit depth around strokes
- *   B = fine studio dial ticks flanking the equator band
+ *   B = fine studio dial ticks flanking the marquee rails
  * The live ON AIR pulse dot and 4-bar audio meter occupy u: 0.87..0.985 in GLSL
  * so they animate smoothly at 60 fps with zero canvas re-uploads.
  */
@@ -32,13 +32,13 @@ function createMarqueeTexture() {
   const slotStart = width * 0.02;
   const slotWidth = width * 0.835;
   const maxCapByWidth = (slotWidth / units) * 100;
-  // Keep glyph proportions strictly 1:1 with the sphere's radian aspect ratio.
+  // Keep glyph proportions strictly 1:1 with the marquee aspect ratio on curved surfaces.
   const capHeight = Math.min(138, maxCapByWidth);
   const drawnW = (units / 100) * capHeight;
   const x = slotStart + (slotWidth - drawnW) * 0.5;
   const y = (height - capHeight) * 0.5;
 
-  // Channel R: crisp glyph mask on a temp canvas
+  // Channel R: crisp glyph mask
   const crisp = document.createElement('canvas');
   crisp.width = width;
   crisp.height = height;
@@ -56,7 +56,7 @@ function createMarqueeTexture() {
   hg.globalAlpha = 0.7;
   hg.drawImage(crisp, 0, 0);
 
-  // Channel B: subtle broadcast dial ticks along top & bottom edges of the marquee slot
+  // Channel B: studio dial ticks flanking the glyph cap height
   const ticks = document.createElement('canvas');
   ticks.width = width;
   ticks.height = height;
@@ -93,7 +93,7 @@ function createMarqueeTexture() {
   texture.minFilter = T.LinearMipmapLinearFilter;
   texture.magFilter = T.LinearFilter;
   texture.generateMipmaps = true;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   texture.colorSpace = T.NoColorSpace;
   texture.needsUpdate = true;
   return texture;
@@ -106,6 +106,8 @@ uniform vec3 weights;
 uniform vec3 first,second;
 varying float vOrb;
 varying vec3 vOrbDir;
+varying vec2 vTubeUv;
+varying vec3 vRepW;
 #endif
 varying vec3 vNormal, vEye, vPosition;
 varying float ridge, ao;
@@ -118,7 +120,7 @@ vec3 curve(float s){
  float a=1.16+.2*cos(s*5.+t*.3);
  vec3 three=vec3(a*cos(s),a*sin(s),.6*sin(s*4.+t*.19));
  #ifdef DUSK
- // Equal angular samples along six closed curves keep the ribs continuous during a turn.
+ // Equal angular samples along six closed curves keep the silhouettes continuous during a turn.
  float petals=1.04+.415*cos(5.*s)+.58*wobble;
  vec3 flower=vec3(petals*cos(s),petals*sin(s),.34*sin(5.*s+t*.23));
  float D=1.19+.13*cos(3.*s+t*.34)+wobble;
@@ -140,18 +142,22 @@ void main(){
  vec3 up=cross(side,tangent);
  float twist=sin(s*6.-t*.7)+cos(s*4.+t*.35);
  vec3 dir=normalize(side*cos(b)+up*sin(b));
- float r=.375+weights.y*.052+weights.z*.03+.039*twist+(.066+.028*sin(3.*s+t))*bass;
- r+=.031*cos(4.*b+3.*s-t*.42)+.026*sin(2.*b+3.*s-t*.67);
+ float r=.375+weights.y*.052+weights.z*.03+.026*twist+(.062+.024*sin(3.*s+t))*bass;
+ r+=.016*cos(4.*b+3.*s-t*.42)+.014*sin(2.*b+3.*s-t*.67);
  #ifdef DUSK
+ // Keep tubular forms smooth so the bespoke marquee runs cleanly along every silhouette.
  r*=1.-.235*first.z-.29*second.y;
- #endif
- float phase=2.*pi*uv.x*156.+.48*sin(b*2.+t*.26);
- float amount=grain*(.13+.048*hi);
- ridge=mix(1.,.5+.5*cos(phase),clamp(grain*1.35,0.,1.));
- float end=r*(1.-amount*(1.-ridge));
- vec3 p=center+end*dir;
- vec3 n=normalize(dir+tangent*sin(phase)*amount*10.4);
- #ifdef DUSK
+ vec3 p=center+r*dir;
+ vec3 n=dir;
+ ridge=1.;
+ vTubeUv=uv;
+ // Group tubular forms by integer wrap count around each closed curve:
+ //   x: 1 loop  (two L=10.35 r=0.427, halo L=8.09 r=0.375)
+ //   y: 2 loops (one L=16.40 r=0.375, flower L=13.64 r=0.287)
+ //   z: 3 loops (coil L=16.69 r=0.266)
+ // Every weight sums strictly across integer loops so there is never a seam even mid-morph.
+ vRepW=vec3(first.y+second.x, first.x+first.z, second.y);
+
  // Smooth sphere shell for the broadcast marquee orb; keep the return half nested inside.
  float orb=second.z;
  vOrb=orb;
@@ -163,8 +169,11 @@ void main(){
    vOrbDir=normalize(normalMatrix*shell);
    p=mix(p,shell*width,orb);
    n=normalize(mix(n,shell,orb));
-   ridge=mix(ridge,1.,orb);
  }
+ #else
+ vec3 p=center+r*dir;
+ vec3 n=dir;
+ ridge=1.;
  #endif
  vNormal=normalMatrix*n;
  vec4 v=modelViewMatrix*vec4(p,1.);
@@ -182,6 +191,8 @@ uniform vec2 orbDrag;
 uniform sampler2D orbMarquee;
 varying float vOrb;
 varying vec3 vOrbDir;
+varying vec2 vTubeUv;
+varying vec3 vRepW;
 #endif
 varying vec3 vNormal, vEye, vPosition;
 varying float ridge, ao;
@@ -196,10 +207,10 @@ float sdCapsule(vec2 p, vec2 a, vec2 b, float r){
 vec2 broadcastIndicator(float u, float v){
  float du=u-0.87;
  if(du<0.||du>0.115||v<0.||v>1.) return vec2(0.);
- // Convert slot to true square proportions on the sphere (2*pi / 0.785 = 8.0)
+ // Convert slot to true square proportions on the marquee band (2048x256 => 8:1 aspect)
  float ax=du*8.0;
  float ay=v;
- // Pulsing ON AIR dot at ax=0.20, ay=0.50 (matches cap height ~0.376 of band)
+ // Pulsing ON AIR dot at ax=0.20, ay=0.50
  float beatPulse=0.5+0.5*sin(t*4.1);
  float energy=clamp(bass*1.15+0.28*beatPulse,0.,1.);
  float dotDist=length(vec2(ax-0.20,ay-0.50));
@@ -228,6 +239,48 @@ vec2 broadcastIndicator(float u, float v){
  float solid=max(dotCore,max(ringLine*0.78,bars));
  float glow=max(dotHalo,barGlow);
  return vec2(clamp(solid,0.,1.),clamp(glow,0.,1.));
+}
+
+// Evaluate one wrapped marquee band on a tubular form with strict 1:1 aspect ratio.
+// Two opposing bands circle the cross-section (v period 0.5) so text stays readable
+// around twists and flips. Continuous U avoids mip-level seams at the wrap boundary.
+vec3 tubeMarqueeLayer(
+  float reps, float bandScale, float tubeS, float bandV,
+  vec3 baseBody, vec3 ink, vec3 gleam, vec3 lightTint, float contrast
+){
+ float speed=0.145/reps;
+ float rawU=tubeS*reps + t*speed - orbDrag.y*0.18;
+ float wrapU=fract(rawU);
+ // Scale V around the band midline to match the real arc-length / circumference ratio.
+ float v=(bandV-0.5)*bandScale+0.5;
+ float inBand=smoothstep(-0.01,0.03,v)*smoothstep(1.01,0.97,v);
+ vec3 samp=texture2D(orbMarquee,vec2(rawU,clamp(v,0.,1.))).rgb;
+ vec2 ind=broadcastIndicator(wrapU,clamp(v,0.,1.));
+
+ // Subtle framing rails matching the baked dial ticks (y=54/256 => v=0.21, 0.79)
+ float rDist=min(abs(v-0.79),abs(v-0.21));
+ float rails=1.-smoothstep(0.010,0.026,rDist);
+ float ticks=samp.b*inBand*0.72;
+
+ // Soft glass bevel separating the two opposite tracks on each tube cross-section
+ float edgeSep=1.-smoothstep(0.012,0.044,min(bandV,1.-bandV));
+ float trackMask=smoothstep(0.0,0.035,bandV)*smoothstep(1.0,0.965,bandV);
+
+ vec3 liveColor=mix(vec3(1.,.28,.12),vec3(1.,.58,.24),clamp(bass,0.,1.));
+ float onAirMask=step(0.87,wrapU)*step(wrapU,0.916)*inBand;
+ vec3 indInk=mix(mix(gleam,vec3(1.,.88,.64),0.48),liveColor,onAirMask);
+
+ float inkMask=clamp(samp.r*inBand*trackMask*(0.48+0.52*contrast),0.,1.);
+ float indMask=clamp(ind.x*inBand*trackMask*(0.50+0.50*contrast),0.,1.);
+
+ vec3 col=baseBody;
+ col+=gleam*(rails*0.26+ticks*0.24)*trackMask*contrast;
+ col+=lightTint*(edgeSep*0.075);
+ col+=gleam*(samp.g*inBand*trackMask*(0.24+0.28*bass))*contrast;
+ col=mix(col,ink*(0.96+0.22*bass),inkMask);
+ col+=indInk*(ind.y*inBand*trackMask*(0.40+0.44*bass));
+ col=mix(col,indInk*(1.08+0.28*bass),indMask);
+ return col;
 }
 #endif
 void main(){
@@ -260,8 +313,45 @@ void main(){
  outc+=.19*pow(max(0.,dot(n,normalize(vec3(.3,-.56,.54)))),4.);
  outc*=.62+.38*ao;
 
- // Replace the ridged surface with the bespoke broadcast marquee while keeping
- // the sphere's lighting, Fresnel rim, bass pulse, channel tints and haze intact.
+ float contrast=mix(0.45,1.0,clamp(grain,0.,1.));
+ vec3 ink=mix(vec3(1.,.98,.93),gleam,0.18);
+ // Deeper satin smoked-glass body across all 6 forms so marquee ink pops cleanly day & night.
+ vec3 bodyBase=mix(core*0.64,outc*0.28+tint*0.09,0.72);
+ bodyBase+=gleam*(fr*0.36+0.07*top);
+
+ // 1. Tubular broadcast marquee for the 5 closed curves (Knot, Figure eight, Flower, Ring, Loops).
+ // Cross-fade cleanly through the smoked-glass body when loop counts change so text never double-exposes.
+ vec3 tubeColor=bodyBase;
+ float tubeW=max(0.,1.-vOrb);
+ if(tubeW>0.001){
+   float bandPos=vTubeUv.y*2.0;
+   float bandV=fract(bandPos);
+   float sumRep=max(vRepW.x+vRepW.y+vRepW.z,1e-4);
+   vec3 rw=vRepW/sumRep;
+   float domW=max(rw.x,max(rw.y,rw.z));
+   float clarity=smoothstep(0.56,0.90,domW);
+   // Pick the dominant integer loop count for a single crisp marquee at every morph moment.
+   float reps=1.0;
+   float bandScale=1.12;
+   if(rw.y>=rw.x && rw.y>=rw.z){
+     // 2 loops (one L=16.40 r=0.375 => 1.16, flower L=13.64 r=0.287 => 1.06)
+     reps=2.0;
+     bandScale=1.14;
+   } else if(rw.z>=rw.x && rw.z>=rw.y){
+     // 3 loops (coil L=16.69 r=0.266 => 1.21)
+     reps=3.0;
+     bandScale=1.24;
+   } else {
+     // 1 loop (two L=10.35 r=0.427 => 1.04, halo L=8.09 r=0.375 => 1.17)
+     reps=1.0;
+     bandScale=1.12;
+   }
+   vec3 litTube=tubeMarqueeLayer(reps,bandScale,vTubeUv.x,bandV,bodyBase,ink,gleam,lightTint,contrast);
+   tubeColor=mix(bodyBase,litTube,clarity)+mix(lightTint,vec3(1.),0.35)*fr*0.28;
+ }
+
+ // 2. Equatorial broadcast marquee for the Sphere (orb).
+ vec3 orbColor=bodyBase;
  if(vOrb>.001){
    vec3 on=normalize(vOrbDir);
    float frontMask=smoothstep(-0.08,0.16,on.z);
@@ -271,7 +361,6 @@ void main(){
    float tau=6.28318530718;
 
    // Primary equatorial band carrying one full loop at exact 1:1 glyph aspect.
-   // Keep continuous U for texture2D to avoid mip-level seam at fract wrap.
    float mainBand=0.392;
    float rawMainU=(lon+3.14159265359)/tau + t*0.095 - orbDrag.y*0.18;
    float mainU=fract(rawMainU);
@@ -301,11 +390,7 @@ void main(){
    float polarFade=smoothstep(0.80,0.95,abs(lat));
    float poleLines=(0.5+0.5*cos(lat*46.))*polarFade*0.09;
 
-   // Deeper smoked-glass sphere body so crisp marquee ink pops cleanly day & night
-   vec3 orbBase=mix(core*0.64,outc*0.28+tint*0.09,0.72);
-   orbBase+=gleam*(fr*0.36+0.07*top)+lightTint*(0.06*poleLines);
-
-   float contrast=mix(0.45,1.0,clamp(grain,0.,1.));
+   vec3 orbBase=bodyBase+lightTint*(0.06*poleLines);
    float mainText=sampleMain.r*inMain;
    float mainGlow=sampleMain.g*inMain;
    float indSolid=indMain.x*inMain;
@@ -313,13 +398,12 @@ void main(){
    float secText=sampleTop.r*inTop+sampleBot.r*inBot;
    float secGlow=sampleTop.g*inTop+sampleBot.g*inBot;
 
-   vec3 ink=mix(vec3(1.,.98,.93),gleam,0.18);
    vec3 secInk=mix(lightTint,gleam,0.45);
    vec3 liveColor=mix(vec3(1.,.28,.12),vec3(1.,.58,.24),clamp(bass,0.,1.));
    float onAirMask=step(0.87,mainU)*step(mainU,0.916)*inMain;
    vec3 indInk=mix(mix(gleam,vec3(1.,.88,.64),0.48),liveColor,onAirMask);
 
-   vec3 orbColor=orbBase;
+   orbColor=orbBase;
    orbColor+=gleam*(rails*0.26+ticks*0.24)*contrast;
    orbColor+=secInk*(secGlow*0.08+secText*0.20)*contrast;
    orbColor+=gleam*(mainGlow*(0.24+0.28*bass))*contrast;
@@ -327,14 +411,20 @@ void main(){
    orbColor+=indInk*(indGlow*(0.42+0.44*bass));
    orbColor=mix(orbColor,indInk*(1.08+0.28*bass),clamp(indSolid*(0.48+0.52*contrast),0.,1.));
    orbColor+=mix(lightTint,vec3(1.),0.35)*fr*0.28;
-
-   outc=mix(outc,orbColor,vOrb);
  }
+
+ // Cleanly dip through the smoked-glass body when transitioning between tube and sphere
+ // so the two different text projections never double-expose mid-morph.
+ float orbClarity=smoothstep(0.56,0.92,vOrb);
+ float tubeClarity=smoothstep(0.56,0.92,1.-vOrb);
+ vec3 baseWithRim=bodyBase+mix(lightTint,vec3(1.),0.35)*fr*0.28;
+ outc=mix(baseWithRim,tubeColor,tubeClarity);
+ outc=mix(outc,orbColor,orbClarity);
 
  #ifdef RIVER
    float haze=1.-smoothstep(-1.92,.78,vPosition.y);
    outc=mix(outc*.785+gleam*.082,lightTint*.45+.21,.16*haze);
-   outc+=gleam*(.079+.065*bass)*pow(ridge,3.);
+   outc+=gleam*(.052+.055*bass);
    outc/=1.+.26*max(outc-.77,vec3(0.));
  #endif
  #endif
