@@ -1,5 +1,6 @@
 import { Euler, MathUtils, Matrix4, Quaternion, Vector3 } from 'three';
 import { stairFooting, stairSurface } from './passengerRoutes.js';
+import { socialFoot, socialWeight } from './socialFootwork.js';
 
 const { lerp, clamp } = MathUtils;
 const down = new Vector3(0, -1, 0), up = new Vector3(0, 1, 0);
@@ -33,7 +34,7 @@ function rotate(matrix, parent, x, y, z, pitch, yaw, roll) {
   if (parent) matrix.premultiply(parent);
 }
 
-function leg(top, bottom, ankle, body, side) {
+function leg(top, bottom, ankle, body, side, kneeYaw = 0) {
   hip.set(side * 0.102, 0, 0).applyMatrix4(body);
   axis.subVectors(ankle, hip);
   const a = 0.448, b = 0.434;
@@ -41,6 +42,7 @@ function leg(top, bottom, ankle, body, side) {
   axis.normalize();
   const along = (length * length + a * a - b * b) / (2 * length);
   pole.set(side * 0.12, 0, 1);
+  if (kneeYaw) pole.applyAxisAngle(up, kneeYaw);
   pole.addScaledVector(axis, -pole.dot(axis)).normalize();
   knee.copy(hip).addScaledVector(axis, along).addScaledVector(pole, Math.sqrt(a * a - along * along));
   spin.setFromUnitVectors(down, pole.subVectors(knee, hip).normalize());
@@ -129,6 +131,16 @@ function foot(walk, person, state, time, side, out) {
   }
 }
 
+function placeSocialShoe(state, person, side, out) {
+  const pitch = socialFoot(state, person, side, out);
+  const yaw = out.shoeYaw;
+  out.rotation.setFromEuler(euler.set(pitch, yaw, 0));
+  // The heel and toe limits come from the bottom ring of the shoe mesh.
+  const pivot = pitch < 0 ? -0.099 : 0.209;
+  out.ankle.set(0, -soleY, -pivot).applyQuaternion(out.rotation)
+    .add(out.pivot.set(0, 0, pivot - flatCentre).applyAxisAngle(up, yaw)).add(out.sole);
+}
+
 function footState() {
   return { sole: new Vector3(), ankle: new Vector3(), pivot: new Vector3(), rotation: new Quaternion(), planted: false };
 }
@@ -200,26 +212,94 @@ function rightHandWithPhone(rig, state) {
   hand.makeRotationFromQuaternion(handRotation).setPosition(wrist);
 }
 
+const socialSway = 0.019;
+const socialRoll = -0.042;
+const socialReach = 0.842;
+
+function socialPelvisHeight(person, state, motion) {
+  return state.hipY ?? 0.925 - (person.id === 20 ? 0.053 : 0.046) * motion;
+}
+
+function socialPelvisDepth(state, motion) {
+  return (state.hipZ || 0) - 0.014 * motion;
+}
+
+function legLead(feet, stair) {
+  const distance = feet[0].ankle.z - feet[1].ankle.z;
+  return distance / Math.hypot(stair ? 0.40 : 0.45, distance);
+}
+
+export function planSocialPelvis(person, sample) {
+  const rate = 48;
+  const cells = Math.ceil(person.period * rate) + 1;
+  const needs = new Float64Array(cells), limits = new Float64Array(cells), offsets = new Float64Array(cells);
+  const feet = [footState(), footState()];
+  const state = {}, pelvis = new Matrix4();
+  for (let i = 0; i < cells; i++) {
+    sample(person, Math.min(i / rate, person.period - 1e-8), state);
+    const motion = ease(state.speed / 0.8), transfer = socialWeight(state);
+    placeSocialShoe(state, person, -1, feet[0]);
+    placeSocialShoe(state, person, 1, feet[1]);
+    rotate(pelvis, null, socialSway * transfer, 0, socialPelvisDepth(state, motion),
+      0.016, legLead(feet, false) * 0.077 * motion, socialRoll * transfer);
+    const nominal = socialPelvisHeight(person, state, motion) + 0.006 * (1 - state.seat);
+    for (const [j, foot] of feet.entries()) {
+      hip.set(j ? 0.102 : -0.102, 0, 0).applyMatrix4(pelvis);
+      const dx = foot.ankle.x - hip.x, dz = foot.ankle.z - hip.z;
+      const maxHeight = foot.ankle.y - hip.y + Math.sqrt(Math.max(0, socialReach ** 2 - dx * dx - dz * dz));
+      needs[i] = Math.max(needs[i], nominal - maxHeight);
+    }
+  }
+  // Budget each brief reach constraint across the surrounding transfer.
+  // Widen first, then average the widened bound so anticipation stays
+  // conservative even at the edge of the filter.
+  const radius = Math.ceil(0.18 * rate);
+  for (let i = 0; i < cells; i++) {
+    for (let j = Math.max(0, i - radius - 1); j <= Math.min(cells - 1, i + radius + 1); j++)
+      limits[i] = Math.max(limits[i], needs[j]);
+  }
+  const weights = Array.from({ length: 2 * radius + 1 }, (_, j) => (1 - ((j - radius) / radius) ** 2) ** 3);
+  const normalizer = weights.reduce((sum, w) => sum + w, 0);
+  for (let i = 0; i < cells; i++) {
+    for (let j = -radius; j <= radius; j++)
+      offsets[i] += weights[j + radius] * limits[clamp(i + j, 0, cells - 1)] / normalizer;
+  }
+  return { rate, offsets };
+}
+
+function pelvisOffset(person, state) {
+  const { rate, offsets } = person.pelvis;
+  const index = state.itineraryTime * rate;
+  const i = Math.floor(index);
+  return lerp(offsets[i], offsets[Math.min(i + 1, offsets.length - 1)], index - i);
+}
+
 export function passengerPoser() {
   const feet = [footState(), footState()];
   return (rig, walk, person, state, time) => {
-    const phase = state.pace * Math.PI;
+    const phase = state.socialFeet ? 0 : state.pace * Math.PI;
     const drive = state.drive ?? state.speed;
     const motion = ease(drive / 0.8);
     const stairBlend = person.route.stairs ? glide((state.x + 40.2) / 0.82) *
       glide((-35.16 - state.x) / 0.64) : 0;
     const bias = Math.sin(phase);
     const breath = Math.sin(time * 2.1 + person.id) * 0.006;
-    const pelvisRoll = bias * 0.037 * motion;
-    const sway = -0.029 * bias * motion;
-    const setback = state.hipZ || 0;
+    const transfer = state.socialFeet ? socialWeight(state) : 0;
+    const pelvisRoll = state.socialFeet ? socialRoll * transfer : bias * 0.037 * motion;
+    const sway = state.socialFeet ? socialSway * transfer : -0.029 * bias * motion;
+    const setback = state.socialFeet ? socialPelvisDepth(state, motion) : state.hipZ || 0;
     const bend = state.lean || 0;
     const stepHeight = 0.925 - 0.045 * motion - 0.094 * stairBlend;
     const reachBlend = lerp(lerp(0.042, 0.095, Math.max(motion, stairBlend)), 0.028, state.seat || 0);
-    let h = (state.hipY ?? (stepHeight - 0.009 * Math.cos(phase * 2 - 0.3) * motion)) +
+    let h = (state.socialFeet ? socialPelvisHeight(person, state, motion) - pelvisOffset(person, state)
+      : state.hipY ?? (stepHeight - 0.009 * Math.cos(phase * 2 - 0.3) * motion)) +
       breath * (1 - (state.seat || 0));
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1;
+      if (state.socialFeet) {
+        placeSocialShoe(state, person, side, feet[i]);
+        continue;
+      }
       foot(walk, person, state, time, side, feet[i]);
       const target = feet[i].ankle;
       const dx = target.x - side * 0.102 - sway;
@@ -229,15 +309,16 @@ export function passengerPoser() {
     }
     // Positive lead places the left ankle forward. Derive the arm phase
     // from the solved stride so it also follows the uneven stair contacts.
-    const leadDistance = feet[0].ankle.z - feet[1].ankle.z;
-    const lead = leadDistance / Math.hypot(person.route.stairs ? 0.40 : 0.45, leadDistance);
-    const pelvisYaw = lead * 0.077 * motion + state.look * 0.14;
+    const lead = legLead(feet, person.route.stairs);
+    const pelvisYaw = lead * 0.077 * motion + (state.socialFeet ? 0 : state.look * 0.14);
+    const shoulderYaw = state.socialFeet ? state.shoulderLook + state.look * 0.11 : state.look * 0.34;
+    const headYaw = state.socialFeet ? state.look - shoulderYaw + 0.10 * lead * motion : state.look * 0.68;
     const armEffort = person.route.stairs ? 0.73 * ease(drive / 0.49) : motion;
     rotate(rig[0], null, sway, h, setback, 0.016, pelvisYaw, pelvisRoll);
     rotate(rig[1], null, sway, h, setback, 0.028 + 0.042 * motion + bend,
-      state.look * 0.34 - 0.10 * lead * armEffort, -0.65 * pelvisRoll);
+      shoulderYaw - 0.10 * lead * armEffort, -0.65 * pelvisRoll);
     rotate(rig[2], rig[1], 0, 0.679, 0.02, -0.04 + (person.route.stairs ? 0.11 : 0) + (state.nod || 0) - 0.47 * bend,
-      state.look * 0.68, 0.025 * Math.sin(time * 1.3 + person.id));
+      headYaw, 0.025 * Math.sin(time * 1.3 + person.id));
     rotate(rig[3], rig[2], 0, 0.085, -0.132, 0, 0, 0);
     const femme = person.style === 1 || person.style === 3 || person.style === 4 || person.style === 6;
     const narrow = person.route.y === 12.13;
@@ -253,11 +334,13 @@ export function passengerPoser() {
     const elbowRest = narrow ? 0.43 + 0.28 * armEffort : 0.17 + 0.105 * armEffort;
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, j = 4 + 6 * i, f = feet[i];
-      leg(rig[j + 3], rig[j + 4], f.ankle, rig[0], side);
+      leg(rig[j + 3], rig[j + 4], f.ankle, rig[0], side, state.socialFeet ? 0.20 * f.shoeYaw : 0);
       rig[j + 5].makeRotationFromQuaternion(f.rotation).setPosition(f.ankle);
       const swing = -side * lead * armEffort;
       const sign = state.hand * side;
       const gesture = Math.max(0, sign || 0);
+      const release = state.socialFeet ? Math.max(0, side * state.wristRelease) : gesture;
+      const elbowGesture = state.socialFeet ? lerp(gesture, release, 0.28) : gesture;
       const wave = side > 0 ? state.wave || 0 : 0;
       const greeting = side > 0 ? state.waveLift || 0 : 0;
       const space = state.gestureRoom ?? 0.42;
@@ -266,11 +349,11 @@ export function passengerPoser() {
         upperPitch + swingArc * swing - 1.29 * gesture - 0.19 * greeting - 0.22 * settle,
         side * (0.055 + 0.13 * gesture), side * space * 0.25 * gesture);
       rotate(rig[j + 1], rig[j], 0, -0.32, 0,
-        -elbowRest + 0.085 * swing - 1.25 * gesture - 0.41 * settle, -side * 0.08,
+        -elbowRest + 0.085 * swing - 1.25 * elbowGesture - 0.41 * settle, -side * 0.08,
         0.35 * wave);
-      rotate(rig[j + 2], rig[j + 1], 0, -0.264, 0, 0.026 + 0.06 * swing + 0.29 * gesture,
-        side * (0.055 + 0.42 * gesture), side * (0.017 + 0.35 * gesture) + 0.52 * wave);
-      keepHandClear(rig, j, side * (handWidth + space * 0.093 * gesture + 0.10 * wave) / person.scale, gesture);
+      rotate(rig[j + 2], rig[j + 1], 0, -0.264, 0, 0.026 + 0.06 * swing + 0.29 * release,
+        side * (0.055 + 0.42 * release), side * (0.017 + 0.35 * release) + 0.52 * wave);
+      keepHandClear(rig, j, side * (handWidth + space * 0.093 * gesture + 0.10 * wave) / person.scale, Math.max(gesture, release));
     }
     rightHandWithPhone(rig, state);
     return feet;

@@ -132,7 +132,8 @@ export function passengers(parent, light) {
         phone?.update(actor.rig[12], state.phoneGrip);
         for (let i = 0; i < digits.length; i++) {
           const side = i < 10 ? -1 : 1;
-          const amount = state.hand * side > 0 ? state.open : 0;
+          const amount = (social && Math.abs(state.wristRelease) > Math.abs(state.hand)
+            ? state.wristRelease : state.hand) * side > 0 ? state.open : 0;
           let shape = curl[i];
           if (amount > 0) {
             // Recover the finger's hinge translation while opening the
@@ -145,12 +146,13 @@ export function passengers(parent, light) {
           digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], shape);
         }
         if (detailed) for (const foot of feet) {
-          if (!foot.planted) continue;
+          const shadow = social ? foot.shadow : Number(foot.planted);
+          if (!shadow) continue;
           sole.copy(foot.sole).multiplyScalar(person.scale).applyQuaternion(mesh.quaternion);
           dummy.position.copy(mesh.position).add(sole);
-          dummy.position.y += 0.009;
-          dummy.rotation.y = state.yaw;
-          dummy.scale.set(0.39, 1, person.route.stairs ? 0.25 : 0.48);
+          dummy.position.y = social ? state.y + 0.009 : dummy.position.y + 0.009;
+          dummy.rotation.y = social ? state.yaw + foot.shoeYaw : state.yaw;
+          dummy.scale.set(0.39 * shadow, 1, (person.route.stairs ? 0.25 : 0.48) * shadow);
           dummy.updateMatrix();
           shadows.setMatrixAt(contacts++, dummy.matrix);
         }
