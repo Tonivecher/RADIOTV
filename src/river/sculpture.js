@@ -1,11 +1,111 @@
 import * as T from 'three';
+import { MARQUEE_TEXT, drawOrbitalText, measureOrbital } from './orbitalFont.js';
+
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const ease = (a, b, k) => a + (b - a) * k;
+
+/**
+ * Bake the bespoke TONI ORBITAL broadcast marquee into a single-period RGBA texture:
+ *   R = razor-sharp wordmark mask (RADIO.TONIVECHER.ONLINE, slot u: 0.02..0.855)
+ *   G = soft volumetric halo for subtle engraved/lit depth around strokes
+ *   B = fine studio dial ticks flanking the equator band
+ * The live ON AIR pulse dot and 4-bar audio meter occupy u: 0.87..0.985 in GLSL
+ * so they animate smoothly at 60 fps with zero canvas re-uploads.
+ */
+function createMarqueeTexture() {
+  const width = 2048;
+  const height = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const empty = new T.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    empty.needsUpdate = true;
+    return empty;
+  }
+
+  ctx.clearRect(0, 0, width, height);
+
+  const tracking = 12.5;
+  const units = measureOrbital(MARQUEE_TEXT, tracking);
+  const slotStart = width * 0.02;
+  const slotWidth = width * 0.835;
+  const maxCapByWidth = (slotWidth / units) * 100;
+  // Keep glyph proportions strictly 1:1 with the sphere's radian aspect ratio.
+  const capHeight = Math.min(138, maxCapByWidth);
+  const drawnW = (units / 100) * capHeight;
+  const x = slotStart + (slotWidth - drawnW) * 0.5;
+  const y = (height - capHeight) * 0.5;
+
+  // Channel R: crisp glyph mask on a temp canvas
+  const crisp = document.createElement('canvas');
+  crisp.width = width;
+  crisp.height = height;
+  const cg = crisp.getContext('2d');
+  drawOrbitalText(cg, MARQUEE_TEXT, x, y, capHeight, { tracking, fill: '#fff' });
+
+  // Channel G: soft halo pass
+  const halo = document.createElement('canvas');
+  halo.width = width;
+  halo.height = height;
+  const hg = halo.getContext('2d');
+  hg.filter = 'blur(7px)';
+  hg.drawImage(crisp, 0, 0);
+  hg.filter = 'blur(2.5px)';
+  hg.globalAlpha = 0.7;
+  hg.drawImage(crisp, 0, 0);
+
+  // Channel B: subtle broadcast dial ticks along top & bottom edges of the marquee slot
+  const ticks = document.createElement('canvas');
+  ticks.width = width;
+  ticks.height = height;
+  const tg = ticks.getContext('2d');
+  tg.fillStyle = '#fff';
+  const tickCount = 128;
+  for (let i = 0; i < tickCount; i++) {
+    const tx = Math.round((i / tickCount) * width);
+    const major = i % 8 === 0;
+    const mid = i % 4 === 0;
+    const th = major ? 14 : mid ? 9 : 5;
+    const tw = major ? 3 : 2;
+    tg.fillRect(tx, 54, tw, th);
+    tg.fillRect(tx, height - 54 - th, tw, th);
+  }
+
+  const crispData = cg.getImageData(0, 0, width, height).data;
+  const haloData = hg.getImageData(0, 0, width, height).data;
+  const tickData = tg.getImageData(0, 0, width, height).data;
+  const out = ctx.createImageData(width, height);
+  const od = out.data;
+  for (let i = 0; i < width * height; i++) {
+    const o = i * 4;
+    od[o] = crispData[o + 3];
+    od[o + 1] = haloData[o + 3];
+    od[o + 2] = tickData[o + 3];
+    od[o + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+
+  const texture = new T.CanvasTexture(canvas);
+  texture.wrapS = T.RepeatWrapping;
+  texture.wrapT = T.ClampToEdgeWrapping;
+  texture.minFilter = T.LinearMipmapLinearFilter;
+  texture.magFilter = T.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 4;
+  texture.colorSpace = T.NoColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 const vertex = `
 uniform float t, bass, hi, grain, wave;
 uniform vec3 weights;
 #ifdef DUSK
 uniform vec3 first,second;
+varying float vOrb;
+varying vec3 vOrbDir;
 #endif
 varying vec3 vNormal, vEye, vPosition;
 varying float ridge, ao;
@@ -52,19 +152,18 @@ void main(){
  vec3 p=center+end*dir;
  vec3 n=normalize(dir+tangent*sin(phase)*amount*10.4);
  #ifdef DUSK
- // Close the centre for the orb. The return half of the section stays inside the visible shell.
+ // Smooth sphere shell for the broadcast marquee orb; keep the return half nested inside.
  float orb=second.z;
+ vOrb=orb;
+ vOrbDir=vec3(0.,0.,1.);
  if(orb>.0001){
-   float lon=s+.37*sin(2.*b+t*.46)+.34*sin(b)*sin(t*.72);
    vec3 shell=vec3(cos(s)*abs(cos(b)),sin(s)*abs(cos(b)),sin(b));
-   float fold=lon*68.;
-   float ridges=.5+.5*cos(fold);
-   float roundness=1.28+.07*sin(6.*lon+t*.53)*abs(cos(b))+.08*sin(4.*b+t*.82)+bass*.13;
-   float width=roundness-.108*(1.-ridges)*grain*abs(cos(b))-.16*max(0.,-cos(b));
-   vec3 orbN=normalize(shell+vec3(-sin(s),cos(s),.18*cos(b))*sin(fold)*grain*1.22*abs(cos(b)));
+   float breathe=1.28+.022*sin(4.*b+t*.64)+bass*.13;
+   float width=breathe-.16*max(0.,-cos(b));
+   vOrbDir=normalize(normalMatrix*shell);
    p=mix(p,shell*width,orb);
-   n=normalize(mix(n,orbN,orb));
-   ridge=mix(ridge,mix(1.,ridges,clamp(grain*1.5,0.,1.)),orb);
+   n=normalize(mix(n,shell,orb));
+   ridge=mix(ridge,1.,orb);
  }
  #endif
  vNormal=normalMatrix*n;
@@ -74,14 +173,63 @@ void main(){
  ao=smoothstep(.04,1.56,length(p));
  gl_Position=projectionMatrix*v;
 }`;
+
 const fragment = `
 uniform vec3 tint, lightTint;
 #ifdef DUSK
-uniform float bass;
+uniform float t, bass, hi, grain, wave;
+uniform vec2 orbDrag;
+uniform sampler2D orbMarquee;
+varying float vOrb;
+varying vec3 vOrbDir;
 #endif
 varying vec3 vNormal, vEye, vPosition;
 varying float ridge, ao;
 float box(float x,float w,float a){return 1.-smoothstep(w,w+a,abs(x));}
+#ifdef DUSK
+float sdCapsule(vec2 p, vec2 a, vec2 b, float r){
+ vec2 pa=p-a, ba=b-a;
+ float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-5),0.,1.);
+ return length(pa-ba*h)-r;
+}
+// Live ON AIR pulse dot + 4-bar studio audio meter occupying u in [0.87, 0.985]
+vec2 broadcastIndicator(float u, float v){
+ float du=u-0.87;
+ if(du<0.||du>0.115||v<0.||v>1.) return vec2(0.);
+ // Convert slot to true square proportions on the sphere (2*pi / 0.785 = 8.0)
+ float ax=du*8.0;
+ float ay=v;
+ // Pulsing ON AIR dot at ax=0.20, ay=0.50 (matches cap height ~0.376 of band)
+ float beatPulse=0.5+0.5*sin(t*4.1);
+ float energy=clamp(bass*1.15+0.28*beatPulse,0.,1.);
+ float dotDist=length(vec2(ax-0.20,ay-0.50));
+ float dotCore=1.-smoothstep(0.088,0.112,dotDist);
+ float ringRadius=0.155+0.055*(0.5+0.5*sin(t*4.1));
+ float ringLine=1.-smoothstep(0.010,0.025,abs(dotDist-ringRadius));
+ float dotHalo=exp(-dotDist*7.5)*(0.45+0.55*energy);
+
+ // 4 vertical rounded meter bars reacting to bass / mid / hi (idle wave when paused)
+ float bars=0.;
+ float barGlow=0.;
+ for(int i=0;i<4;i++){
+   float fi=float(i);
+   float cx=0.455+fi*0.118;
+   float idleWave=0.22+0.13*sin(t*3.6+fi*1.25)+0.05*cos(t*6.4-fi*0.8);
+   float audioBand=bass*0.95;
+   if(i==1) audioBand=bass*0.55+wave*0.65;
+   else if(i==2) audioBand=wave*0.75+hi*0.45;
+   else if(i==3) audioBand=hi*0.95;
+   float level=clamp(max(idleWave,0.12+audioBand*0.82),0.12,0.36);
+   float halfH=level*0.58;
+   float d=sdCapsule(vec2(ax,ay),vec2(cx,0.5-halfH),vec2(cx,0.5+halfH),0.026);
+   bars=max(bars,1.-smoothstep(-0.003,0.011,d));
+   barGlow=max(barGlow,exp(-max(0.,d)*22.)*0.55);
+ }
+ float solid=max(dotCore,max(ringLine*0.78,bars));
+ float glow=max(dotHalo,barGlow);
+ return vec2(clamp(solid,0.,1.),clamp(glow,0.,1.));
+}
+#endif
 void main(){
  vec3 n=normalize(vNormal),v=normalize(vEye);
  vec3 refl=reflect(-v,n);
@@ -111,6 +259,78 @@ void main(){
  outc+=gleam*pow(1.-h,2.)*.22;
  outc+=.19*pow(max(0.,dot(n,normalize(vec3(.3,-.56,.54)))),4.);
  outc*=.62+.38*ao;
+
+ // Replace the ridged surface with the bespoke broadcast marquee while keeping
+ // the sphere's lighting, Fresnel rim, bass pulse, channel tints and haze intact.
+ if(vOrb>.001){
+   vec3 on=normalize(vOrbDir);
+   float frontMask=smoothstep(-0.08,0.16,on.z);
+   float dragPitch=clamp(orbDrag.x*0.32,-0.32,0.32);
+   float lat=asin(clamp(on.y,-1.,1.))+dragPitch;
+   float lon=atan(on.x,max(-1.,on.z));
+   float tau=6.28318530718;
+
+   // Primary equatorial band carrying one full loop at exact 1:1 glyph aspect.
+   // Keep continuous U for texture2D to avoid mip-level seam at fract wrap.
+   float mainBand=0.392;
+   float rawMainU=(lon+3.14159265359)/tau + t*0.095 - orbDrag.y*0.18;
+   float mainU=fract(rawMainU);
+   float mainV=(lat/mainBand)*0.5+0.5;
+   float inMain=smoothstep(-0.02,0.03,mainV)*smoothstep(1.02,0.97,mainV)*frontMask;
+   vec3 sampleMain=texture2D(orbMarquee,vec2(rawMainU,clamp(mainV,0.,1.))).rgb;
+   vec2 indMain=broadcastIndicator(mainU,clamp(mainV,0.,1.));
+
+   // Counter-scrolling secondary bands above & below at matching aspect for depth
+   float secBand=0.25;
+   float secOffset=0.58;
+   float rawSecU=(lon+3.14159265359)/tau - t*0.042 - orbDrag.y*0.12 + 0.37;
+   float topV=((lat-secOffset)/secBand)*0.5+0.5;
+   float botV=((lat+secOffset)/secBand)*0.5+0.5;
+   float inTop=smoothstep(-0.02,0.04,topV)*smoothstep(1.02,0.96,topV)*frontMask;
+   float inBot=smoothstep(-0.02,0.04,botV)*smoothstep(1.02,0.96,botV)*frontMask;
+   vec3 sampleTop=texture2D(orbMarquee,vec2(rawSecU,clamp(topV,0.,1.))).rgb;
+   vec3 sampleBot=texture2D(orbMarquee,vec2(rawSecU,clamp(botV,0.,1.))).rgb;
+
+   // Tight framing dial rails flanking the glyph cap height
+   float railTop=1.-smoothstep(0.004,0.013,abs(lat-0.252));
+   float railBot=1.-smoothstep(0.004,0.013,abs(lat+0.252));
+   float rails=(railTop+railBot)*frontMask;
+   float ticks=(sampleMain.b*inMain)*0.68;
+
+   // Fine latitude hairlines in polar caps so the sphere stays sculpted
+   float polarFade=smoothstep(0.80,0.95,abs(lat));
+   float poleLines=(0.5+0.5*cos(lat*46.))*polarFade*0.09;
+
+   // Deeper smoked-glass sphere body so crisp marquee ink pops cleanly day & night
+   vec3 orbBase=mix(core*0.64,outc*0.28+tint*0.09,0.72);
+   orbBase+=gleam*(fr*0.36+0.07*top)+lightTint*(0.06*poleLines);
+
+   float contrast=mix(0.45,1.0,clamp(grain,0.,1.));
+   float mainText=sampleMain.r*inMain;
+   float mainGlow=sampleMain.g*inMain;
+   float indSolid=indMain.x*inMain;
+   float indGlow=indMain.y*inMain;
+   float secText=sampleTop.r*inTop+sampleBot.r*inBot;
+   float secGlow=sampleTop.g*inTop+sampleBot.g*inBot;
+
+   vec3 ink=mix(vec3(1.,.98,.93),gleam,0.18);
+   vec3 secInk=mix(lightTint,gleam,0.45);
+   vec3 liveColor=mix(vec3(1.,.28,.12),vec3(1.,.58,.24),clamp(bass,0.,1.));
+   float onAirMask=step(0.87,mainU)*step(mainU,0.916)*inMain;
+   vec3 indInk=mix(mix(gleam,vec3(1.,.88,.64),0.48),liveColor,onAirMask);
+
+   vec3 orbColor=orbBase;
+   orbColor+=gleam*(rails*0.26+ticks*0.24)*contrast;
+   orbColor+=secInk*(secGlow*0.08+secText*0.20)*contrast;
+   orbColor+=gleam*(mainGlow*(0.24+0.28*bass))*contrast;
+   orbColor=mix(orbColor,ink*(0.96+0.22*bass),clamp(mainText*(0.46+0.54*contrast),0.,1.));
+   orbColor+=indInk*(indGlow*(0.42+0.44*bass));
+   orbColor=mix(orbColor,indInk*(1.08+0.28*bass),clamp(indSolid*(0.48+0.52*contrast),0.,1.));
+   orbColor+=mix(lightTint,vec3(1.),0.35)*fr*0.28;
+
+   outc=mix(outc,orbColor,vOrb);
+ }
+
  #ifdef RIVER
    float haze=1.-smoothstep(-1.92,.78,vPosition.y);
    outc=mix(outc*.785+gleam*.082,lightTint*.45+.21,.16*haze);
@@ -128,9 +348,12 @@ const dusk = [
 ];
 
 function object(ui, r) {
+  const marqueeTexture = createMarqueeTexture();
   let uniforms = {
     first: new T.Vector3(),
     second: new T.Vector3(),
+    orbDrag: new T.Vector2(),
+    orbMarquee: marqueeTexture,
     t: 0,
     bass: 0,
     hi: 0,
@@ -161,6 +384,7 @@ function object(ui, r) {
       const ch = r.ch;
       u.first.value.fromArray(weights);
       u.second.value.fromArray(weights, 3);
+      u.orbDrag.value.set(x, y);
       const ease = ui.reduced || initial ? 1 : 1 - Math.exp(-dt * 1.54);
       initial = false;
       u.weights.value.lerp(k.set(ch === 0 ? 1 : 0, ch === 1 ? 1 : 0, ch === 2 ? 1 : 0), ease);
@@ -181,6 +405,7 @@ function object(ui, r) {
       mesh.scale.setScalar(zoom);
     },
     destroy() {
+      marqueeTexture.dispose();
       geo.dispose();
       mat.dispose();
     },
