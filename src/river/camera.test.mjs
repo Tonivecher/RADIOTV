@@ -128,7 +128,7 @@ test('both scooter passes give the rider, hull and wake room through the turns',
           }
           const jump = id === 0 ? 82 : 113;
           if (Math.abs(a - jump) <= .6) {
-            assert(camera.position.distanceTo(craft.position) > 10.4 && (top - bottom) / 2 < .18,
+            assert(camera.position.distanceTo(craft.position) > 20 && (top - bottom) / 2 < .105,
               `wide scooter shot at ${a}s, ${width}×${height}, lap ${lap}`);
           }
         }
@@ -263,9 +263,11 @@ test('the bow close-up fits the rider, board and filmer from takeoff to landing'
               check(mesh, .045);
             }
           }
+          assert(camera.position.distanceTo(rider.getWorldPosition(point)) > 32,
+            `wide dolly clearance at ${a}s, ${width}×${height}`);
           const heightShare = (riderTop - riderBottom) / 2;
-          const maxHeightShare = aspect < 1 ? .093 : .11;
-          assert(heightShare > .06 && heightShare < maxHeightShare,
+          const maxHeightShare = aspect < 1 ? .055 : .062;
+          assert(heightShare > .029 && heightShare < maxHeightShare,
             `wide but readable rider at ${a}s, ${width}×${height}: ${heightShare}`);
         }
       }

@@ -208,7 +208,7 @@ test('stock panorama frames the whole lead rider over the bowl lip and controls'
         const face = liner.localToWorld(head.clone()).project(camera);
         assert(Math.abs(deck.x) < 0.87 && Math.abs(face.x) < 0.87,
           `portrait width at ${t.toFixed(3)}, aspect ${aspect}: ${deck.x.toFixed(3)}/${face.x.toFixed(3)}`);
-        assert(face.y < 0.58 && deck.y > -0.47 && face.y - deck.y > 0.085,
+        assert(face.y < 0.58 && deck.y > -0.47 && face.y - deck.y > 0.031,
           `vertical framing at ${t.toFixed(3)}, aspect ${aspect}: ${deck.y.toFixed(3)}/${face.y.toFixed(3)}`);
         for (const point of [head, feet]) {
           target.subVectors(point, view);

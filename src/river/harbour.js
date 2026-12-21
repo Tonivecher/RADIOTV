@@ -194,7 +194,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     const pos = fx.position(fx.time, w, h);
     // Give the skyline room on a wide shot. Keep the pointer target
     // registered to the projected sculpture as the camera pulls away.
-    const scale = 1 - (0.32 + 0.1 * portrait) * s.reveal;
+    const scale = 0.58 * (1 - (0.32 + 0.1 * portrait) * s.reveal);
     const margin = Math.min(0.45 * Math.min(w, h), pos.radius * scale * 1.22 + 8);
     pos.x = clamp(pos.x, margin, w - margin);
     pos.y = clamp(pos.y - h * (0.06 * portrait * s.reveal + (s.formLift ?? 0)), margin, h - margin);
@@ -206,7 +206,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     // Keep the broadcast form in the foreground as the camera moves past the
     // liner or tilts over the water. Scale it by the same screen-space frustum.
     const drift = 332 + 12 * Math.sin(fx.time * 0.149 + 0.5),
-      depth = 2.4 * camera.near,
+      depth = 8 + 4 * (1 - s.reveal),
       frustum = 2 * depth * Math.tan((camera.fov * Math.PI) / 360);
     orb.position
       .set((pos.x / w - 0.5) * frustum * aspect, (s.horizon - pos.y / h) * frustum, -depth)

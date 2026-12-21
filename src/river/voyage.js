@@ -99,7 +99,7 @@ const scooterFocus = {};
 const scooterViews = [
   { dollyIn: 80.2, dollyOut: 84.9, lensIn: 81.45, lensOut: 83.8,
     panIn: 79.45, panOut: 83.65, panEnd: 89.25, ahead: 7.1, side: 7.3, eye: 5.05, turnRoom: 6.9 },
-  { dollyIn: 111.05, dollyOut: 114.4, panIn: 109.75, panOut: 116.72, portraitHold: .48,
+  { dollyIn: 111.05, dollyOut: 113.8, panIn: 109.75, panOut: 116.72, portraitHold: .48,
     ahead: 8.7, side: 6.85, eye: 5.35, turnRoom: 1.6 },
 ];
 const scooterSamples = [[-.44, 1], [-.22, 4], [0, 6], [.22, 4], [.44, 1]];
@@ -152,7 +152,7 @@ function scooterView(shot, a, portrait) {
   const lookX = x + leadX * .065;
   const lookZ = z + leadZ * .065;
   const lookY = 1.35 + .34 * portrait + .22 * attention;
-  const reach = 1 - .022 * attention;
+  const reach = 2 * (1 - .022 * attention);
   return {
     weight, follow, lens,
     x: mix(lookX, x + view.ahead + 1.65 * portrait, reach),
@@ -225,11 +225,11 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     lookX += 0.25 * filming;
 
     // Pull back along the sightline and open the lens while the bowl is the subject.
-    const wide = smootherstep(a, 89.25, 94) * (1 - smootherstep(a, 104, 107));
-    const distance = 0.23 * wide - .027 * attention;
+    const wide = smootherstep(a, 89.25, 96) * (1 - smootherstep(a, 104, 110.2));
+    const distance = 1.29 * wide - .054 * attention;
     lookY += .15 * attention;
     x += (x - lookX) * distance;
-    y += (y - lookY) * distance;
+    y += (y - lookY) * distance + 4.5 * wide;
     z += (z - lookZ) * distance;
     fov += 6 * wide;
   }
