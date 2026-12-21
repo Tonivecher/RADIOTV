@@ -28,8 +28,8 @@ const tau = Math.PI * 2;
 const stone = [0.96, 0.84, 0.67, 0.43];
 const recess = [0.095, 0.077, 0.065, 0.07];
 const gold = [1, 0.63, 0.18, 1.15];
-const steel = [0.62, 0.73, 0.84, 0.32];
-const silver = [0.95, 0.93, 0.86, 0.83];
+const steel = [0.62, 0.73, 0.84, 0.32, -4];
+const silver = [0.95, 0.93, 0.86, 0.83, -4];
 const beacon = [1, 0.12, 0.035];
 
 // Work in local metres. A positive sweep runs from +Z to +X, so the same
@@ -39,13 +39,14 @@ function radial(angle, r, y) {
 }
 
 function masonry(face) {
-  function drum(y, h, r, color, sides = 16, top = r, x = 0, z = 0) {
+  function drum(y, h, r, color, sides = 16, top = r, x = 0, z = 0, cap = false) {
     const point = (i, radius, dy) => {
       const a = (i * tau) / sides;
       return [x + radius * Math.sin(a), y + dy, z + radius * Math.cos(a)];
     };
     for (let i = 0; i < sides; i++) {
       face(color, point(i, r, 0), point(i + 1, r, 0), point(i + 1, top, h), point(i, top, h));
+      if (cap) face(color, [x, y + h, z], point(i, top, h), point(i + 1, top, h));
     }
   }
   function box(y, h, w, d, color, x = 0, z = 0) {
@@ -68,13 +69,16 @@ function masonry(face) {
   }
   // An inset drum is visible through the gaps between the columns. Each
   // opening has a curved intrados instead of a painted rectangle.
-  function arcade(y, h, r, bays, color) {
+  function arcade(y, h, r, bays, color, depth = 0) {
     const half = Math.PI / bays;
     const w = r * Math.tan(half),
       span = w * 0.71;
     for (let i = 0; i < bays; i++) {
       const a = 2 * i * half;
-      const p = (u, v) => [r * Math.sin(a) + u * Math.cos(a), y + v, r * Math.cos(a) - u * Math.sin(a)];
+      const p = (u, v, inset = 0) => [
+        (r - inset) * Math.sin(a) + u * Math.cos(a), y + v,
+        (r - inset) * Math.cos(a) - u * Math.sin(a),
+      ];
       // Merge the halves of adjacent columns, leaving the spandrels above.
       const next = a + 2 * half;
       const column = (v) => [
@@ -84,54 +88,110 @@ function masonry(face) {
       ];
       face(color, p(span, 0), column(0), column(h), p(span, h));
       const spring = h - span - 0.38;
+      const reveal = [color[0] * 0.79, color[1] * 0.78, color[2] * 0.75, color[3] * 0.77];
+      if (depth > 0) {
+        face(reveal, p(-span, 0, depth), p(-span, 0), p(-span, spring), p(-span, spring, depth));
+        face(reveal, p(span, 0), p(span, 0, depth), p(span, spring, depth), p(span, spring));
+      }
       for (let j = 0; j < 5; j++) {
         const a0 = (Math.PI * j) / 5,
           a1 = (Math.PI * (j + 1)) / 5;
         const u = -span * Math.cos(a0),
           v = -span * Math.cos(a1);
-        face(color, p(u, spring + span * Math.sin(a0)), p(v, spring + span * Math.sin(a1)), p(v, h), p(u, h));
+        const low = spring + span * Math.sin(a0), high = spring + span * Math.sin(a1);
+        face(color, p(u, low), p(v, high), p(v, h), p(u, h));
+        if (depth > 0) face(reveal, p(v, high), p(u, low), p(u, low, depth), p(v, high, depth));
       }
     }
   }
   return { face, drum, box, arcade };
 }
 
-function garden({ box, drum, lamp }, radius) {
-  const paving = [0.46, 0.42, 0.36, 0.17],
-    hedge = [0.078, 0.21, 0.11, 0.095];
-  box(0, 0.36, radius * 2, radius * 2, paving);
-  for (const sign of [-1, 1]) {
-    const x = sign * (radius - 4);
-    box(0.36, 0.34, 6, radius * 1.92, stone, x);
-    box(0.7, 0.85, 5.6, radius * 1.87, hedge, x);
-    for (let j = -2; j <= 2; j++) {
-      const z = (j * (radius - 3)) / 2;
-      drum(1.55, 1.55, 0.31, recess, 5, 0.23, x, z);
-      drum(3.1, 1.75, 1.27, hedge, 7, 2.19, x, z);
-      drum(4.85, 2.53, 2.19, hedge, 7, 0.41, x, z);
-      lamp(x - sign * 2.7, 1.64, z, 3.5, [1, 0.69, 0.36]);
+export function plantTree(face, x, y, z, h, r, variant) {
+  const greens = [[.26, .38, .20], [.36, .44, .23], [.20, .33, .24], [.32, .36, .17]];
+  const leaf = [...greens[variant % 4], 0, 0, 2];
+  const bark = [.32, .25, .17, .03];
+  const { drum } = masonry(face);
+  const drift = variant % 2 ? 0.31 : -0.37;
+  drum(y - .06, h * .59, h * .037, bark, 5, h * .024, x, z);
+  for (const [dx, dz, lift, width, tall] of [
+    [0, 0, .34, 1, .61],
+    [drift, .28, .39, .69, .43],
+  ]) {
+    const tx = x + dx * r, tz = z + dz * r;
+    const ring = (i, radius, elevation) => {
+      const a = i * tau / 7 + variant * .38;
+      const radiusScale = 1 + .14 * Math.sin(i * tau * 2 / 7 + variant * 1.4);
+      return [tx + Math.sin(a) * r * width * radius * radiusScale + elevation * drift * r,
+        y + h * (lift + elevation * tall), tz + Math.cos(a) * r * width * radius * radiusScale];
+    };
+    for (let i = 0; i < 7; i++) {
+      face(leaf, ring(i, .34, 0), ring(i + 1, .34, 0), ring(i + 1, 1, .43), ring(i, 1, .43));
+      face(leaf, ring(i, 1, .43), ring(i + 1, 1, .43), ring(i + 1, .67, .78), ring(i, .67, .78));
+      face(leaf, ring(i, .67, .78), ring(i + 1, .67, .78), ring(0, 0, 1));
     }
   }
 }
 
+const limestonePaving = [.63, .55, .44, .13, 0, 5];
+const gravel = [.53, .47, .37, .08, 0, 5];
+const turf = [.28, .365, .205, .02];
+function court({ face }, y, x, z, w, d, material) {
+  face(material, [x - w / 2, y, z + d / 2], [x + w / 2, y, z + d / 2],
+    [x + w / 2, y, z - d / 2], [x - w / 2, y, z - d / 2]);
+}
+function contact(ground, x, z, w, d, material = limestonePaving) {
+  court(ground, .091, x, z, w, d, [...material.slice(0, 5), 6]);
+}
+
+function garden(ground, radius, tilted) {
+  const { box, face, lamp } = ground;
+  const paving = tilted ? limestonePaving : gravel;
+  const sideDepth = tilted ? radius * 1.53 : radius * 1.37;
+  const edge = radius - 7;
+  court(ground, .037, 0, 0, radius * 2, radius * 2, paving);
+  court(ground, .044, 0, -radius - 2, tilted ? 10 : 14, 4, paving);
+  if (tilted) contact(ground, .8, .25, 30, 30, paving);
+  for (const sign of [-1, 1]) {
+    const x = sign * edge;
+    for (const row of [-1, 1]) {
+      const z = row * (sideDepth / 4 + 2.1);
+      const w = tilted ? 9.8 : 10.1;
+      box(.025, .28, w, sideDepth / 2, [.52, .47, .38, .05], x, z);
+      box(.29, .10, w - .43, sideDepth / 2 - .43, turf, x, z);
+      for (let j = 0; j < 2; j++) {
+        const variant = j + (sign > 0 ? 1 : 0) + (row > 0 ? 2 : 0);
+        const tx = x + sign * (1.3 + .3 * j);
+        const tz = z + (j ? 3 : -3.2);
+        plantTree(face, tx, .39, tz, 4.5 + variant * .62, 1.78 + variant * .23, variant);
+      }
+      lamp(x - sign * (w * .5 + .55), .94, z + .6, 2.59, [1, .69, .36]);
+    }
+  }
+  if (!tilted) {
+    for (const x of [-14, 14]) for (const z of [-14, 14]) contact(ground, x - Math.sign(x), z, 9.4, 10.3, paving);
+  }
+}
+
 function pisa({ drum, arcade }) {
-  const marble = [1.12, 1.04, 0.87, 0.48];
+  const marble = [1.12, 1.04, 0.87, 0.48, -6];
   const travertine = [0.76, 0.65, 0.49, 0.28];
   drum(-0.9, 2, 9.5, travertine, 24, 8.6);
-  drum(1, 9, 7.72, travertine, 24);
-  arcade(1, 9, 8.05, 14, marble);
-  drum(10, 38.4, 6.62, [0.24, 0.185, 0.14, 0.16], 24);
+  const passage = [0.57, 0.48, 0.365, 0.16];
+  drum(1, 9, 6.24, passage, 24);
+  arcade(1, 9, 8.05, 14, marble, .48);
+  drum(10, 38.4, 6.3, passage, 24);
   for (let i = 0; i < 6; i++) {
     const y = 10 + i * 6.4;
     drum(y - 0.27, 0.27, 7.9, travertine, 24, 8.7);
     drum(y, 0.48, 8.7, travertine, 24);
-    drum(y + 0.48, 0.62, 8.72, marble, 24, 8.18);
-    arcade(y + 1.1, 5.3, 8.04, 24, marble);
+    drum(y + 0.48, 0.62, 8.72, marble, 24, 8.18, 0, 0, true);
+    arcade(y + 1.1, 5.3, 8.04, 24, marble, .49);
   }
   drum(48.4, 1.25, 8.7, marble, 24, 8.47);
   drum(49.65, 0.72, 8.45, travertine, 24, 5.9);
-  drum(50.37, 5.08, 4.55, recess);
-  arcade(50.37, 5.08, 5.72, 9, marble);
+  drum(50.37, 5.08, 4.40, passage);
+  arcade(50.37, 5.08, 5.72, 9, marble, .44);
   drum(55.45, 0.84, 6.23, marble, 18, 5.78);
   drum(56.29, 0.35, 5.78, travertine, 18, 0.1);
 }
@@ -224,8 +284,11 @@ function spasskaya({ face, box, drum, arcade, lamp }) {
 }
 
 function empireState({ box, drum, lamp }) {
-  const limestone = [0.86, 0.79, 0.67, 0.31, 0.32];
-  const pier = [0.89, 0.82, 0.71, 0.32];
+  const limestone = [0.79, 0.72, 0.61, 0.30, 0.36];
+  const pier = [0.92, 0.84, 0.71, 0.31];
+  box(0.03, .86, 42, 29, [.59, .53, .43, .14]);
+  box(.89, 3.64, 10.7, 1.12, [.31, .285, .23, .26, .34], 0, 14.15);
+  box(4.53, .43, 11.84, 1.7, silver, 0, 14.15);
   // Broad terraced base, long ribbed shaft, illuminated crown and mooring mast.
   for (const [y, h, w, d] of [
     [0, 9, 41, 28],
@@ -257,6 +320,9 @@ function empireState({ box, drum, lamp }) {
 
 function burjKhalifa({ drum, lamp }) {
   const glass = [0.48, 0.72, 0.94, 0.14, 0.98];
+  const podium = [.61, .64, .62, .18];
+  drum(0.025, .48, 18.8, podium, 20, 19.3, 0, 0, true);
+  drum(.50, 1.34, 16.8, glass, 20, 16.7, 0, 0, true);
   // Three rounded wings step back in a spiral around a single silver core.
   drum(0, 103, 6.82, glass, 12, 2.18);
   for (let i = 0; i < 3; i++) {
@@ -278,13 +344,14 @@ function burjKhalifa({ drum, lamp }) {
 }
 
 function eiffel({ face, box, drum, lamp }) {
-  const iron = [0.37, 0.255, 0.18, 0.78],
-    edge = [0.72, 0.48, 0.26, 0.94];
+  const iron = [0.36, 0.27, 0.19, 0.80, -4],
+    edge = [0.59, 0.43, 0.28, 0.92, -4];
   // Four elevations share the same curved leg profile. The openings between
   // the legs and the diagonal braces show the skyline and sky behind them.
   for (const x of [-14, 14]) {
     for (const z of [-14, 14]) {
-      box(0.36, 1.78, 6.83, 6.83, stone, x, z);
+      box(.018, .41, 7.3, 7.3, [.59, .53, .43, .12], x, z);
+      box(0.41, 1.73, 6.83, 6.83, stone, x, z);
       box(2.14, 0.37, 6.96, 6.96, iron, x, z);
     }
   }
@@ -448,10 +515,19 @@ export function buildLandmarks({ base, face, lamp, anchor }) {
       };
     }
     const ground = local();
-    if (site.garden) garden(ground, site.radius - 3);
+    if (site.garden) {
+      garden(ground, site.radius - 3, !!site.tilt);
+    } else {
+      const { radius } = site;
+      court(ground, .037, 0, 0, radius * 2, radius * 1.87, limestonePaving);
+      const [w, d] = site.build === tajMahal ? [107, 99] :
+        site.build === spasskaya ? [64, 27] : site.build === empireState ? [47, 34] : [46, 46];
+      contact(ground, 0, 0, w, d);
+    }
     if (site.tilt) {
-      ground.drum(0.36, 0.55, 12.6, stone, 24, 12.1);
-      ground.drum(0.91, 0.63, 12.1, stone, 24, 9);
+      ground.drum(.025, .29, 12.5, [.62, .54, .42, .24], 24, 12.3, 0, 0, true);
+      ground.drum(.315, .34, 11.85, stone, 24, 11.5, 0, 0, true);
+      ground.drum(.655, .35, 10.9, stone, 24, 10.62, 0, 0, true);
     }
     site.build(site.tilt ? local(site.tilt) : ground);
     anchor(site.x);

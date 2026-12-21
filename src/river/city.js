@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { buildLandmarks, skylineHeight } from './landmarks.js';
+import { buildLandmarks, plantTree, skylineHeight } from './landmarks.js';
 
 // Raw atlas channels: diffuse wall, specular glass, room lighting.
 // Sampling a mip chain avoids flicker as individual floors go below one pixel.
@@ -55,6 +55,34 @@ function facadeAtlas(random) {
     }
     g.restore();
   }
+  // The last atlas row is reserved for the riverfront and the two towers
+  // with glazed facades. Keep all four bays mip-filtered in the same texture.
+  for (let style = 0; style < 4; style++) {
+    g.save();
+    g.translate(style * 512, 1536);
+    rect(0, 0, 512, 512, 171);
+    const bay = [32, 32, 64, 16][style];
+    for (let y = 0; y < 512; y += 16) {
+      rect(0, y, 512, 16, 158 + 7 * Math.cos(y * 0.21));
+      rect(0, y, 512, 1, style === 3 ? 166 : 190);
+      for (let x = 0; x < 512; x += bay) {
+        const margin = [9, 5, 6, 1][style];
+        const w = bay - 2 * margin, h = [10, 12, 12, 14][style];
+        const sill = y + 2, left = x + margin;
+        const shade = 0.5 + 0.5 * Math.sin(x * 0.369 + y * 0.119);
+        const light = shade > 0.8 ? 71 + 112 * shade : 0;
+        rect(left - 2, sill - 1, w + 4, h + 2, 88);
+        rect(left, sill, w, h, 22, style === 3 ? 216 : 174, light);
+        rect(left, sill + h - 2, w, 2, 45, 114, light * 0.48);
+        rect(left, sill, w, 2, 15, 105, light * 0.35);
+        if (style !== 3) {
+          rect(left + Math.floor(w / 2), sill, 1, h, 123, 32);
+          rect(left - 2, sill - 1, w + 4, 1, 202);
+        }
+      }
+    }
+    g.restore();
+  }
   const texture = new T.CanvasTexture(c);
   texture.anisotropy = 4;
   return texture;
@@ -89,7 +117,7 @@ void main(){
   vInfo=info;
   // Lose the silhouette in the distance before a whole lot wraps to the
   // other end of the river. Use the same bank offset in the mirror pass.
-  if(info.x>2.5)vInfo.w=atSeam(p.x);
+  if(info.x==3.||info.x>=5.||info.x==2.)vInfo.w=atSeam(p.x);
   vUV=uv;
   vTone=tone;
   gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
@@ -101,6 +129,42 @@ uniform float night,bank,lamps;
 varying vec3 vWorld,vFace,vTone;
 varying vec4 vInfo;
 varying vec2 vUV;
+float joint(float value,float interval,float width){
+  float x=value/interval;
+  float aa=max(fwidth(x),.001), edge=abs(fract(x+.5)-.5);
+  return (1.-smoothstep(width,width+aa,edge))*(1.-smoothstep(.24,.56,aa));
+}
+vec3 paving(vec2 p,vec3 stone){
+  float row=floor(p.y/2.);
+  float slab=cos(p.y*1.12)*cos(p.x*(6.2831853*164./1664.)+row*2.7);
+  float seams=max(joint(p.y,2.,.026),joint(p.x+row*2.,4.,.017));
+  return stone*(1.+slab*.053-.173*seams);
+}
+vec3 shoreSurface(float x,float edge,vec3 sky){
+  float north=step(0.,vWorld.z);
+  vec3 stone=paving(vec2(x,edge),vec3(.62,.54,.43));
+  vec3 promenade=paving(vec2(x,edge),vec3(.57,.48,.38));
+  vec3 road=vec3(.249,.266,.271)*(.95+.05*cos(x*(6.2831853*45./1664.)));
+  float crossway=1.-smoothstep(2.4,3.8,abs(mod(x+19.,52.)-26.));
+  float verge=smoothstep(16.,17.,edge)*(1.-smoothstep(29.,30.,edge))*(1.-crossway);
+  float curb=max(1.-smoothstep(.31,.60,abs(edge-4.1)),1.-smoothstep(.26,.55,abs(edge-15.15)));
+  vec3 gardens=vec3(.27,.35,.20)*(.92+.08*cos(x*(6.2831853*29./1664.)+cos(edge*.44)));
+  vec3 surface=mix(stone,mix(road,promenade,north),smoothstep(3.65,4.35,edge));
+  surface=mix(surface,stone,smoothstep(14.55,15.4,edge));
+  surface=mix(mix(surface,gardens,verge),vec3(.64,.59,.48),curb*.76);
+  float frontage=smoothstep(29.,31.,edge)*(1.-smoothstep(52.,59.,edge));
+  vec3 apron=paving(vec2(x,edge),vec3(.47,.415,.345));
+  surface=mix(surface,apron,frontage*.74);
+  float serviceStreet=smoothstep(57.,60.,edge)*(1.-smoothstep(66.,68.,edge));
+  surface=mix(surface,vec3(.382,.354,.314),smoothstep(39.,53.,edge));
+  surface=mix(surface,road,serviceStreet*.61);
+  surface=mix(surface,mix(stone,road,.63),smoothstep(69.,70.,edge)*(1.-smoothstep(72.,73.,edge))*.63);
+  float fixture=mix(-729.,-819.,north);
+  vec2 delta=vec2(mod(x-fixture+13.,26.)-13.,edge-3.1);
+  float pool=exp(-dot(delta,delta*vec2(.036,.054)));
+  return surface*(sky*1.04+warm*max(0.,sun.y)*.65+vec3(.12,.106,.091))+
+    lamps*pool*vec3(.135,.086,.041);
+}
 void main(){
   vec3 toCam=cameraPosition-vWorld;
   float d=length(toCam);
@@ -115,32 +179,70 @@ void main(){
   float backlight=pow(max(0.,dot(reflect(-v,n),sun)),28.);
   vec3 hazeColor=mix(haze*vec3(.75,.81,.94),haze,directSun*.82);
   float air=1.-exp(-.00092*max(0.,d-105.)*(1.15-.27*alt));
-  if(vInfo.x>2.5){
-    // Pale stone, brick and iron pick up diffuse sky on the shaded bank.
-    // Floodlights follow the same twilight envelope as the quay.
-    if(vInfo.w>0.){
-      float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
-      if(grain<vInfo.w)discard;
-    }
-    float flood=vInfo.y*lamps;
-    base=vTone*(sky*(.81+.24*n.y+.27*n.x)+warm*side*.68+vec3(.16,.15,.13));
-    base+=vTone*vec3(1.,.79,.54)*flood*(.84+.16*n.x);
-    if(vInfo.z<0.){
-      // Mortar courses resolve only in a close shot.
-      float line=abs(fract(vWorld.y*1.6)-.5);
-      base*=1.-.19*smoothstep(.35,.5,line)*(1.-smoothstep(.15,.55,fwidth(vWorld.y)));
-    }else if(vInfo.z>0.){
+  if(vInfo.w>0.&&(vInfo.x==3.||vInfo.x>=5.||vInfo.x==2.)){
+    float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+    if(grain<vInfo.w)discard;
+  }
+  if(vInfo.x==3.||vInfo.x>=5.){
+    if(vInfo.x==5.||vInfo.x==6.){
+      float x=mod(vWorld.x-cameraPosition.x+bank,1664.);
+      float edge=abs(vWorld.z)-170.;
+      vec3 court=paving(vec2(x,vWorld.z),vTone);
+      base=vInfo.y<0. ? shoreSurface(x,edge,sky) :
+        court*(sky*1.04+warm*max(0.,sun.y)*.65+vec3(.12,.106,.091))+
+        lamps*vInfo.y*vec3(.10,.066,.028);
+      if(vInfo.x==6.){
+        // A feathered contact footprint shares the receiving surface's colour.
+        // Its vertices wrap with the object casting it.
+        vec2 q=vUV*vUV;
+        float shadow=1.-smoothstep(.025,.96,dot(q,q));
+        base*=1.-shadow*(.43+.09*(1.-night));
+      }
+    }else if(vInfo.x==7.){
       vec3 tiles=texture2D(facades,vUV).rgb;
-      vec3 glass=mix(sky,hazeColor,.33+.21*n.x+.24*alt);
-      glass+=warm*(.62*backlight+.035)*(1.-night);
-      glass*=.82+.24*n.x+.18*alt;
-      glass+=vInfo.z*vec3(.014,.032,.056)*(1.-night);
-      base=mix(base*(.52+.67*tiles.r),glass*(.49+.43*vInfo.z),tiles.g);
-      base+=tiles.b*vec3(.92,.8,.63)*(.07+.73*lamps);
+      float high=smoothstep(-5.84,4.5,vWorld.y);
+      float fresnel=pow(1.-clamp(dot(n,v),0.,1.),2.);
+      vec3 wall=vTone*(sky*(.81+.15*n.x+.11*n.z)+warm*side*.63+vec3(.17,.148,.115));
+      vec3 glass=mix(sky,hazeColor,.43)*(.52+.28*fresnel+.29*side)+warm*.21*backlight;
+      base=mix(wall*(.41+tiles.r*.99),glass,tiles.g*.89)*(.64+.36*high);
+      base+=tiles.b*lamps*vec3(.72,.49,.25)*(1.+.27*(1.-high));
+    }else{
+      float flood=vInfo.y*lamps;
+      float facing=.79-.16*n.x+.09*n.z;
+      base=vTone*(sky*(facing+.29*n.y)+warm*side*.72+vec3(.133,.125,.11));
+      base+=vTone*vec3(1.,.79,.54)*flood*(.75+.17*n.z-.10*n.x);
+      if(vInfo.z==-6.)base+=vTone*sky*(.14+.09*max(0.,-n.y))*(1.-.78*night);
+      if(vInfo.z==-1.){
+        base*=1.-.16*joint(vWorld.y,.625,.080);
+      }else if(vInfo.z==-4.){
+        float glint=pow(max(0.,dot(reflect(-v,n),sun)),12.);
+        base+=vTone*(sky*.18+warm*glint*.48)*(1.-.63*night);
+      }else if(vInfo.z>0.){
+        vec3 tiles=texture2D(facades,vUV).rgb;
+        float fresnel=pow(1.-clamp(dot(n,v),0.,1.),2.);
+        vec3 glass=mix(sky,hazeColor,.34+.21*alt)+warm*(.35*backlight+.04)*side;
+        glass*=.51-.30*n.x+.22*n.z+.38*side+.24*fresnel+.24*alt;
+        glass+=vInfo.z*vec3(.021,.055,.082)*(1.-night);
+        base=mix(base*(.50+.78*tiles.r),glass*(.39+.65*vInfo.z),tiles.g);
+        base+=tiles.b*vec3(.92,.8,.63)*(.035+.68*lamps);
+      }
+    }
+  }else if(vInfo.x==4.){
+    float x=mod(vWorld.x-cameraPosition.x+bank,1664.);
+    if(n.y>.5)base=shoreSurface(x,abs(vWorld.z)-170.,sky);
+    else{
+      float row=floor((vWorld.y+8.)/1.26);
+      float bonds=max(joint(vWorld.y+8.,1.26,.041),joint(x+row*2.,4.,.021));
+      float stain=smoothstep(-9.24,-7.12,vWorld.y);
+      float fixture=vWorld.z>0. ? -819. : -729.;
+      vec2 delta=vec2(mod(x-fixture+13.,26.)-13.,vWorld.y+6.53);
+      float pool=exp(-dot(delta,delta*vec2(.078,.42)));
+      base=vTone*(sky*.92+warm*side*.54+vec3(.105,.092,.073))*
+        (.61+.39*stain)*(1.-.24*bonds+.072*cos(x*(6.2831853*77./1664.)+row*1.82));
+      base+=lamps*pool*smoothstep(.02,.42,-vWorld.y-5.8)*vec3(.29,.169,.071);
     }
   }else if(vInfo.x>1.5){
-    float rim=max(0.,dot(n,sun));
-    base=vec3(.041,.062,.07)+vTone*(.16+.21*rim+.16*n.y);
+    base=vTone*(sky*(.69+.19*n.y)+warm*side*.48+vec3(.07,.084,.043));
   }else if(vInfo.x>.5){
     vec3 tiles=texture2D(facades,vUV).rgb;
     float glass=vInfo.y;
@@ -164,14 +266,6 @@ void main(){
     base=vTone;
   }else{
     base+=vTone*.062;
-    if(vWorld.y< -5.8&&abs(abs(vWorld.z)-170.)<1.){
-      // Downlights catch the seams in the stone quay wall.
-      vec2 delta=vec2(mod(vWorld.x-cameraPosition.x+bank+742.,26.)-13.,vWorld.y+6.53);
-      float ledge=smoothstep(.0,.45,-vWorld.y-5.8);
-      float pool=exp(-dot(delta,delta*vec2(.078,.42)));
-      base*=.63+.18*step(.14,fract(vWorld.y*1.65))+.12*step(.11,fract((vWorld.x-cameraPosition.x+bank)*.5));
-      base+=lamps*pool*ledge*vec3(.3,.18,.076);
-    }
   }
   base=mix(base,hazeColor,air*.95);
   gl_FragColor=vec4(base,1.);
@@ -232,6 +326,14 @@ export function createCity(scene, light) {
     while (lightStations.length < lp.length / 3) lightStations.push(x);
   }
   const facades = facadeAtlas(random);
+  // Canvas rows run down from the top. CanvasTexture uploads them flipped.
+  const facadeV = (canvasY) => 1 - canvasY / facades.image.height;
+  // Keep the established inland districts and traffic placements stable when
+  // changing how many random samples are used for riverfront architecture.
+  const southInlandSeed = 857017682;
+  const quayFixturesSeed = 1632535718;
+  const northFrontSeed = 582809772;
+  const northInlandSeed = 937698132;
   const uniforms = { ...light, facades: { value: facades }, focal: { value: 940 } };
   const lamp = (x, y, z, diameter, c = amber, phase = 0, speed = 0, landmark = 0) => {
     lp.push(x, y, z);
@@ -244,21 +346,25 @@ export function createCity(scene, light) {
       dz = z1 - z0,
       w = Math.hypot(dx, dz);
     const tiles = style >= 0;
-    const tile = tiles ? style + 4 * Math.floor(random() * 4) : 0;
-    const ww = Math.min(501, w * (style === 0 ? 5.4 : 5.1)),
-      hh = Math.min(501, Math.round(h / 3.6) * 16);
+    const waterfront = style >= 4;
+    const row = tiles ? Math.floor(random() * 4) : 0;
+    const tile = waterfront ? style + 8 : style + 4 * Math.min(row, 2);
+    const ww = Math.min(501, w * (waterfront && style === 6 ? 9.5 : style === 0 ? 5.4 : 5.1)),
+      hh = Math.min(480, Math.max(16, Math.round(h / 3.6) * 16));
     const u = ((tile % 4) * 512 + 5 + Math.floor(random() * (502 - ww))) / 2048;
-    const v =
-      (Math.floor(tile / 4) * 512 + 5 + Math.floor((random() * (502 - hh)) / 16) * 16) / 2048;
+    const atlasTop = Math.floor(tile / 4) * 512 + (waterfront ? 6 : 5) +
+      Math.floor((random() * (502 - hh)) / 16) * 16;
+    const bottomV = facadeV(atlasTop + hh), topV = facadeV(atlasTop);
     const glass = style === 1 || style === 2 ? 0.95 : 0.33;
     const k = tiles ? random() : phase;
     pos.push(x0, y, z0, x1, y, z1, x1, y + h, z1, x0, y + h, z0);
     for (let n = 0; n < 4; n++) {
       norm.push(-dz / w, 0, dx / w);
       tone.push(...c);
-      info.push(tiles ? 1 : style + 1, glass, k, speed);
+      info.push(waterfront ? 7 : tiles ? 1 : style === -5 ? 4 : style === -6 ? 8 : style + 1,
+        style === -6 ? .05 : glass, k, speed);
     }
-    uv.push(u, v, u + ww / 2048, v, u + ww / 2048, v + hh / 2048, u, v + hh / 2048);
+    uv.push(u, bottomV, u + ww / 2048, bottomV, u + ww / 2048, topV, u, topV);
     indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
   };
   function block(x, y, z, w, h, d, c, style = -1, phase = 0, speed = 0) {
@@ -286,7 +392,7 @@ export function createCity(scene, light) {
     for (let i = 0; i < 4; i++) {
       norm.push(0, 1, 0);
       tone.push(...c);
-      info.push(0, 0, phase, speed);
+      info.push(style === -5 ? 4 : style === -6 ? 8 : 0, 0, phase, speed);
       uv.push(0, 0);
     }
     indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
@@ -308,7 +414,103 @@ export function createCity(scene, light) {
     }
   }
 
-  function district(x, z, w, h, d, repeat = false) {
+  // Append flat-shaded panels to the existing mesh. Both the main and
+  // mirrored cameras see the same geometry, including the open arcades.
+  const normal = new T.Vector3(),
+    edge = new T.Vector3(),
+    origin = new T.Vector3();
+  function face([r, g, b, flood, glass = 0, mode = 3], ...points) {
+    const start = pos.length / 3;
+    origin.fromArray(points[0]);
+    edge.fromArray(points[1]).sub(origin);
+    normal.fromArray(points[2]).sub(origin);
+    normal.crossVectors(edge, normal).normalize();
+    const width = Math.min(480, edge.length() * (mode === 7 ? 17 : glass > 0.5 ? 10 : 13));
+    const tile = mode === 7 ? 2 : glass > 0.5 ? 3 : 0;
+    const offset = 8 + Math.floor(Math.abs(origin.x * 17 + origin.z * 41) % (496 - width));
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      pos.push(...p);
+      norm.push(normal.x, normal.y, normal.z);
+      tone.push(r, g, b);
+      info.push(mode, flood, glass, 0);
+      if (mode === 6) {
+        uv.push(i === 1 || i === 2 ? 1 : -1, i < 2 ? 1 : -1);
+      } else {
+        const px = tile * 512 + offset + (i === 1 || i === 2 ? width : 0);
+        // Anchor all stepped faces to one floor grid, measured up from
+        // the bottom of the detailed facade row.
+        const py = facades.image.height - 7 - (p[1] - base) * (mode === 7 ? 3.5 : glass > 0.5 ? 3.6 : 4.1);
+        uv.push(px / 2048, facadeV(py));
+      }
+    }
+    indices.push(start, start + 1, start + 2);
+    if (points.length === 4) indices.push(start, start + 2, start + 3);
+  }
+  const waterfrontPalette = [
+    [[0.88, 0.69, 0.49], [0.79, 0.58, 0.44], [0.82, 0.78, 0.64]],
+    [[0.78, 0.67, 0.54], [0.73, 0.76, 0.72], [0.62, 0.67, 0.63]],
+    [[0.68, 0.48, 0.38], [0.78, 0.63, 0.46], [0.62, 0.55, 0.49]],
+    [[0.67, 0.71, 0.68], [0.58, 0.67, 0.73], [0.78, 0.72, 0.59]],
+  ];
+  function pad(x, y, z, w, d, material) {
+    face(material, [x - w / 2, y, z + d / 2], [x + w / 2, y, z + d / 2],
+      [x + w / 2, y, z - d / 2], [x - w / 2, y, z - d / 2]);
+  }
+  const shoreShadow = [0, 0, 0, -1, 0, 6];
+  function riverfrontHouse(x, z, w, h, d, tint, style) {
+    const bank = Math.sign(z);
+    const front = z - bank * d / 2;
+    pad(x, base + 0.031, z - bank * 0.85, w * 1.21, d + 6.2, shoreShadow);
+    // Recessed shopfront glazing is under a projecting stone lintel.
+    const glass = [...tint.map((c) => c * 0.78), 0, 0, 7];
+    const trim = tint.map((c) => c * 0.89);
+    const sill = base + 0.28, lintel = base + Math.min(h * 0.58, 4.06);
+    const a = x + bank * (w / 2 - 0.43), b = x - bank * (w / 2 - 0.43);
+    const f = front - bank * 0.07;
+    const masonry = (x, y, z, w, h, d, tint) => block(x, y, z, w, h, d, tint, -6);
+    face(glass, [a, sill, f], [b, sill, f], [b, lintel, f], [a, lintel, f]);
+    masonry(x, base, front, w, 0.34, 0.49, trim);
+    masonry(x, lintel, front, w + 0.24, 0.43, 0.89, trim);
+    for (let i = 0, bays = Math.max(2, Math.round(w / 8)); i <= bays; i++) {
+      masonry(x + (i / bays - 0.5) * (w - 0.58), base, front,
+        0.48 + 0.15 * (style % 2), lintel - base, 0.51, tint);
+    }
+
+    const top = base + h;
+    const roof = [[.36, .35, .36], [.43, .46, .45], [.51, .33, .24], [.43, .49, .49]][style];
+    if (style === 0 || style === 2) {
+      const eave = top + 0.16, ridge = top + Math.min(4.1, d * 0.19);
+      const l = x - w / 2 - 0.23, r = x + w / 2 + 0.23;
+      const f = z + d / 2 + 0.23, b = z - d / 2 - 0.23;
+      const rl = x - w * 0.34, rr = x + w * 0.34;
+      const tile = [...roof, 0.045];
+      masonry(x, top - 0.13, z, w + 0.45, 0.29, d + 0.45, trim);
+      face(tile, [l, eave, f], [r, eave, f], [rr, ridge, z], [rl, ridge, z]);
+      face(tile, [r, eave, b], [l, eave, b], [rl, ridge, z], [rr, ridge, z]);
+      face(tile, [l, eave, b], [l, eave, f], [rl, ridge, z]);
+      face(tile, [r, eave, f], [r, eave, b], [rr, ridge, z]);
+      masonry(rl + 1.4, ridge - 0.52, z, 0.81, 1.6, 0.89, trim);
+    } else {
+      pad(x, top + 0.015, z, w, d, [...roof, 0.025]);
+      masonry(x, top - 0.36, z, w + 0.38, 0.34, d + 0.34, trim);
+      const setback = style === 1 ? 0.53 : 0.65;
+      masonry(x + w * 0.11, top + 0.02, z, w * setback, 1.87, d * 0.58, roof);
+      if (top + 1.89 > 7) pad(x + w * 0.11, top + 1.89, z, w * setback, d * 0.58, [...roof, 0.03]);
+    }
+  }
+  function district(x, z, w, h, d, repeat = false, frontage = false) {
+    if (frontage) {
+      // The frontage lots start 16.5 m before their original station.
+      // Close the last parcel against the first across the bank period.
+      const end = (z < 0 ? -765 : -810) - 16.5 + 1664;
+      const left = x - 16.5;
+      const parcel = Math.min(w, end - left);
+      if (parcel < 8) return;
+      x = left + parcel / 2;
+      w = parcel * 0.79;
+      d = Math.min(d, 27);
+    }
     if (repeat) {
       h = skylineHeight(x, z, w, h, d);
       if (!h) return;
@@ -317,14 +519,22 @@ export function createCity(scene, light) {
       Math.floor(random() * 5)
     ];
     const style = Math.floor(random() * 4);
-    block(x, base, z, w, h, d, c, style);
+    const tint = frontage ? waterfrontPalette[style][Math.floor(Math.abs(x * 0.47) % 3)] : c;
+    block(x, base, z, w, h, d, tint, frontage ? 4 + style : style);
     if (random() < 0.74) {
-      block(x, base + h, z, w * 0.73, range(0.85, 3.8), d * 0.68, slate);
-      if (random() < 0.5)
-        block(x + w * 0.12, base + h + 1, z, w * 0.14, range(1.6, 4.6), d * 0.34, dark);
+      const step = range(0.85, 3.8);
+      if (!frontage) block(x, base + h, z, w * 0.73, step, d * 0.68, slate);
+      if (random() < 0.5) {
+        const height = range(1.6, 4.6);
+        if (!frontage) block(x + w * 0.12, base + h + 1, z, w * 0.14, height, d * 0.34, dark);
+      }
     }
-    if (random() < 0.25) block(x + w * 0.33, base + h, z, 0.31, range(4, 11.5), 0.36, slate);
-    if (random() < 0.29) block(x, base + h - 0.35, z, w + 0.6, 0.53, d + 0.5, gray);
+    if (random() < 0.25) {
+      const mast = range(4, 11.5);
+      if (!frontage) block(x + w * 0.33, base + h, z, 0.31, mast, 0.36, slate);
+    }
+    if (random() < 0.29 && !frontage) block(x, base + h - 0.35, z, w + 0.6, 0.53, d + 0.5, gray);
+    if (frontage) riverfrontHouse(x, z, w, h, d, tint, style);
     anchor(repeat ? x : undefined);
   }
   // Successive districts, with a bend at the far end of the river.
@@ -343,6 +553,7 @@ export function createCity(scene, light) {
     }
   }
   for (let row = 0; row < 6; row++) {
+    if (row === 1) seed = southInlandSeed;
     const r = 730 + row * 79;
     for (let a = -1.36; a < 0.28; a += range(0.036, 0.073)) {
       const radius = r + range(-14, 38);
@@ -358,7 +569,7 @@ export function createCity(scene, light) {
       const w = range(16, 54),
         z = -213 - row * 84 - range(0, 39);
       const h = 7 + row * 4 + range(3, 14 + row * 5.25);
-      district(x, z, w, h, range(17, 34), true);
+      district(x, z, w, h, range(17, 34), true, row === 0);
       x += w + range(2, 25);
     }
   }
@@ -370,34 +581,6 @@ export function createCity(scene, light) {
   anchor();
   district(-861, 61, 44, 71, 37);
 
-  // Append flat-shaded panels to the existing mesh. Both the main and
-  // mirrored cameras see the same geometry, including the open arcades.
-  const normal = new T.Vector3(),
-    edge = new T.Vector3(),
-    origin = new T.Vector3();
-  function face([r, g, b, flood, glass = 0], ...points) {
-    const start = pos.length / 3;
-    origin.fromArray(points[0]);
-    edge.fromArray(points[1]).sub(origin);
-    normal.fromArray(points[2]).sub(origin);
-    normal.crossVectors(edge, normal).normalize();
-    const width = Math.min(484, edge.length() * (glass > 0.5 ? 19 : 14));
-    const offset = Math.floor(Math.abs(origin.x * 17 + origin.z * 41) % (490 - width));
-    for (let i = 0; i < points.length; i++) {
-      const p = points[i];
-      pos.push(...p);
-      norm.push(normal.x, normal.y, normal.z);
-      tone.push(r, g, b);
-      info.push(3, flood, glass, 0);
-      // One office tile, with floors aligned across adjacent stepped wings.
-      uv.push(
-        (522 + offset + (i === 1 || i === 2 ? width : 0)) / 2048,
-        (520 + (p[1] - base) * 4.2) / 2048
-      );
-    }
-    indices.push(start, start + 1, start + 2);
-    if (points.length === 4) indices.push(start, start + 2, start + 3);
-  }
   buildLandmarks({
     base,
     face,
@@ -407,13 +590,14 @@ export function createCity(scene, light) {
 
   // Embankment, coping, service wall, access lights and waterside road.
   const quay = -170;
-  block(-165, -19, quay - 128, 2190, 13.16, 256, slate);
+  const quayStone = [0.56, 0.49, 0.41];
+  block(-165, -19, quay - 128, 2190, 13.16, 256, quayStone, -5);
   block(-165, -6.27, quay, 2190, 0.48, 0.58, gray);
   block(-165, -8.28, quay, 2190, 0.39, 0.39, dark);
-  block(-165, -6.1, quay - 12, 2190, 0.38, 12.2, dark);
   anchor(-20000);
-  block(-997, -19, 70, 485, 13.16, 540, slate);
+  block(-997, -19, 70, 485, 13.10, 540, slate);
   anchor();
+  seed = quayFixturesSeed;
   for (let x = -751; x < 913; x += 13) {
     block(x, -9.6, quay + 0.28, 0.57, 3.71, 0.55, dark);
     if (random() > 0.57) block(x, -6.16, quay + 0.16, 3.4, 0.28, 0.63, bronze);
@@ -478,32 +662,20 @@ export function createCity(scene, light) {
     lamp(sign * -7.8, -8.41, z + 1.97, 2.71, red, phase, speed);
   }
   anchor();
-  // The waterfront trees face the centre of the river bend.
-  for (let x = -753; x < 911; x += range(4, 16)) {
-    const z = quay - range(20, 29),
-      h = range(4.2, 9.3),
-      c = [0.145, 0.24 + random() * 0.14, 0.16];
-    block(x, base, z, 0.47, h * 0.5, 0.47, dark);
-    for (let i = 0; i < 6; i++) {
-      const tx = x + range(-0.16, 0.16) * h,
-        ty = base + h * range(0.48, 0.75),
-        r = h * range(0.17, 0.33);
-      const k = pos.length / 3;
-      const tilt = 0.62,
-        s = Math.sin(tilt),
-        co = Math.cos(tilt);
-      for (let j = 0; j <= 13; j++) {
-        const a = j * 0.48332195,
-          d = r * range(0.64, 1.26);
-        pos.push(tx + d * Math.cos(a) * co, ty + d * Math.sin(a), z - d * Math.cos(a) * s);
-        norm.push(Math.cos(a) * 0.37, Math.sin(a) * 0.55, 0.61);
-        uv.push(0, 0);
-        tone.push(...c);
-        info.push(2, 0, 0, 0);
-        if (j > 1) indices.push(k, k + j - 1, k + j);
+  // Plant in groups with breaks at the cross paths and monument approaches.
+  for (const bank of [-1, 1]) {
+    for (let lot = 0; lot < 32; lot++) {
+      for (let j = 0; j < (lot % 2 ? 2 : 3); j++) {
+        const x = -833 + lot * 52 + [0, 10, 28][j] + 1.3 * Math.sin(lot * 4.7 + j);
+        const z = bank * (190.4 + (j % 2) * 3);
+        if (!skylineHeight(x, z, 8, 8, 10)) continue;
+        const variant = (lot + j * 3) % 6;
+        const h = 4.6 + variant * .6, r = 1.9 + variant * .21;
+        pad(x + .37, base + .023, z + .24, 2 * r + 2.5, 2 * r + 1.5, shoreShadow);
+        plantTree(face, x, base, z, h, r, variant);
+        anchor(x);
       }
     }
-    anchor(x);
   }
   // Ferry landings and service ladders along the shore.
   for (let i = 0; i < 10; i++) {
@@ -518,7 +690,7 @@ export function createCity(scene, light) {
   }
   // The return along the north shore opens onto a denser skyline with
   // an illuminated ferry quay. Share the original atlas and draw calls.
-  block(0, -19, 298, 1870, 13.16, 256, slate);
+  block(0, -19, 298, 1870, 13.16, 256, quayStone, -5);
   block(0, -6.27, 170, 1870, 0.48, 0.58, gray);
   block(0, -8.28, 170, 1870, 0.39, 0.39, dark);
   anchor(-20000);
@@ -531,6 +703,8 @@ export function createCity(scene, light) {
     anchor(x);
   }
   for (let row = 0; row < 5; row++) {
+    if (row === 0) seed = northFrontSeed;
+    if (row === 1) seed = northInlandSeed;
     for (let x = -810; x < 830;) {
       const w = range(18, 53);
       const skyline = 0.62 + 0.38 * Math.sin(x * 0.037 + row * 0.24);
@@ -540,7 +714,8 @@ export function createCity(scene, light) {
         w,
         range(13, 25 + row * 15) * skyline + row * 4,
         range(16, 34),
-        true
+        true,
+        row === 0
       );
       x += w + range(4, 23);
     }
@@ -557,7 +732,7 @@ export function createCity(scene, light) {
       );
     }
   }
-  block(1050, -20, 0, 400, 14.16, 660, slate);
+  block(1050, -20, 0, 400, 14.10, 660, slate);
   anchor();
   const geo = new T.BufferGeometry(),
     pts = new T.BufferGeometry();
