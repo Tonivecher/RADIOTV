@@ -262,8 +262,8 @@ export const costumeFragment = `
   uniform sampler2D atlas;
   uniform vec2 breath;
   uniform vec4 eyes,mouth;
-  uniform vec3 sun,warm,haze;
-  uniform float night,arrival,portrait;
+  uniform vec3 sun,warm,haze,stageKey;
+  uniform float night,arrival,portrait,colourway;
   uniform vec4 pupils,lipFit,motion;
   varying vec3 vN,vP,local,rest;
   varying vec2 coord;
@@ -327,7 +327,7 @@ export const costumeFragment = `
     // Tights continue under the skirt without a bare strip or a lace top.
     if(tights())return leg*shade;
     float phase=u*6.2831853;
-    float h=64.7+1.15*cos(1.92*portrait)-y;
+    float h=68.16+.63*cos(1.92*portrait)-y;
     float scallop=.39*cos(10.*phase)+.11*cos(20.*phase);
     float feather=clamp(.55*fwidth(y),.03,1.);
     float worn=smoothstep(-feather,feather,h+scallop);
@@ -436,6 +436,10 @@ export const costumeFragment = `
     vec3 q=rest*100.;
     float x=abs(q.x),y=q.y,z=q.z;
     vec3 suit=pigment(), gold=vec3(.87,.56,.235);
+    if(colourway==1.)suit=mix(suit,vec3(.116,.059,.316),.64);
+    if(colourway==2.)suit=mix(vec3(.016,.017,.032),suit,.21);
+    if(colourway==3.)suit=mix(suit,vec3(.86,.61,.41),.76);
+    if(colourway==4.)suit=mix(suit,vec3(.015,.254,.266),.75);
     if(portrait==2.||portrait==4.)gold=vec3(.71,.81,.94);
     vec3 c=vec3(0.);
     vec3 tone=vec3(.709,.448,.325);
@@ -591,6 +595,8 @@ export const costumeFragment = `
       if(portrait==4.)skirt=vec3(.08,.106,.177);
       if(portrait==5.)skirt=vec3(.138,.072,.054);
       if(portrait==6.)skirt=suit*.81;
+      if(colourway==1. || colourway==4.)skirt=mix(vec3(.048,.038,.057),suit,.36);
+      if(colourway==2. || colourway==3.)skirt=vec3(.048,.037,.053);
       c=skirt*fold*(.77+.24*smoothstep(69.45,72.,y));
       c+=.026*bell((y-70.)*2.);
       c*=.98+.09*sin(y*.85+3.*sin(q.x*.12)+motion.w*.21)*smoothstep(94.,101.,y);
@@ -690,6 +696,7 @@ export const costumeFragment = `
         blue*(.044+.024*night)*pow(max(0.,dot(N,normalize(back+V))),16.));
     }
     vec3 color=(c*L+surfaceLight)*(1.-occlusion);
+    color+=c*vec3(.18,.13,.09)*max(0.,dot(N,stageKey))*(.5+.5*night);
 
     color+=skin*vec3(.052,.014,.003)*max(0.,-dot(N,key));
     color+=shine*light*pow(max(0.,dot(N,normalize(key+V))),hardness);

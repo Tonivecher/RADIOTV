@@ -6,7 +6,7 @@ import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence, followBooth } from './travelling.js';
-import { voyage } from './voyage.js';
+import { voyage, voyagePeriod } from './voyage.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
 import { createScooters } from './scooters.js';
@@ -202,6 +202,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     fx.area.y = pos.y / h;
     fx.area.rx *= scale;
     fx.area.ry *= scale;
+    ship.thought(s.voyageTime, Math.round(t / voyagePeriod), camera, ui.showForm ? fx.area : null);
     fx.animate(dt);
     // Keep the broadcast form in the foreground as the camera moves past the
     // liner or tilts over the water. Scale it by the same screen-space frustum.

@@ -100,20 +100,23 @@ export function readCompany(bytes) {
   return { mesh, distant, bind, rate, tracks };
 }
 
+async function response(url, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error('Missing dancer asset');
+  return res;
+}
+
+export async function castData(shape, signal) {
+  const bytes = await (await response(shape, signal)).arrayBuffer();
+  if (new Uint8Array(bytes)[0] !== 31) return bytes;
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).arrayBuffer();
+}
+
 export async function castFiles(shape, cloth, signal) {
-  const response = async (url) => {
-    const res = await fetch(url, { signal });
-    if (!res.ok) throw new Error('Missing dancer asset');
-    return res;
-  };
   const [data, blob] = await Promise.all([
-    response(shape).then(async (r) => {
-      const bytes = await r.arrayBuffer();
-      if (new Uint8Array(bytes)[0] !== 31) return bytes;
-      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-      return new Response(stream).arrayBuffer();
-    }),
-    response(cloth).then((r) => r.blob()),
+    castData(shape, signal),
+    response(cloth, signal).then((r) => r.blob()),
   ]);
   if (signal.aborted) return;
   const image = new Image(),
@@ -258,19 +261,17 @@ export function danceTrack(company, id) {
   return { rig, sample };
 }
 
-export function dancer(id, company, light) {
-  const [offset, height, width, swing, weight] = programs[id];
-  const { rig, sample } = danceTrack(company, id);
-  const { bind } = company;
+// Wardrobe is independent of the motion take. A guest can wear any of
+// the train outfits while still facing a partner or sitting at the bar.
+export function costume(id, company, light, rig, colourway = 0) {
   const hair = hairGuides(id);
   const face = expression(id);
-  const body = carriageMotion(id, bind, rig);
-  const score = roofDance(id, company.tracks[id].size / company.rate, width);
-  const movement = danceRig(bind);
   const uniforms = {
     ...light,
     rig: { value: rig },
     portrait: { value: id },
+    colourway: { value: colourway },
+    stageKey: { value: new T.Vector3() },
     pupils: { value: face.pupils },
     lipFit: { value: face.lipFit },
     profile: { value: face.profile },
@@ -288,6 +289,18 @@ export function dancer(id, company, light) {
     fragmentShader: costumeFragment,
     side: T.DoubleSide,
   });
+  const [, height, width] = programs[id];
+  return { material, uniforms, hair, face, height, width };
+}
+
+export function dancer(id, company, light) {
+  const [offset, , , swing, weight] = programs[id];
+  const { rig, sample } = danceTrack(company, id);
+  const { bind } = company;
+  const { material, uniforms, hair, face, height, width } = costume(id, company, light, rig);
+  const body = carriageMotion(id, bind, rig);
+  const score = roofDance(id, company.tracks[id].size / company.rate, width);
+  const movement = danceRig(bind);
   const mesh = new T.Mesh(company.mesh, material);
   mesh.name = 'Roof dancer ' + (id + 1);
   mesh.scale.set(width, height, 1);

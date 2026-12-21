@@ -402,7 +402,7 @@ test('wardrobes are shared, use a reduced distant mesh and dispose with the line
   assert.equal(actors.length, 24);
   for (const id of [...Array.from({ length: 18 }, (_, i) => i + 1), 23, 24, 25, 26, 27, 28])
     assert(actors.some(actor => actor.name === 'Walking passenger ' + id));
-  assert.equal(guestList().length, 58);
+  assert.equal(guestList().length, 66);
   assert.equal(skaters.length, 3);
   const near = new Set(actors.map((actor) => actor.geometry));
   assert.equal(near.size, 7);

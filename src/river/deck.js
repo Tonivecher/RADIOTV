@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { dressGuest } from './nightCast.js';
-import { castFiles, danceTrack } from './company.js';
+import { castData, castFiles, costume, danceTrack } from './company.js';
 import { performer } from './performer.js';
 import { Batch } from './coach.js';
 import { smokingGesture } from './gesture.js';
@@ -8,6 +8,7 @@ import { partyMotion } from './partyMotion.js';
 import { partyEffects } from './partyEffects.js';
 import { floor } from './linerModel.js';
 import { armVolume } from './costume.js';
+import { guestThoughts } from './guestThoughts.js';
 
 function linkArmNeighbours(a, b) {
   if (a.neighbours && !a.neighbours.includes(b)) a.neighbours.push(b);
@@ -490,8 +491,9 @@ export function guestList() {
       s === 1 ? 8.23 : 2.86,
       s === 1 ? [6, 1] : [2, 4]
     );
-    couple(-25.15, s * 8.024, 1.32, 0, s, 8 + 4.25 * s, s === 1 ? [4, 1] : [5, 3], true);
-    couple(-20.3, s * 8.01, 1.32, 0, s, 6 + 3.46 * s, s === 1 ? [0, 5] : [1, 2], true);
+    // Let both knees clear the front of the cushion in the fitted skirts.
+    couple(-25.15, s * 7.805, 1.32, 0, s, 8 + 4.25 * s, s === 1 ? [4, 1] : [5, 3], true);
+    couple(-20.3, s * 7.805, 1.32, 0, s, 6 + 3.46 * s, s === 1 ? [0, 5] : [1, 2], true);
   }
   add(-15.93, 0, -Math.PI / 2, 5.318);
   Object.assign(list.at(-1), { role: 'dj', style: 6, take: 6, scale: 1.04 });
@@ -523,6 +525,30 @@ export function guestList() {
   list[30].heading = -0.52;
   list[28].heading = 2.28;
   list[34].heading = -1.87;
+  // Keep the channel between the pool, the bar and the booth clear. Spread
+  // the new guests across the crowd, including the two middle rows.
+  for (const [x, z, style, swap] of [
+    [-25.43, -6.13, 6], [-22.89, -6.17, 5, 9], [-20.56, -6.13, 4],
+    [-18.94, -6.22, 6, 18], [-26.98, -2.31, 5], [-27.04, 3.53, 6],
+    [-24.77, 6.14, 4, 32], [-21.96, 6.32, 5],
+  ]) {
+    add(x, z, Math.atan2(-16.57 - x, -z) + 0.41 * Math.sin(list.length * 2.36));
+    list.at(-1).style = swap === undefined ? style : list[swap].style;
+    if (swap !== undefined) list[swap].style = style;
+  }
+  // Neighbours share a cue, but alternate who initiates each exchange.
+  for (const [a, b] of [[0, 7], [9, 10], [12, 19], [14, 59], [20, 65], [28, 58],
+    [6, 13], [27, 34], [60, 61], [30, 62], [2, 3]]) {
+    const first = list[a], second = list[b];
+    const axis = Math.atan2(second.x - first.x, second.z - first.z);
+    first.friend = b;
+    second.friend = a;
+    const side = Math.sin(axis - first.heading) < 0 ? -1 : 1;
+    first.heading = axis - side * 0.93;
+    second.heading = axis + Math.PI + side * 0.86;
+    first.glance = side;
+    second.glance = -side;
+  }
   return list;
 }
 
@@ -770,28 +796,52 @@ function mixDesk(mesh, bind, rig) {
   };
 }
 
+// Only triangle indices differ. There is one shared set of vertex buffers
+// and one face atlas across the train and every viewing distance on deck.
+export function deckCostumes(source, data) {
+  if (!data) return [source, source];
+  const [signature, count, medium, far] = new Uint32Array(data, 0, 4);
+  if (signature !== 0x31444c46 || count !== source.attributes.position.count ||
+      !far || far >= medium || medium % 3 || far % 3 || 16 + (medium + far) * 2 !== data.byteLength)
+    throw Error('Invalid deck costume indices');
+  const indices = new Uint16Array(data, 16);
+  if (indices.some(i => i >= count)) throw Error('Invalid deck costume vertex');
+  return [indices.subarray(0, medium), indices.subarray(medium)].map(index => {
+    const shape = new T.BufferGeometry();
+    for (const [key, attribute] of Object.entries(source.attributes))
+      shape.setAttribute(key, attribute);
+    shape.setIndex(new T.BufferAttribute(index, 1));
+    shape.boundingSphere = source.boundingSphere;
+    return shape;
+  });
+}
+
 export function deckParty(parent, light, invalidate) {
   const group = new T.Group();
   group.name = 'Stern dance floor';
   group.userData.skipReflection = true;
   parent.add(group);
   const spots = guestList();
+  const thoughts = typeof document === 'undefined' ? null : guestThoughts(group);
   const shadows = deckShadows(spots.length);
   const effects = partyEffects(group, spots.filter((s) => s.role === 'lounge').length);
   group.add(shadows.mesh);
   const controller = new AbortController();
   let atlas,
     shapes,
+    indices,
+    levels,
+    wardrobe,
     actors = [],
     fallback = false;
   const energy = { value: 0 };
   if (typeof window !== 'undefined') {
-    castFiles(
-      new URL('./cast/deck.bin', import.meta.url),
-      new URL('./cast/deck.webp', import.meta.url),
-      controller.signal
-    )
-      .then((files) => {
+    Promise.all([
+      castFiles(new URL('./cast/deck.bin', import.meta.url),
+        new URL('./cast/deck.webp', import.meta.url), controller.signal),
+      castData(new URL('./cast/floor.bin', import.meta.url), controller.signal).catch(() => null),
+    ])
+      .then(([files, floorIndices]) => {
         if (!files) return;
         if (controller.signal.aborted) {
           files.atlas.dispose();
@@ -800,6 +850,7 @@ export function deckParty(parent, light, invalidate) {
         try {
           shapes = readDeck(files.data);
           atlas = files.atlas;
+          indices = floorIndices;
         } catch (error) {
           files.atlas.dispose();
           throw error;
@@ -825,24 +876,43 @@ export function deckParty(parent, light, invalidate) {
     // During download, build the procedural wardrobe only once per style.
     const shared = [];
     const motion = fallback ? null : partyMotion(company.bind);
+    if (!fallback && indices) {
+      try {
+        levels = deckCostumes(company.mesh, indices);
+      } catch (error) {
+        console.warn('Using full-resolution costumes on deck', error);
+      }
+    }
+    if (!fallback) {
+      wardrobe = {
+        company,
+        geometry(distance) {
+          return !levels || distance < 3.2 ? company.mesh : levels[distance < 15 ? 0 : 1];
+        },
+      };
+    }
     actors = spots.map(({ x, y, z, style, take, scale }, i) => {
       let actor;
       const spot = spots[i];
       if (fallback) {
         const { role, seat } = spot;
-        actor = performer(style, { ...light, energy, arrival: { value: 1 } }, {
+        const cut = [1, 3, 4, 6, 0, 2, 5][style];
+        actor = performer(cut, { ...light, energy, arrival: { value: 1 } }, {
           sharedGeometry: shared[style], role, seat, spot,
         });
         shared[style] = actor.mesh.geometry;
       } else {
         const { rig, sample } = danceTrack(company, take);
-        const color = shirts[(i * 3 + Math.floor(i / 7) * 2) % shirts.length];
+        const row = Math.floor(i / 7);
+        const portrait = (i + 2 * row + 6) % 7;
+        const dress = style < 4 ? costume(portrait, company, light, rig, (3 * i + row) % 5) : null;
+        const color = shirts[(i * 3 + row * 2) % shirts.length];
         const tint = new T.Vector3(
           (color >> 16) / 255,
           ((color >> 8) & 255) / 255,
           (color & 255) / 255
         );
-        const material = new T.ShaderMaterial({
+        const material = dress?.material ?? new T.ShaderMaterial({
           vertexShader: vertex,
           fragmentShader: fragment,
           side: T.DoubleSide,
@@ -857,28 +927,38 @@ export function deckParty(parent, light, invalidate) {
             energy,
           },
         });
-        const mesh = new T.Mesh(shapes[style], material);
-        const look = style >= 4 ? 3 + i % 2 : [0, 1, 2, 5, 6, 7][(style + Math.floor(i / 7)) % 6];
-        dressGuest(mesh, rig, look, spot.role, company.bind, (i * 3 + Math.floor(i / 7)) % 4);
+        const mesh = new T.Mesh(dress ? company.mesh : shapes[style], material);
+        if (dress) mesh.scale.set(dress.width, dress.height, 1);
+        else dressGuest(mesh, rig, 3 + i % 2, spot.role, company.bind, (i * 3 + row) % 4);
         const smoke = spot.smoking ? smokingGesture(mesh, company.bind, rig, 16, 5.25) : null;
         const mixer = spot.role === 'dj' ? mixDesk(mesh, company.bind, rig) : null;
         actor = {
           mesh,
+          rig,
           update(groove, level, accent, heading, beat, distance, hz) {
             if (spot.role === 'lounge') {
               const centre = motion.lounge(rig, mesh, spot, light.time.value, beat);
               effects.place(spot.drink, mesh, centre);
               smoke?.update(light.time.value, distance, 0, 0);
-              return;
+            } else {
+              sample(groove);
+              let pose;
+              if (mixer) mixer.update(groove);
+              else {
+                mesh.rotation.y = heading;
+                pose = motion.step(rig, spot, beat, level, accent, hz);
+              }
+              motion.dance(rig, mesh, spot, beat, level, accent, pose);
             }
-            sample(groove);
-            let pose;
-            if (mixer) mixer.update(groove);
-            else {
-              mesh.rotation.y = heading;
-              pose = motion.step(rig, spot, beat, level, accent, hz);
+            if (dress) {
+              const time = light.time.value;
+              const phase = time + spot.phase;
+              dress.uniforms.motion.value.set(groove * 2 * Math.PI, level,
+                spot.role === 'lounge' ? 0 : accent, Math.sin(phase * 1.52));
+              dress.face.update(phase, level, 0, 0, 0);
+              dress.hair.update(time, mesh.quaternion, rig, distance);
+              mesh.geometry = wardrobe.geometry(distance);
             }
-            motion.dance(rig, mesh, spot, beat, level, accent, pose);
           },
           dispose() {
             smoke?.dispose();
@@ -888,15 +968,19 @@ export function deckParty(parent, light, invalidate) {
         };
       }
       actor.mesh.position.set(x, y + 0.008, z);
-      actor.mesh.scale.setScalar(scale * (style >= 4 ? 1.054 : 1));
-      if (style >= 4) actor.mesh.scale.x *= 1.061;
+      actor.mesh.scale.multiplyScalar(scale * (style >= 4 ? 1.054 : 1));
+      if (style >= 4) actor.mesh.scale.x *= 1.023;
       actor.mesh.name = spot.role === 'dj' ? 'DJ' : 'Deck guest ' + (i + 1);
       group.add(actor.mesh);
       return actor;
     });
   }
   return {
-    update(company, distance, radio) {
+    get wardrobe() { return wardrobe; },
+    thought(t, lap, camera, form) {
+      if (group.visible) thoughts?.update(actors, t, lap, light.time.value, camera, form);
+    },
+    update(company, distance, radio, eyeX = -22, eyeZ = distance) {
       group.visible = distance < 155;
       if (!group.visible) return;
       if (!actors.length || (fallback && shapes && company)) populate(company);
@@ -905,12 +989,13 @@ export function deckParty(parent, light, invalidate) {
       const pulse = Math.max(0, Math.cos(beat * 2 * Math.PI)) ** 3 * (0.19 + 0.81 * energy.value);
       shadows.begin(group, light);
       for (let i = 0; i < actors.length; i++) {
-        const { y, phase, heading } = spots[i];
+        const { x, y, z, phase, heading } = spots[i];
         const who = actors[i];
         if (!who) continue;
         const sway = Math.sin(0.14 * beat + i * 2.72);
         const groove = beat + phase + 0.083 * sway + 0.052 * Math.sin(Math.PI * beat + phase);
-        who.update(groove, energy.value, pulse, heading, beat, distance, radio.beatHz);
+        const range = Math.hypot(eyeX - x, eyeZ - z);
+        who.update(groove, energy.value, pulse, heading, beat, range, radio.beatHz);
         shadows.cast(who, fallback ? null : company.bind, y);
       }
       effects.update(beat, !fallback, distance);
@@ -920,8 +1005,10 @@ export function deckParty(parent, light, invalidate) {
       controller.abort();
       clear();
       shapes?.forEach((g) => g.dispose());
+      levels?.forEach((g) => g.dispose());
       atlas?.dispose();
       effects.dispose();
+      thoughts?.dispose();
       shadows.dispose();
       group.removeFromParent();
     },

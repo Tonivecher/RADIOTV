@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 import { performer } from './performer.js';
+import { passengerCostume, passengerFit } from './passengerCostume.js';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
 import { passengerPhone } from './passengerPhone.js';
@@ -46,16 +47,16 @@ export function passengers(parent, light) {
   const grip = passengerGrip();
   const wardrobe = new Map(), camera = new T.Vector3();
   const lighting = { ...light, energy: { value: 0 }, arrival: { value: 1 } };
-  let closed = false;
+  let closed = false, fit;
   const walkers = [...walk.agents];
   walkers.splice(foredeckGuest.id, 0, foredeckGuest);
   const people = [...walkers, ...socialGuests];
   const figures = people.map((person) => {
     const shared = wardrobe.get(person.style);
-    const index = person.id;
-    const feminine = [1, 3, 4].includes(person.style);
-    const look = feminine ? [0, 1, 2, 5, 6, 7][index % 6] : 3 + index % 2;
-    const actor = performer(person.style, lighting, { sharedGeometry: shared?.near, look });
+    const feminine = [1, 3, 4, 6].includes(person.style);
+    const actor = performer(person.style, lighting, {
+      sharedGeometry: shared?.near, look: feminine ? undefined : 3 + person.id % 2, activity: 'passenger',
+    });
     const costume = shared ?? { near: actor.mesh.geometry, far: null };
     if (!shared) wardrobe.set(person.style, costume);
     actor.update(0, 0, 0, 0);
@@ -67,7 +68,7 @@ export function passengers(parent, light) {
     (social ? socialGroup : root).add(actor.mesh);
     const phone = person === foredeckGuest ? passengerPhone() : null;
     if (phone) actor.mesh.add(phone.mesh);
-    return { actor, digits, curl, costume, person, social, phone, state: {} };
+    return { actor, digits, curl, costume, person, social, phone, feminine, state: {} };
   });
   if (MeshoptSimplifier.supported) MeshoptSimplifier.ready.then(() => {
     if (closed) return;
@@ -80,7 +81,7 @@ export function passengers(parent, light) {
   const relaxed = new T.Vector3(), relaxedScale = new T.Vector3(1, 1, 1);
 
   return {
-    update(time, cameraX, cameraY, cameraZ, inView, radio) {
+    update(time, cameraX, cameraY, cameraZ, inView, radio, outfits) {
       if (closed) return;
       root.visible = socialGroup.visible = inView;
       shadows.begin();
@@ -93,7 +94,12 @@ export function passengers(parent, light) {
       const localTime = walk.at(time);
       const beat = radio?.beat ?? time * 2;
       const energy = Math.min(1, 0.71 * (radio?.bass || 0) + 0.41 * (radio?.mid || 0));
-      for (const { actor, digits, curl, costume, person, social, phone, state } of figures) {
+      if (outfits && !fit) {
+        fit = passengerFit(outfits.company.bind);
+        for (const f of figures)
+          if (f.feminine) f.dress = passengerCostume(f.actor, f.person, lighting, outfits, fit);
+      }
+      for (const { actor, digits, curl, costume, person, social, phone, state, dress } of figures) {
         let contact = walk;
         if (phone) {
           reactions.visit(time, state);
@@ -117,6 +123,7 @@ export function passengers(parent, light) {
         const near = mesh.geometry === costume.near ? detailed : distance < 50;
         mesh.geometry = near || !costume.far ? costume.near : costume.far;
         pose(actor.rig, contact, person, state, social || phone ? time : localTime);
+        dress?.update(time, beat, energy, distance);
         if (phone) {
           const wrist = actor.rig[12];
           phone.update(wrist);
@@ -146,7 +153,8 @@ export function passengers(parent, light) {
       closed = true;
       root.removeFromParent();
       socialGroup.removeFromParent();
-      for (const { actor, phone } of figures) {
+      for (const { actor, phone, dress } of figures) {
+        dress?.dispose();
         phone?.dispose();
         actor.mesh.material.dispose();
       }

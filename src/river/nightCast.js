@@ -154,6 +154,7 @@ export function dressGuest(mesh, rig, look, role, bind, variation = 0) {
         ...original.uniforms,
         jointsWorld: { value: bones }, look: { value: look }, atlas: { value: entry.atlas },
         colourway: { value: variation }, unitSize: { value: model.bones[7].y / 1.27 },
+        onDeck: { value: !!bind || role === 'passenger' },
         arrival: original.uniforms.arrival ?? { value: 1 },
       },
     });

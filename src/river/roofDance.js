@@ -22,7 +22,7 @@ const fan = [1.96, 0.29, 0.48, 0.48];
 const solos = [
   {
     // Figure eight. Lead with the hip, let the hand trail past the cheek.
-    lead: 1, interval: 2, lag: 0.09, width: 0.062, stagger: 0.048, travel: 0.014,
+    lead: 1, interval: 2, lag: 0.09, width: 0.074, stagger: 0.015, sway: 0.101,
     turns: [0, 0, 0.16, 1.08, 2, 2.1, 3.03, 4, 4, 3.3, 3, 4, 4],
     cycles: 3, pulse: 0.055,
     arms: [
@@ -32,7 +32,7 @@ const solos = [
   },
   {
     // Close two-step, rolling shoulders and syncopated elbows.
-    lead: -1, interval: 1, lag: -0.04, width: 0.066, stagger: -0.033, travel: 0.026,
+    lead: -1, interval: 1, lag: -0.04, width: 0.077, stagger: -0.018, sway: 0.064,
     turns: [0, -0.91, -1.92, -2.16, -3, -4, -4, -4.91, -4.16, -4, -3.22, -4, -4],
     cycles: 4, pulse: 0.15,
     arms: [
@@ -42,7 +42,7 @@ const solos = [
   },
   {
     // A long body roll under one raised arm.
-    lead: -1, interval: 2, lag: 0.14, width: 0.058, stagger: -0.042, travel: 0.016,
+    lead: -1, interval: 2, lag: 0.14, width: 0.069, stagger: -0.022, sway: 0.085,
     turns: [0, -0.8, 0, 0, 0.91, 1.85, 2.09, 2.98, 4, 4, 3.22, 3.8, 4, 4],
     cycles: 3, pulse: 0.052,
     arms: [
@@ -52,7 +52,7 @@ const solos = [
   },
   {
     // One arm unfurls overhead while the other folds back in.
-    lead: 1, interval: 1, lag: 0.06, width: 0.054, stagger: 0.041, travel: 0.019,
+    lead: 1, interval: 1, lag: 0.06, width: 0.067, stagger: 0.012, sway: 0.057,
     turns: [0, 0.86, 1.98, 2.82, 3.92, 4, 4, 3.17, 2, 1.06, 0],
     cycles: 3, pulse: 0.087,
     arms: [
@@ -62,7 +62,7 @@ const solos = [
   },
   {
     // A deeper bass bounce, rocking diagonally between the feet.
-    lead: 1, interval: 1, lag: 0.12, width: 0.069, stagger: -0.051, travel: 0.025,
+    lead: 1, interval: 1, lag: 0.12, width: 0.080, stagger: -0.024, sway: 0.072,
     turns: [0, -1.1, -2, -2.94, -4, -4.64, -4, -4, -4.91, -5.95, -5, -4],
     cycles: 4, pulse: 0.17,
     arms: [
@@ -72,7 +72,7 @@ const solos = [
   },
   {
     // Wide, slowly unwinding spiral with a loose trailing wrist.
-    lead: -1, interval: 2, lag: -0.08, width: 0.061, stagger: 0.054, travel: 0.012,
+    lead: -1, interval: 2, lag: -0.08, width: 0.072, stagger: 0.021, sway: 0.092,
     turns: [0, 0.18, 1, 1.85, 2.06, 3.1, 4, 4, 3.1, 3.93, 4, 4.87, 4],
     cycles: 2, pulse: 0.074,
     arms: [
@@ -81,11 +81,15 @@ const solos = [
     ],
   },
   {
-    // Small circles, one free arm. The prop owns the other arm throughout.
-    lead: 1, interval: 2, lag: 0.18, width: 0.057, stagger: 0.052, travel: 0.011,
+    // The full rig overrides the second arm with a prop. The lightweight
+    // rig keeps that hand low and loose.
+    lead: 1, interval: 2, lag: 0.18, width: 0.069, stagger: 0.026, sway: 0.082,
     turns: [0, -0.92, -1.9, -3.02, -4, -4, -4, -3.24, -3, -3.94, -4, -4],
     cycles: 2, pulse: 0.048,
-    arms: [[waist, loose, scoop, curl, trace, hair, hair, arc, open, belt]],
+    arms: [
+      [waist, loose, scoop, curl, trace, hair, hair, arc, open, belt],
+      [loose, belt, waist, loose, loose, scoop, belt, loose],
+    ],
   },
 ];
 
@@ -120,54 +124,59 @@ function facing(solo, beat) {
   return (keys[i] + mix * (keys[i + 1] - keys[i]) + lap * keys[bars]) * PI / 2;
 }
 
-function step(foot, solo, count, side, heading, width) {
-  const local = count - (side === solo.lead ? 0 : 1);
-  const pair = Math.floor(local / 2);
-  const t = Math.min(1, Math.max(0, (local - pair * 2 - 0.08) / 0.81));
-  const lift = sin(PI * t) ** 4;
-  // Only the unloaded shoe moves. Quick steps alternate open and closed
-  // positions. Half-time dancers point a toe and return to the same mark.
-  const quick = solo.interval === 1;
-  const blend = t ** 3 * (10 + t * (6 * t - 15));
-  const shift = quick ? solo.lead * (1 - 2 * (pair & 1)) * (2 * blend - 1) : side * lift;
-  // Step around the supporting foot. Resolve its fixed floor position
-  // back into the turning, slightly non-uniformly scaled model frame.
-  const mark = (2 * pair + (side === solo.lead ? 0 : 1)) * solo.interval;
-  const target = facing(solo, mark + (2 * blend - 0.5) * solo.interval);
-  const twist = target - heading;
-  const x = side * solo.width + solo.travel * shift;
-  const z = side * solo.stagger + 0.019 * shift + 0.026 * lift;
-  foot.yaw = 0.083 * side + 0.039 * shift + 0.05 * side * lift + twist;
+// A turn is a series of short, alternating pivots. A foot moves only when
+// the next bearing differs from the last. Between turns both soles stay down.
+function step(foot, solo, time, side, heading, width) {
+  const offset = side === solo.lead ? 0 : 1;
+  const mark = 2 * Math.floor((time - offset) / 2) + offset;
+  // Double support either side of the handover, even at a low frame rate.
+  const u = Math.min(1, Math.max(0, (time - mark - 0.06) / 0.88));
+  const a = facing(solo, mark - 0.5);
+  const b = facing(solo, mark + 1.5);
+  const turn = b - a;
+  const twist = a + turn * u ** 3 * (10 + u * (6 * u - 15)) - heading;
+  const lift = Math.min(1, Math.abs(turn)) * (u < 1 ? sin(PI * u) ** 2 : 0);
+  const x = side * solo.width, z = side * solo.stagger;
+  foot.yaw = 0.085 * side + twist;
   foot.x = (x * cos(twist) + z * sin(twist)) / width - 0.057 * sin(foot.yaw);
   foot.z = z * cos(twist) - x * sin(twist) - 0.057 * cos(foot.yaw);
-  foot.y = (quick ? 0.023 : 0.009) * lift;
-  foot.pitch = (quick ? 0.085 : 0.15) * lift;
+  foot.y = 0.009 * lift;
+  foot.pitch = 0.032 * lift;
 }
 
-export function roofDance(id, beats, width = 1) {
+export function roofDance(id, beats = 4 * (solos[id].turns.length - 1), width = 1) {
   const solo = solos[id];
   const pose = { feet: [{}, {}], arms: solo.arms.map(() => ({})), hipClearance: 0.3 };
   return (beat, energy) => {
-    const count = (beat - solo.lag) / solo.interval;
-    const bar = PI * (beat - solo.lag) / 2;
+    const t = beat - solo.lag;
+    const count = t / solo.interval;
+    const bar = PI * t / 2;
     const bass = 4 * bar;
     const cycle = beat / beats;
     const phrase = tau * solo.cycles * cycle + id * 0.71;
     const drift = sin(phrase + 0.43 * sin(tau * cycle));
-    // Linger on the supporting hip, then release into the next step.
-    // Every transfer still crosses centre at the original beat.
-    const transfer = PI * count + (0.105 + 0.077 * drift) * sin(tau * count);
-    const weight = -solo.lead * sin(transfer);
-    const roll = -solo.lead * cos(transfer);
-    const follow = -solo.lead * sin(transfer - 0.61);
-    const groove = 0.9 + 0.11 * drift + 0.055 * energy;
-    const dip = (1 + cos(bass - 0.32)) * 0.5;
-
-    const t = beat - solo.lag;
     pose.heading = facing(solo, t);
     const lead = facing(solo, t + 0.39) - pose.heading;
-    step(pose.feet[0], solo, count, 1, pose.heading, width);
-    step(pose.feet[1], solo, count, -1, pose.heading, width);
+    const rate = facing(solo, t + 0.65) - facing(solo, t - 0.65);
+    const pivot = rate * rate / (0.25 + rate * rate);
+    step(pose.feet[0], solo, t, 1, pose.heading, width);
+    step(pose.feet[1], solo, t, -1, pose.heading, width);
+
+    // Rock through a whole bar, changing to shorter transfers only during
+    // a pivot. The raised side of the pelvis is over the supporting leg.
+    const transfer = PI * count + (0.068 + 0.037 * drift) * sin(tau * count);
+    const rock = -solo.lead * sin(transfer);
+    const weight = rock + pivot * (-solo.lead * sin(PI * t) - rock);
+    const roll = -solo.lead * cos(transfer);
+    const follow = -solo.lead * sin(transfer - 0.61);
+    const groove = 0.9 + 0.095 * drift + 0.055 * energy;
+    const dip = cos(bass - 0.66);
+    const arc = bar + id * 1.67 + 0.37 * drift;
+    const sway = solo.sway * groove * (1 - 0.38 * pivot);
+    pose.x = sway * weight + 0.013 * sin(arc) * (1 - pivot);
+    pose.tilt = (0.095 + 0.022 * drift) * weight + 0.018 * roll;
+    pose.sink = 0.036 + (0.009 + 0.003 * energy) * (1 - weight ** 2)
+      + (0.004 + 0.002 * energy) * dip;
     for (let k = 0; k < solo.arms.length; k++) {
       const progress = cycle * solo.cycles + 0.053 * id + 0.033 * sin(tau * cycle + k * PI);
       const phase = 2 * bar - 0.71 + k * 2.68 + 0.44 * drift;
@@ -180,92 +189,67 @@ export function roofDance(id, beats, width = 1) {
     pose.shrug = 0.047 * follow;
     switch (id) {
       case 0:
-        pose.x = 0.127 * weight + 0.023 * drift;
-        pose.z = 0.044 * sin(2 * bar - 0.43);
+        pose.z = 0.026 * sin(2 * bar - 0.43);
         pose.yaw = 0.29 * roll + 0.14 * drift;
-        pose.tilt = -0.15 * weight;
-        pose.sink = 0.054 + 0.019 * dip + 0.023 * roll ** 2;
         pose.turn = -0.19 * cos(bar + 0.46) + 0.18 * drift;
         pose.lean = 0.139 * follow;
         pose.pitch = 0.072 * sin(2 * bar - 1.44) + 0.03;
         break;
       case 1:
-        pose.x = 0.071 * weight - 0.046 * sin(bar - 0.7);
-        pose.z = 0.033 * roll;
+        pose.z = 0.026 * roll;
         pose.yaw = 0.14 * follow - 0.19 * drift;
-        pose.tilt = -0.08 * weight;
-        pose.sink = 0.047 + 0.038 * dip + 0.011 * cos(2 * bar);
         pose.turn = -0.15 * weight - 0.13 * drift;
         pose.lean = 0.087 * follow - 0.053 * sin(bar);
         pose.pitch = 0.073 + 0.053 * sin(2 * bar - 0.43);
         pose.shrug = 0.082 * sin(2 * bar + 0.31) + 0.024 * sin(bass - 0.84);
         break;
       case 2:
-        pose.x = 0.092 * weight - 0.027 * drift;
-        pose.z = 0.061 * sin(bar + 0.69);
+        pose.z = 0.042 * sin(bar + 0.69);
+        pose.sink += 0.010 * (1 + cos(bar - 0.55));
         pose.yaw = 0.23 * roll - 0.25 * drift;
-        pose.tilt = -0.127 * follow;
-        pose.sink = 0.075 + 0.032 * cos(bar) + 0.022 * dip;
         pose.turn = -0.13 * follow - 0.21 * drift;
         pose.lean = 0.105 * follow;
         pose.pitch = 0.052 + 0.145 * sin(bar - 1.51);
         pose.nod = 0.076 * sin(bar - 2.43);
         break;
       case 3:
-        pose.x = 0.064 * weight + 0.064 * sin(bar - 0.7);
         pose.z = 0.029 * cos(bar);
         pose.yaw = 0.17 * roll + 0.23 * drift;
-        pose.tilt = -0.094 * weight;
-        pose.sink = 0.041 + 0.027 * dip + 0.013 * sin(bar);
         pose.turn = 0.21 * sin(bar + 0.46) + 0.24 * drift;
         pose.lean = 0.113 * sin(bar - 1.15) + 0.04 * follow;
         pose.pitch = -0.025 + 0.047 * cos(bar - 0.89);
         break;
       case 4:
-        pose.x = 0.091 * weight + 0.039 * sin(bar - 0.7);
-        pose.z = -0.046 * weight - 0.014 * dip;
+        pose.z = -0.027 * weight - 0.007 * dip;
+        pose.sink += 0.009 + 0.004 * dip;
         pose.yaw = -0.22 * roll + 0.16 * drift;
-        pose.tilt = -0.103 * follow;
-        pose.sink = 0.069 + 0.044 * dip + 0.021 * sin(bar);
         pose.turn = 0.19 * roll + 0.13 * drift;
         pose.lean = 0.104 * weight;
         pose.pitch = 0.09 + 0.066 * cos(2 * bar - 0.77) + 0.028 * sin(bass);
         pose.shrug = -0.086 * cos(2 * bar - 0.63);
         break;
       case 5:
-        pose.x = 0.11 * weight + 0.027 * cos(phrase);
-        pose.z = -0.045 * roll;
+        pose.z = -0.034 * roll;
         pose.yaw = 0.23 * weight + 0.27 * drift;
-        pose.tilt = -0.123 * weight;
-        pose.sink = 0.055 + 0.021 * dip + 0.018 * sin(2 * bar);
         pose.turn = 0.26 * cos(bar - 0.26) + 0.32 * drift;
         pose.lean = 0.151 * follow;
         pose.pitch = 0.094 * sin(bar - 1.54);
         pose.nod = 0.045 * cos(bar - 1.53) - 0.035;
         break;
       case 6:
-        pose.x = 0.094 * weight + 0.033 * drift;
-        pose.z = 0.046 * roll;
+        pose.z = 0.033 * roll;
         pose.yaw = -0.24 * follow + 0.17 * drift;
-        pose.tilt = -0.107 * weight;
-        pose.sink = 0.049 + 0.019 * dip + 0.017 * follow;
         pose.turn = 0.15 * roll + 0.19 * drift;
         pose.lean = 0.091 * follow + 0.045 * drift;
         pose.pitch = 0.019 + 0.065 * cos(bar - 0.77);
         break;
     }
-    // A soft figure eight travels through the hips between bass accents.
-    // The upper body anticipates a change of direction before the feet settle.
-    const circle = bar + id * 1.67 + 0.37 * drift;
-    const sweep = solo.interval === 2 ? 0.021 * weight + 0.024 * roll : 0.036 * sin(circle);
-    pose.x = groove * (0.95 * pose.x + sweep);
-    pose.z += 0.024 * sin(2 * circle - 0.48);
-    pose.sink = 0.008 + 0.5 * pose.sink + 0.009 * cos(2 * circle);
-    pose.yaw = groove * (pose.yaw + 0.124 * cos(circle)) - 0.36 * lead;
-    pose.tilt += 0.035 * sin(circle + 0.73) - 0.028 * weight;
+    // A second, smaller orbit draws the crossing of a figure eight.
+    pose.z += 0.015 * sin(2 * arc - 0.48) - 0.012;
+    pose.yaw = groove * (pose.yaw + 0.078 * cos(arc)) * (1 - 0.36 * pivot) - 0.25 * lead;
     pose.turn += 0.69 * lead;
-    pose.lean += 0.038 * sin(circle - 0.74);
-    pose.capture = 0.37 + 0.15 * cos(phrase + 0.63);
+    pose.lean = 0.63 * pose.lean + 0.022 * sin(arc - 0.74);
+    pose.capture = 0.42 + 0.14 * cos(phrase + 0.63);
     return pose;
   };
 }

@@ -5,6 +5,7 @@ export const nightVertex = `
   attribute vec3 armUV;
   uniform mat4 jointsWorld[20];
   uniform float unitSize, look;
+  uniform bool onDeck;
   varying vec3 vNormal, world, sleeve, restPoint;
   varying vec2 tex;
   varying float part;
@@ -18,6 +19,22 @@ export const nightVertex = `
     if(look==3. || look==4.){
       if(panel>5.5 && panel<6.5)p+=normal*.006;
       if(panel<.5 && restPoint.y>.89 && restPoint.y<1.31 && abs(restPoint.x)<.26)p-=normal*.008;
+      if(onDeck){
+        float y=restPoint.y, x=abs(restPoint.x);
+        // Take in the shirt at the waist, leaving room over the deltoids.
+        float torso=1.-smoothstep(.161,.221,x);
+        float waist=(1.-smoothstep(.94,1.237,y))*smoothstep(.72,.87,y)*torso;
+        p.x*=1.-.142*waist;
+        p.z-=(p.z-.022*unitSize)*.28*waist;
+        if(panel>5.5)p.y+=.038*unitSize*(1.-smoothstep(.86,1.04,y));
+        if(panel<.5 && y<.82){
+          // Taper around the leg bones rather than pulling the feet inward.
+          float axis=.101+.034*clamp((.85-y)/.38,0.,1.)+.046*clamp((.47-y)/.4,0.,1.);
+          float taper=smoothstep(.087,.20,y)*(1.-smoothstep(.50,.82,y));
+          p.x-=(p.x-sign(p.x)*axis*unitSize)*.24*taper;
+          p.z-=(p.z-.023*unitSize)*.21*taper;
+        }
+      }
     }
     vec4 point = modelMatrix * skin * vec4(p,1.);
     world = point.xyz;
@@ -31,6 +48,7 @@ export const nightFragment = `
   uniform sampler2D atlas;
   uniform vec3 sun, warm, haze;
   uniform float night, energy, arrival, look, colourway;
+  uniform bool onDeck;
   varying vec3 vNormal, world, sleeve, restPoint;
   varying vec2 tex;
   varying float part;
@@ -41,6 +59,12 @@ export const nightFragment = `
   float strip(float s,float a,float b){return smoothstep(a-.001,a+.001,s)*(1.-smoothstep(b-.001,b+.001,s));}
   float sheet(float v){return step(0.,v)*step(v,1.);}
   vec3 shirting(vec3 base){
+    if(onDeck){
+      if(colourway<.5)return look==3.?vec3(.014,.012,.02):vec3(.367,.237,.129);
+      if(colourway<1.5)return look==3.?vec3(.025,.027,.059):vec3(.008,.066,.059);
+      if(colourway<2.5)return look==3.?vec3(.146,.008,.031):vec3(.56,.48,.366);
+      return look==3.?vec3(.063,.039,.045):vec3(.032,.026,.057);
+    }
     if(colourway<.5)return base;
     if(colourway<1.5)return look==3.?vec3(.017,.051,.081):vec3(.03,.113,.108);
     if(colourway<2.5)return look==3.?vec3(.19,.035,.02):vec3(.55,.53,.44);
@@ -114,9 +138,10 @@ export const nightFragment = `
           // Matte woven twill with narrow side seams and a gathered cuff.
           garment=step(y,1.012)*(1.-arm);
           fabric=look==3.?vec3(.086,.068,.046):vec3(.013,.015,.022);
+          if(onDeck)fabric=look==3.?vec3(.018,.014,.024):vec3(.009,.013,.022);
           fabric*=.96+.054*sin(108.*y+15.*x+sin(62.*z))+.027*sin(145.*y-28.*z);
           fabric*=1.-.4*stroke(y-.165,.023);
-          if((x<.25 && y>.904 && y<1.22) || (x>.135 && x<.251 && y>1.2 && y<1.296)){
+          if((x<.25 && y>(onDeck?.947:.904) && y<1.22) || (x>.135 && x<.251 && y>1.2 && y<1.296)){
               garment=1.;
               fabric=shirting(look==3.?vec3(.012,.017,.021):vec3(.45,.34,.236));
           }
@@ -306,7 +331,15 @@ export const nightFragment = `
       diffuseColor.rgb=mix(c*weave,gold,clamp(b,0.,1.));
       shine=.036+.28*b;
       if(look==3. || look==4.){
-        if(colourway>.5)diffuseColor.rgb=mix(shirting(c)*weave,gold,clamp(b,0.,1.));
+        if(onDeck){
+          float chain=y-1.159-.88*sqrt(x*x+.00006);
+          float front=smoothstep(.05,.103,z)*(1.-smoothstep(.105,.142,x));
+          float pendant=stroke(length(vec2(x,y-1.145))-.011,.002);
+          b+=front*(stroke(chain,.0019)+pendant);
+          vec3 dye=shirting(c)*(.92+.079*fold+.041*cos(517.*y));
+          dye*=1.-.4*stroke(y-.886,.007);
+          diffuseColor.rgb=mix(dye*weave,gold,clamp(b,0.,1.));
+        }else if(colourway>.5)diffuseColor.rgb=mix(shirting(c)*weave,gold,clamp(b,0.,1.));
       }else{
         diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.gbr,.27*colourway);
       }

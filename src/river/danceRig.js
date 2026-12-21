@@ -58,12 +58,11 @@ export function danceRig(bind) {
   }
 
   function step(rig, pose) {
-    // Preserve the take's hip sway and the spine above it. Reduce the
-    // captured excursion before adding the new weight transfer.
+    // The two feet define the base of support. Keep the captured spine
+    // relative to the old pelvis, but don't add a second, unrelated step.
     pivot.copy(rest[0]).applyMatrix4(rig[0]);
-    root.set(pose.x + 0.24 * pivot.x, rest[0].y - pose.sink + 0.27 * (pivot.y - rest[0].y),
-      pose.z + 0.28 * pivot.z);
-    q.setFromRotationMatrix(rig[0]).slerp(turn.identity(), 0.53);
+    root.set(pose.x, rest[0].y - pose.sink, pose.z);
+    q.setFromRotationMatrix(rig[0]).slerp(turn.identity(), 0.84);
     q.premultiply(turn.setFromEuler(euler.set(0, pose.yaw, pose.tilt, 'YXZ')));
     // Both feet must be reachable, even at the widest point of a cross step.
     for (let k = 0; k < 2; k++) {
@@ -73,11 +72,20 @@ export function danceRig(bind) {
       ankle.set(foot.x, rest[i + 2].y + foot.y + Math.max(0.193 * toe, -0.053 * toe), foot.z);
       hip.subVectors(rest[i], rest[0]).applyQuaternion(q);
       const dx = root.x + hip.x - ankle.x, dz = root.z + hip.z - ankle.z;
-      const limit = Math.sqrt(Math.max(0, (a + b - 0.003) ** 2 - dx * dx - dz * dz));
-      root.y = Math.min(root.y, ankle.y + limit - hip.y);
+      const limit = Math.sqrt(Math.max(0, (a + b - 0.009) ** 2 - dx * dx - dz * dz));
+      // Keep some flexion in both knees. Ease into the reach limit before
+      // full extension so the knee never snaps straight on the downbeat.
+      const room = ankle.y + limit - hip.y - root.y;
+      root.y += 0.5 * (room - Math.hypot(room, 0.012));
     }
     place(rig[0], 0, root, q);
     q.setFromEuler(euler.set(pose.pitch, pose.turn, pose.lean, 'YXZ'));
+    // Keep the rib cage balanced when the take and the new sway both
+    // lean the same way. Rotate the spine as a unit about the pelvis.
+    offset.copy(rest[5]).applyMatrix4(rig[5]).sub(pivot).applyQuaternion(q);
+    const lean = Math.atan2(offset.x + pose.x * 0.36, offset.y);
+    const correction = lean - 0.19 * Math.tanh(lean / 0.24);
+    q.premultiply(turn.setFromAxisAngle(axis.set(0, 0, 1), correction));
     offset.copy(pivot).applyQuaternion(q).negate().add(root);
     transform.makeRotationFromQuaternion(q).setPosition(offset);
     for (let i = 1; i < rig.length; i++) {
@@ -85,7 +93,8 @@ export function danceRig(bind) {
       rig[i].premultiply(transform);
     }
     pivot.copy(rest[5]).applyMatrix4(rig[5]);
-    q.setFromEuler(euler.set(pose.nod - 0.45 * pose.pitch, -0.34 * pose.turn, -0.36 * pose.lean));
+    q.setFromEuler(euler.set(pose.nod - 0.45 * pose.pitch,
+      (pose.glance ?? 0) - 0.34 * pose.turn, -0.36 * pose.lean));
     offset.copy(pivot).applyQuaternion(q).negate().add(pivot);
     rig[5].premultiply(transform.makeRotationFromQuaternion(q).setPosition(offset));
 

@@ -4,8 +4,112 @@ import { createDanceScore } from '../utils/danceScore.ts';
 import { danceRig } from './danceRig.js';
 
 const { euclideanModulo } = MathUtils;
+const { sin, cos, PI } = Math;
+const armAngles = ['lift', 'sweep', 'bend', 'twist'];
 const phrase = (x, start, end, fade) =>
   MathUtils.smootherstep(x, start, start + fade) * (1 - MathUtils.smootherstep(x, end - fade, end));
+
+// Four transfers make one out-and-back phrase. Leave both feet on the
+// deck for the sustained rolls. Step on the other phrases with only the
+// unloaded foot, and alternate the direction of the next touch.
+function floorStep(pose, spot, beat, energy) {
+  const { index, style, phase } = spot;
+  const lead = index % 2 ? 1 : -1;
+  const halfTime = (index + Math.floor(index / 7)) % 3 !== 1;
+  const time = beat + phase + 0.16 * sin(index * 1.77);
+  const count = time / (halfTime ? 2 : 1);
+  const bar = Math.floor(count / 4);
+  const u = count - 4 * bar;
+  const drive = 0.76 + 0.24 * energy;
+  const male = style >= 4;
+  const width = (male ? 0.112 : 0.075) + 0.007 * sin(phase);
+  const turn = PI * count + 0.07 * sin(2 * PI * count);
+  const weight = -lead * sin(turn);
+  const roll = -lead * cos(turn);
+  const phrase = 0.25 * PI * count + phase;
+  const orbit = 0.5 * PI * time + phase;
+  const stepping = (bar + index) % 3 !== 0;
+  const sideStep = stepping ? 0.031 * cos(phase + bar * 2.4) : 0;
+  const forward = stepping ? 0.037 * sin(phase - bar * 1.5) : 0;
+  for (let k = 0; k < 2; k++) {
+    const side = k ? -1 : 1;
+    const foot = pose.feet[k];
+    const local = u - (side === lead ? 0 : 1);
+    const t = MathUtils.clamp((local - (local >= 2 ? 2 : 0) - 0.12) / 0.76, 0, 1);
+    const blend = t ** 3 * (10 + t * (6 * t - 15));
+    const travel = local >= 2 ? 1 - blend : blend;
+    const lift = stepping && t < 1 ? sin(PI * t) ** 2 : 0;
+    foot.x = side * width + sideStep * travel;
+    foot.z = -0.057 + 0.021 * side * cos(phase) + forward * side * travel;
+    foot.y = lift * (halfTime ? 0.005 : 0.012);
+    foot.pitch = 0.033 * lift;
+    foot.yaw = side * (0.087 + travel * forward * 2);
+  }
+  const wave = 0.5 + 0.5 * cos(phrase);
+  // An accented hip rises on the planted side, while the other knee
+  // releases. The upper body follows a fraction of a beat later.
+  pose.x = drive * ((male ? 0.054 : 0.079) * weight + 0.013 * sin(orbit));
+  pose.z = -0.013 + 0.024 * roll + 0.012 * sin(2 * orbit - 0.6);
+  pose.tilt = (male ? 0.054 : 0.101) * weight + 0.018 * roll;
+  pose.yaw = drive * (0.22 * roll + 0.13 * sin(phrase) + 0.24 * pose.yaw);
+  pose.sink = 0.035 + pose.rebound + 0.013 * (1 - weight ** 2) + 0.012 * wave
+    + drive * (male ? 0.011 : 0.007) * cos(2 * PI * time - 0.67);
+  pose.lean = 0.052 * weight - 0.039 * roll + 0.026 * sin(phrase - 0.7);
+  pose.pitch = 0.042 + 0.068 * sin(orbit - 0.71) + 0.23 * pose.pitch;
+  pose.turn = 0.49 * pose.turn - 0.095 * roll + 0.11 * sin(phrase + 0.44);
+  pose.shrug = 0.049 * sin(PI * time - 0.5 + phase);
+  pose.nod = 0.049 * sin(PI * time - 1.11 + phase) + 0.044 * cos(orbit);
+  pose.capture = 0.23 + 0.09 * wave;
+  pose.hipClearance = 0.29;
+  pose.glance = 0;
+}
+
+// A glance precedes the shoulder turn. The neighbour answers with a
+// delayed nod and picks up the gesture, then both return to the music.
+function exchange(pose, spot, beat) {
+  const other = spot.friend ?? spot.partner;
+  if (other === undefined) return;
+  const first = Math.min(spot.index, other);
+  const cycle = 24 + 4 * (first % 3);
+  const cue = beat + first * 5.37;
+  const reply = (Math.floor(cue / cycle) % 2 === 0) !== (spot.index === first);
+  const t = euclideanModulo(cue, cycle) - (reply ? 1.18 : 0);
+  if (t <= 0 || t >= 7) return;
+  const look = phrase(t, 0, 6.7, 1.32);
+  const follow = phrase(t, 0.48, 6.94, 1.67);
+  const side = spot.glance ?? (spot.index === first ? 1 : -1);
+  const accent = phrase(t, 1.28, 4.34, 1.13);
+  const toward = spot.friend !== undefined ? side * 0.86 : 0;
+  pose.turn += (toward * 0.43 - pose.turn * 0.51) * follow;
+  pose.glance = (toward - pose.turn * 0.66) * look;
+  pose.pitch += (reply ? 0.065 : 0.034) * follow;
+  pose.nod += (reply ? 0.115 : 0.067) * sin(PI * (t - 1.4)) * accent;
+  pose.shrug += side * 0.071 * accent;
+  const hand = pose.arms[side > 0 ? 0 : 1];
+  hand.lift += (0.95 - hand.lift) * 0.35 * accent;
+  hand.bend += (1.42 - hand.bend) * 0.4 * accent;
+}
+
+// Both the detailed and the lightweight cast follow the same contacts.
+export function createFloorScore() {
+  const score = createDanceScore();
+  const before = createDanceScore(), after = createDanceScore();
+  return (beat, spot, energy, accent, hz) => {
+    const pose = score(beat, spot, energy, accent, hz);
+    floorStep(pose, spot, beat, energy);
+    // Let gestures flow through the beat without freezing at each key.
+    // Sample on both sides so a seek gives exactly the same arm position.
+    const previous = before(beat - 0.36, spot, energy, accent, hz);
+    const next = after(beat + 0.36, spot, energy, accent, hz);
+    for (let side = 0; side < 2; side++) {
+      const hand = pose.arms[side];
+      for (const key of armAngles)
+        hand[key] = 0.44 * hand[key] + 0.28 * (previous.arms[side][key] + next.arms[side][key]);
+    }
+    exchange(pose, spot, beat);
+    return pose;
+  };
+}
 
 // All targets use the same metre-scale bind pose as the motion library.
 // Solve in character space, before the deck or the ship is transformed.
@@ -15,7 +119,8 @@ export function partyMotion(bind) {
   );
   const lengths = rest.map((v, i) => (i === 0 ? 0 : v.distanceTo(rest[i - 1])));
   const softenRoll = forearmRoll(bind);
-  const score = createDanceScore();
+  const score = createFloorScore();
+  const original = createDanceScore();
   const movement = danceRig(bind);
   const origin = new Vector3(),
     reach = new Vector3(),
@@ -95,18 +200,13 @@ export function partyMotion(bind) {
   // foot contacts. In the live ensemble, step first sets the new contacts.
   function step(rig, spot, beat, energy, accent, hz) {
     const pose = score(beat, spot, energy, accent, hz);
-    // Compress the whole step in deck space, including the planted interval.
-    for (const foot of pose.feet) foot.x *= 0.62;
-    pose.x *= 0.76;
-    pose.sink *= 0.81;
-    pose.yaw += 0.09 * Math.sin(0.5 * Math.PI * beat + spot.phase);
     movement.step(rig, pose);
     return pose;
   }
 
   function dance(rig, mesh, spot, beat, energy, accent, pose) {
     if (spot.role === 'dj') return softenRoll(rig);
-    pose ??= score(beat, spot, energy, accent);
+    pose ??= original(beat, spot, energy, accent);
     mesh.position.y = spot.y + 0.008 + pose.jump;
     movement.gesture(rig, pose, beat, spot.index);
     softenRoll(rig);
@@ -176,7 +276,9 @@ export function partyMotion(bind) {
     rig[4].premultiply(m);
     rig[5].premultiply(m);
 
-    const chat = phrase(euclideanModulo(time + index, 6.4), 0.15, 4.53, 1.05);
+    // Let one guest finish before the other takes over the conversation.
+    const chat = phrase(euclideanModulo(clock + (second ? 4 : 0), 8), 0.07, 3.96, 0.91)
+      * (1 - Math.max(cheers, sip));
     goal.set(
       -hand * (0.245 + 0.119 * chat),
       height + 1.0 + 0.307 * chat + 0.035 * nod,

@@ -46,6 +46,33 @@ test('compact turn steps keep a supporting shoe planted in floor space', () => {
   }
 });
 
+test('both knees release evenly through every turn at 120 BPM', () => {
+  const rest = Array.from({ length: 42 }, (_, i) =>
+    new Vector3().fromArray(company.bind, 3 * i).multiplyScalar(0.0001));
+  for (const [id, length] of lengths.entries()) {
+    const time = { value: 0 }, actor = dancer(id, company, { time });
+    const at = i => rest[i].clone().applyMatrix4(actor.rig[i]);
+    const previous = [0, 0], sum = [0, 0];
+    const frames = Math.ceil(length * 30);
+    for (let frame = 0; frame < frames; frame++) {
+      time.value = frame / 60;
+      const b = frame / 30, kick = Math.cos(2 * Math.PI * b);
+      const energy = 0.68 + 0.115 * kick + 0.083 * Math.sin(Math.PI * b);
+      actor.update(b, energy, Math.max(0, kick) ** 3 * (0.16 + 0.84 * energy), 0, 0, 4);
+      for (let k = 0; k < 2; k++) {
+        const i = 6 + 13 * k;
+        const angle = at(i + 1).sub(at(i)).angleTo(at(i + 2).sub(at(i + 1)));
+        assert(angle > 0.3 && angle < 1, 'knee locked or buckled');
+        if (frame) assert(Math.abs(angle - previous[k]) * 60 < 2.6, 'abrupt knee extension');
+        previous[k] = angle;
+        sum[k] += angle;
+      }
+    }
+    assert(Math.abs(sum[0] - sum[1]) / frames < 0.04, 'one leg takes a persistent extra load');
+    actor.dispose();
+  }
+});
+
 test('seven full takes keep wrist arcs smooth and retain distinct high and low gestures', () => {
   const fps = 60, bpm = 126;
   const signatures = new Set();
