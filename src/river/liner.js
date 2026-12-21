@@ -7,6 +7,10 @@ import { park } from './skateTerrain.js';
 import { passengers } from './passengers.js';
 import { wetHullPaint } from './shipWater.js';
 
+const stageLightCount = 6;
+const stageDeckY = 5;
+const stageBeamRadius = 1.03;
+
 const vertex = `
   attribute vec3 base;
   attribute float kind;
@@ -32,6 +36,26 @@ const fragment = `
   varying vec2 surfaceUV;
   uniform vec3 haze,zenith,sun,warm,disc,bands;
   uniform float night,lamps,time,waterY;
+  uniform vec4 stageFootprints[${stageLightCount}],stageSources[${stageLightCount}];
+  uniform float stagePower;
+  vec3 stageWash(vec2 p){
+    float edge=(1.-smoothstep(2.16,4.35,abs(p.x+23.42)))
+              *(1.-smoothstep(8.95,9.43,abs(p.y)));
+    vec3 wash=vec3(0.);
+    if(edge>0. && stagePower>0.){
+      for(int i=0;i<${stageLightCount};i++){
+        vec4 footprint=stageFootprints[i];
+        vec2 offset=p-footprint.xy;
+        // Project the deck offset onto the plane normal to the beam.
+        float along=dot(offset,footprint.zw);
+        float radial2=(dot(offset,offset)-along*along)/(${stageBeamRadius}*${stageBeamRadius});
+        float falloff=1.-smoothstep(0.,2.15,radial2);
+        wash+=stageSources[i].rgb*(stageSources[i].a*falloff);
+      }
+    }
+    wash*=edge*stagePower;
+    return wash/(1.+1.25*max(wash.r,max(wash.g,wash.b)));
+  }
   float noise1(float x){return fract(sin(x*34.7)*367.61);}
   float rule(float x,float w){
     float aa=max(.00001,fwidth(x));
@@ -140,9 +164,10 @@ const fragment = `
       float plank=local.z*6.21;
       float slat=local.x*.37+floor(plank+.5)*.643;
       float grain=sin(182.*local.z+2.6*sin(slat*4.3)+sin(local.z*16.93));
-      c*=1.+.128*(noise1(floor(plank+.5))-.5)+.043*grain-.44*seam(plank)-.26*seam(slat);
+      float timber=1.+.128*(noise1(floor(plank+.5))-.5)+.043*grain-.44*seam(plank)-.26*seam(slat);
+      c*=timber;
       c+=sky*(.063+.26*fresnel)*(.68+.32*grain)+warm*sunspot*.48;
-      if(abs(local.y-5.)<.012 && floorUV.x<10.){
+      if(abs(local.y-${stageDeckY.toFixed(1)})<.012 && floorUV.x<10.){
         float radius=length(floorUV*vec2(1.13,1.));
         float angle=atan(floorUV.y,floorUV.x);
         float arc=.5+.5*cos(angle*8.+time*.49);
@@ -154,16 +179,7 @@ const fragment = `
         c+=inside*(outer*brass+inner*hue+trim*brass)*(.79+.31*lamps);
         c+=brass*exp(-abs(radius-5.79)*4.3)*.17;
         c+=inside*(.085+.15*lamps)*hue*(.31+arc)*level;
-        vec2 drift=floorUV+vec2(cos(time*.44),sin(time*.37))*2.45;
-        float gobo=pow(.5+.5*cos(atan(drift.y,drift.x)*10.+time*.42+length(drift)),5.);
-        c+=pool*(blue*.16*gobo+.077*disc*arc)*level;
-        // Broad moving pools under the two outer stage lights.
-        vec2 sweep=vec2(1.5*cos(time*.44),2.75*sin(time*.83));
-        vec2 left=floorUV-sweep+vec2(.45,2.4);
-        vec2 right=floorUV+sweep-vec2(.45,2.4);
-        vec3 wash=vec3(.16,.71,1.)*exp(-dot(left,left)*.32)
-                 +vec3(1.,.092,.27)*exp(-dot(right,right)*.27);
-        c+=wash*pool*(.16+.38*night)*(.57+.23*bands.x+.19*bands.y);
+        c+=timber*stageWash(local.xz);
 
         vec2 seats=vec2(max(0.,abs(local.x+25.15)-6.71),abs(local.z)-8.38);
         c*=1.-.53*exp(-dot(seats,seats)*.83);
@@ -285,6 +301,7 @@ function nameplate() {
 }
 
 function clubLights(group, uniforms) {
+  const { stageFootprints, stageSources, stagePower, night, bands, disc } = uniforms;
   const cones = new T.InstancedMesh(
     new T.CylinderGeometry(0.053, 1, 1, 22, 1, true).translate(0, -0.5, 0),
     new T.ShaderMaterial({
@@ -293,37 +310,44 @@ function clubLights(group, uniforms) {
       blending: T.AdditiveBlending,
       depthWrite: false,
       vertexShader: `
+    uniform vec4 stageSources[${stageLightCount}];
     varying vec3 p,n;
-    varying float h,id;
+    varying float h,aboveDeck;
+    flat varying vec3 beamColor;
     void main(){
-      h=uv.y;id=mod(float(gl_InstanceID),2.);
-      vec4 world=modelMatrix*instanceMatrix*vec4(position,1.);
+      h=uv.y;
+      beamColor=stageSources[gl_InstanceID].rgb;
+      vec4 onShip=instanceMatrix*vec4(position,1.);
+      aboveDeck=onShip.y-${stageDeckY.toFixed(1)};
+      vec4 world=modelMatrix*onShip;
       p=world.xyz; n=mat3(modelMatrix*instanceMatrix)*(normal/vec3(1.,61.,1.));
       gl_Position=projectionMatrix*viewMatrix*world;
     }`,
       fragmentShader: `
    varying vec3 p,n;
-   varying float h,id;
-   uniform vec3 bands,disc;
-   uniform float night,time;
+   varying float h,aboveDeck;
+   flat varying vec3 beamColor;
+   uniform float stagePower;
    void main(){
      float edge=clamp(dot(normalize(n),normalize(cameraPosition-p)),0.,1.);
-     float shift=.5+.5*sin(.59*time);
-     vec3 rose=mix(vec3(1.,.125,.34),disc,.27+.34*shift);
-     vec3 light=mix(mix(vec3(.13,.83,1.),vec3(.48,.39,1.),shift),rose,id);
-     float glow=pow(h,2.2)*.46+.184*h;
-     gl_FragColor=vec4(light,glow*sqrt(edge)*(.53+.68*night+.46*bands.y+.26*bands.x));
+     float glow=pow(h,2.2)*.46+.184*h+.033*(1.-h);
+     float scatter=sqrt(edge)*smoothstep(0.,.39,edge)*smoothstep(0.,.28,aboveDeck);
+     gl_FragColor=vec4(beamColor,glow*scatter*stagePower);
    }`,
     }),
-    6
+    stageLightCount
   );
+  cones.name = 'Stage beams';
   cones.frustumCulled = false;
   cones.renderOrder = 5;
   cones.userData.skipReflection = true;
   group.add(cones);
   const head = new T.Object3D(),
     dir = new T.Vector3(),
-    down = new T.Vector3(0, -1, 0);
+    down = new T.Vector3(0, -1, 0),
+    cool = new T.Vector3(),
+    rose = new T.Vector3();
+  const { clamp, lerp, smoothstep } = T.MathUtils;
   const points = new T.BufferGeometry();
   const bulbs = [];
   for (let j = -5; j <= 5; j++) bulbs.push(-16.09, 8.885, 0.72 * j);
@@ -371,8 +395,14 @@ function clubLights(group, uniforms) {
   return {
     update(time, distance) {
       cones.visible = flare.visible = distance < 128;
+      const range = 1 - smoothstep(distance, 106, 128);
+      const bass = clamp(bands.value.x, 0, 1), mid = clamp(bands.value.y, 0, 1);
+      stagePower.value = range * (0.53 + 0.68 * night.value + 0.46 * mid + 0.26 * bass);
       if (!cones.visible) return;
-      for (let i = 0; i < 6; i++) {
+      const shift = 0.5 + 0.5 * Math.sin(0.59 * time);
+      cool.set(lerp(0.13, 0.48, shift), lerp(0.83, 0.39, shift), 1);
+      rose.set(1, 0.125, 0.34).lerp(disc.value, 0.27 + 0.34 * shift);
+      for (let i = 0; i < stageLightCount; i++) {
         const z = 1.44 * (i - 2.5);
         head.position.set(-16.08, 8.886, z);
         dir.set(
@@ -380,10 +410,21 @@ function clubLights(group, uniforms) {
           -3.86,
           (2.84 + 0.92 * Math.sin(time * 0.58)) * Math.sin(time * 0.83 + i * 0.86) + z * 0.43
         );
-        head.scale.set(1.03, dir.length(), 1.03);
-        head.quaternion.setFromUnitVectors(down, dir.normalize());
+        // Intersect the unscaled beam axis with the deck in ship coordinates.
+        const deckFraction = (stageDeckY - head.position.y) / dir.y;
+        const reach = dir.length();
+        const x = head.position.x + dir.x * deckFraction;
+        const deckZ = z + dir.z * deckFraction;
+        dir.multiplyScalar(1 / reach);
+        head.scale.set(stageBeamRadius, reach, stageBeamRadius);
+        head.quaternion.setFromUnitVectors(down, dir);
         head.updateMatrix();
         cones.setMatrixAt(i, head.matrix);
+        stageFootprints.value[i].set(x, deckZ, dir.x, dir.z);
+        const pathLength = reach * deckFraction;
+        const irradiance = -0.65 * dir.y / (1 + 0.012 * pathLength * pathLength);
+        const color = i % 2 ? rose : cool;
+        stageSources.value[i].set(color.x, color.y, color.z, irradiance);
       }
       cones.instanceMatrix.needsUpdate = true;
     },
@@ -400,7 +441,14 @@ function clubLights(group, uniforms) {
 export function cruiseLiner(scene, light, invalidate) {
   const group = new T.Group();
   group.name = 'RADIOTV liner';
-  const uniforms = { ...light, bands: { value: new T.Vector3() }, resolution: { value: 1 } };
+  const uniforms = {
+    ...light,
+    bands: { value: new T.Vector3() },
+    resolution: { value: 1 },
+    stageFootprints: { value: Array.from({ length: stageLightCount }, () => new T.Vector4()) },
+    stageSources: { value: Array.from({ length: stageLightCount }, () => new T.Vector4()) },
+    stagePower: { value: 0 },
+  };
   const material = new T.ShaderMaterial({
     vertexShader: vertex,
     fragmentShader: fragment,

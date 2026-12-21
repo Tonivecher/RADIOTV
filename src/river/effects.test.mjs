@@ -1,10 +1,88 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Group } from 'three';
+import { Group, Matrix4, Plane, Ray, Vector3 } from 'three';
+import { illumination } from './illumination.js';
+import { cruiseLiner } from './liner.js';
 import { partyEffects } from './partyEffects.js';
 import { wheelSparks } from './sparks.js';
 import { LAP, sequence, trackingTime } from './travelling.js';
 import { departure, voyage } from './voyage.js';
+
+test('stage footprints follow the rendered beams through a seek, a hold and ship motion', () => {
+  const scene = new Group();
+  const { u, advance } = illumination(0);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ fillText() {} }) }) };
+  let liner;
+  try {
+    liner = cruiseLiner(scene, u);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+  const boat = scene.getObjectByName('RADIOTV liner');
+  const beams = boat.children.find((child) => child.isInstancedMesh && child.count === 6);
+  const floor = boat.children[0];
+  const { stagePower, stageFootprints, stageSources } = floor.material.uniforms;
+  const pose = { shipX: 26, cameraX: 18, cameraZ: -14, angle: 0, eye: 3 };
+  const matrix = new Matrix4(), ray = new Ray(), localHit = new Vector3();
+  const shipInverse = new Matrix4(), localAxis = new Vector3();
+  const deckPlane = new Plane(new Vector3(0, 1, 0), -5);
+  const audio = { bass: 0.49, mid: 0.31, top: 0.22 };
+  try {
+    assert(stageFootprints && stageSources && stagePower, 'the deck must receive the six beam footprints');
+    assert.equal(beams.material.uniforms.stageSources, stageSources);
+    assert.equal(beams.material.uniforms.stagePower, stagePower);
+    for (const time of [13, 17, 24, 32.25, 65, 67, 68, 17]) {
+      advance(1 / 60, time, 0, 0, 32);
+      liner.update(pose, null, audio, 900);
+      scene.updateMatrixWorld(true);
+      const worldDeck = deckPlane.clone().applyMatrix4(boat.matrixWorld);
+      shipInverse.copy(boat.matrixWorld).invert();
+      const spots = [];
+      for (let i = 0; i < beams.count; i++) {
+        beams.getMatrixAt(i, matrix);
+        matrix.premultiply(beams.matrixWorld);
+        ray.origin.setFromMatrixPosition(matrix);
+        ray.direction.set(0, -1, 0).transformDirection(matrix);
+        assert(ray.intersectPlane(worldDeck, localHit));
+        boat.worldToLocal(localHit);
+        const { x, y, z, w } = stageFootprints.value[i];
+        assert(Math.hypot(x - localHit.x, y - localHit.z) < 0.00001, `beam ${i} at ${time}s`);
+        localAxis.copy(ray.direction).transformDirection(shipInverse);
+        assert(Math.hypot(z - localAxis.x, w - localAxis.z) < 0.00001);
+        assert(Math.hypot(z, w) > 0.75 && Math.hypot(z, w) < 0.96);
+        const source = stageSources.value[i];
+        const distance = ray.origin.distanceTo(boat.localToWorld(localHit));
+        spots.push({ distance, irradiance: source.w });
+        assert(source.w > 0 && source.w < 0.65);
+      }
+      spots.sort((a, b) => a.distance - b.distance);
+      for (let i = 1; i < spots.length; i++) {
+        assert(spots[i - 1].irradiance > spots[i].irradiance);
+      }
+    }
+    const held = beams.instanceMatrix.array.slice();
+    const footprints = stageFootprints.value.map((spot) => spot.toArray());
+    const nightPower = stagePower.value;
+    const rose = stageSources.value[1].clone();
+    advance(0.1, 17, 1, 1, 94);
+    liner.update(pose, null, {}, 844);
+    assert.deepEqual(beams.instanceMatrix.array, held);
+    assert.deepEqual(stageFootprints.value.map((spot) => spot.toArray()), footprints);
+    assert(stageSources.value[1].x < rose.x && stageSources.value[1].z > rose.z);
+    assert(stagePower.value > 0 && stagePower.value < nightPower);
+    liner.update({ ...pose, cameraX: -180 }, null, audio, 900);
+    assert.equal(beams.visible, false);
+    assert.equal(stagePower.value, 0);
+    liner.update(pose, null, audio, 900);
+    assert.equal(beams.visible, true);
+    assert.deepEqual(beams.instanceMatrix.array, held);
+  } finally {
+    liner.dispose();
+  }
+  assert.equal(scene.children.length, 0);
+});
 
 test('foil waits for the beat cue, keeps its phase on hold and fades at the range limit', () => {
   const stage = new Group();
