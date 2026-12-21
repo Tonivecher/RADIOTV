@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Euler, Group, PerspectiveCamera, Scene, Vector3, Vector4 } from 'three';
 import { dolphinGeometry } from './dolphinModel.js';
-import { breaches, crossing, jumpPose, trailLifetime } from './dolphinMotion.js';
+import { breaches, crossing, dolphinContactProbes, dolphinWaterline, jumpPose, trailLifetime } from './dolphinMotion.js';
 import { illumination } from './illumination.js';
 import { createRiver } from './river.js';
 import { sequence } from './travelling.js';
+import { backgroundSwell } from './scooterMotion.js';
 import { lane, voyage, voyagePeriod } from './voyage.js';
 
 const run = sequence(0);
@@ -160,6 +161,8 @@ const river = createRiver(scene, u, wakes);
 const water = scene.getObjectByName('River'),
   pod = scene.getObjectByName('Dolphins');
 const uniforms = water.material.uniforms;
+const bodies = pod.children.filter(c => c.material.uniforms.flex);
+assert.equal(bodies.length, breaches.length);
 assert.equal(uniforms.ships.value, wakes);
 const saved = {};
 const renderer = {
@@ -181,17 +184,46 @@ const renderer = {
     assert(depth(-0.2) < -1 && depth(0.2) > -1, 'mirror sees underwater geometry');
   },
 };
-let maxImpacts = 0;
+let maxImpacts = 0, shifted = false;
+let prior = new Map();
+const spray = pod.getObjectByName('Breach spray');
+const sheets = pod.getObjectByName('Dolphin water sheets');
 for (let frame = 0; frame < 76 * 60; frame++) {
   const time = frame / 60;
   u.time.value = time;
   liner.copy(wake(time));
   river.reflect(renderer, camera, 1600, 900, time);
   maxImpacts = Math.max(maxImpacts, uniforms.impactCount.value);
-  if (time === t) assert.equal(pod.children.filter((c) => c.isMesh && c.visible).length, 2);
-  if (time === 6.4) assert(!pod.children.some((c) => c.isMesh && c.visible));
+  const count = uniforms.impactCount.value;
+  const impacts = new Map();
+  for (let slot = 0; slot < count; slot++) {
+    const hit = uniforms.impacts.value[slot];
+    const parts = [uniforms.shoulderContacts.value[slot], uniforms.flukeContacts.value[slot]];
+    const key = `${hit.x} ${hit.y}`;
+    const old = prior.get(key);
+    if (old) {
+      close(hit.z - old.age, 1 / 60);
+      shifted ||= slot !== old.slot;
+      parts.forEach((value,i) => {
+        if (old.parts[i].z < 0) return;
+        close(value.x, old.parts[i].x);
+        close(value.y, old.parts[i].y);
+        close(value.z - old.parts[i].z, 1 / 60);
+        close(value.w, old.parts[i].w);
+      });
+    }
+    impacts.set(key, { age: hit.z, slot, parts: parts.map(part => part.clone()) });
+  }
+  prior = impacts;
+  if (time === 7.5) {
+    assert(!spray.visible && !sheets.visible, 'no late aerial spray in the mirror');
+    assert(count > 0, 'surface wash outlives the spray');
+  }
+  if (time === t) assert.equal(bodies.filter(c => c.visible).length, 2);
+  if (time === 6.4) assert(!bodies.some(c => c.visible));
 }
 assert.equal(maxImpacts, 4);
+assert(shifted, 'an active effect moved to an earlier slot');
 assert(!pod.visible && !uniforms.impactCount.value);
 renderer.render = () => {
   throw Error('interrupted pass');
@@ -209,3 +241,105 @@ console.log(
   breaches.length,
   'breaches, 4 laps, rebase, framing, pause, mirror, wakes and disposal checked'
 );
+
+test('spray anchors reach the deformed waterline and survive a rebase, pause and seek', () => {
+  const mesh = dolphinGeometry();
+  const probes = dolphinContactProbes(mesh);
+  const camera = new Vector3();
+  const point = new Vector3();
+  const rotation = new Euler(0, 0, 0, 'YZX');
+  const course = sequence(21);
+  const smooth = x => Math.max(0, Math.min(1, x)) ** 2 * (3 - 2 * Math.max(0, Math.min(1, x)));
+  for (const [lap, distance, offset] of [[0, 12, 0], [1, 81, 5], [8, 118, 43]]) {
+    for (const cue of breaches) {
+      const sample = crossing(cue);
+      const waterline = dolphinWaterline(cue, probes);
+      const cueTime = cue.at + lap * voyagePeriod;
+      const liner = new Vector4();
+      const stateAt = (age, origin, paused = false) => {
+        const rail = cueTime + (paused ? 0 : age);
+        const shipX = voyage(course, rail, 1, 0, rail + offset, waterY).shipX;
+        return sample(rail, cueTime + age + offset, liner.set(shipX - origin, lane, -1, 43), origin);
+      };
+      const start = stateAt(-.99, 0);
+      camera.set(start.worldX + distance, 2, start.anchorZ);
+      assert(waterline(start, camera, 0).flat().every(hit => hit.age === Infinity));
+      let events;
+      for (let frame = -239; frame <= 204; frame++)
+        events = waterline(stateAt(frame / 240, 0), camera, 0);
+      const frozen = events.map(group => group.map(event => ({ ...event })));
+      for (const [entry, group] of frozen.entries()) {
+        for (const [part, hit] of group.entries()) {
+          const label = `cue ${cue.at}, entry ${entry}, part ${part}, lap ${lap}`;
+          assert(Number.isFinite(hit.age), label);
+          const contactState = stateAt(hit.age, 0);
+          const { roll, yaw, pitch, bend, kick, fluke, y } = contactState.pose;
+          rotation.set(roll, yaw, pitch);
+          const lowest = entry || part === 2;
+          let gap = lowest ? Infinity : -Infinity;
+          let contactDistance;
+          for (const v of probes[part]) {
+            const bendY = -bend * v.x ** 2 + kick * v.tail ** 2 + fluke * v.tip ** 2;
+            const slope = -2 * (bend * v.x + kick * v.tail + fluke * v.tip);
+            const normalY = v.y / Math.hypot(1, slope);
+            point.set(v.x - slope * normalY, bendY + normalY, v.z).multiplyScalar(cue.scale).applyEuler(rotation);
+            point.x += contactState.x;
+            point.z += contactState.z;
+            const swell = backgroundSwell(point.x, point.z, cueTime + hit.age + offset) *
+              (1 - smooth((Math.hypot(point.x - camera.x, point.z - camera.z) - 54) / 50));
+            const delta = point.y + y - swell;
+            if (lowest ? delta < gap : delta > gap) {
+              gap = delta;
+              contactDistance = Math.hypot(point.x - hit.x, point.z - hit.z, swell - hit.height);
+            }
+          }
+          assert(Math.abs(gap) < .001, label);
+          assert(contactDistance < .001, label);
+        }
+        assert(group[0].age < group[1].age && group[1].age < group[2].age, `contact order at ${cue.at}`);
+      }
+      camera.x -= 3200;
+      const rebased = waterline(stateAt(.94, 3200, true), camera, 3200);
+      assert.deepEqual(rebased, frozen);
+      const rewind = waterline(stateAt(-.99, 3200), camera, 3200);
+      assert(rewind.flat().every(hit => hit.age === Infinity));
+      const seek = waterline(stateAt(.94, 3200), camera, 3200);
+      for (const [i, hit] of seek.flat().entries()) {
+        assert(Math.abs(hit.age - frozen.flat()[i].age) < .00002);
+        assert(Math.hypot(hit.x - frozen.flat()[i].x, hit.z - frozen.flat()[i].z) < .001);
+      }
+    }
+  }
+  mesh.dispose();
+});
+
+test('distant spray air passes cull without restarting the surface contact', () => {
+  const { u } = illumination(0);
+  const scene = new Scene(), camera = new PerspectiveCamera(38, 1, .95, 4500);
+  const t = 5.86;
+  const ship = wake(t);
+  const water = createRiver(scene, u, [new Vector4(), new Vector4(), ship]);
+  const hits = scene.getObjectByName('River').material.uniforms;
+  const spray = scene.getObjectByName('Breach spray');
+  const sheets = scene.getObjectByName('Dolphin water sheets');
+  u.time.value = t;
+  camera.position.set(ship.x + 25, -5, lane + 25);
+  water.reflect(rendererForCull(), camera, 900, 900, t);
+  assert(spray.visible && sheets.visible && hits.impactCount.value > 0);
+  const anchors = hits.impacts.value.slice(0, hits.impactCount.value).map(hit => hit.clone());
+  camera.position.z += 160;
+  water.reflect(rendererForCull(), camera, 900, 900, t);
+  assert(!spray.visible && !sheets.visible && hits.impactCount.value > 0);
+  assert.deepEqual(hits.impacts.value.slice(0, hits.impactCount.value), anchors);
+  water.dispose();
+
+  function rendererForCull() {
+    return {
+      getRenderTarget: () => null,
+      getActiveCubeFace: () => 0,
+      getActiveMipmapLevel: () => 0,
+      setRenderTarget() {},
+      render() {},
+    };
+  }
+});

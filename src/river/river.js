@@ -1,5 +1,6 @@
 import * as T from 'three';
-import { contactUniforms, createDolphins } from './dolphins.js';
+import { createDolphins } from './dolphins.js';
+import { contactUniforms } from './dolphinSplash.js';
 import { trailLifetime } from './dolphinMotion.js';
 import { scooterCrestProfile, swellPhase } from './scooterMotion.js';
 import { shipContourTexture, shipSurface, shipWash } from './shipWater.js';
@@ -263,29 +264,43 @@ const fragmentShader = `
         spray+=ring*(.28+.47*smoothstep(-.19,.25,f.z));
       }
     }
+    float dolphinFoam=0.;
     if(impactCount>0 && d<152.){
+      float detail=1.-smoothstep(70.,152.,d);
       for(int i=0;i<impactCount;i++){
         vec4 hit=impacts[i];
         vec2 q=p-hit.xy;
         if(dot(q,q)>49.)continue;
-        float age=hit.z;
-        float strength=abs(hit.w)*smoothstep(0.,.18,age)*(1.-smoothstep(.2,${trailLifetime},age));
-        float r=length(q);
-        float front=r-.25-2.14*age+.09*b.z;
-        float ring=exp(-abs(front)*1.84)*strength;
-        float phase=front*8.6;
-        ripple+=q/max(r,.001)*ring*(.86*cos(phase)+.29*sin(phase*1.65));
-        // Aerated water spreads out behind the impact, with a broken rim
-        // and a short streak along the direction of travel.
-        vec2 dir=travelDir[i];
-        float along=dot(q,dir);
-        float across=dot(q,vec2(-dir.y,dir.x));
-        float churn=length(vec2((along-.67*age)*.49,across));
-        float foam=1.-smoothstep(.08,.51+age*.63,churn+.13*b.z+.225*f.z);
-        float bubbles=clamp(.65+.58*f.z+.43*c.z,0.,1.);
-        float stream=exp(-abs(across+.14*c.z)*3.2)*smoothstep(-.3,.28,along)*
-          (1.-smoothstep(0.,2.+age*2.7,along));
-        spray+=bubbles*(strength*(foam*1.31+stream*.73)+ring*(.39+.32*sin(phase)));
+        vec4 heading=travelDir[i];
+        vec2 dir=heading.xy, side=vec2(-dir.y,dir.x);
+        bool entry=hit.w>0.;
+        float strength=abs(hit.w)*detail*(1.-smoothstep(.42,${trailLifetime},hit.z));
+        float flecks=smoothstep(-.45,.53,.76*f.z+.38*c.z+.34*b.z);
+        for(int part=0;part<3;part++){
+          vec4 source=part==0?hit:(part==1?shoulderContacts[i]:flukeContacts[i]);
+          float age=source.z;
+          if(age<0. || age>1.82)continue;
+          q=p-source.xy;
+          float advance=dot(q,dir), across=dot(q,side);
+          float build=smoothstep(0.,part==0?.032:.063,age);
+          float decay=1.-smoothstep(.26,part==0?1.32:1.72,age);
+          float action=strength*build*decay;
+          float bias=across*heading.w;
+          float spread=part==0?(entry?.51:.58):(part==1?.93:1.02);
+          float along=(advance-.40*age)*(part==2?1.30:(entry?.82:.61));
+          float lateral=across*(entry?.77:1.32);
+          float r=length(vec2(along,lateral));
+          float front=r-spread*age-.09-.062*b.z-.039*f.z;
+          float fan=smoothstep(-.84,.22,advance/max(r,.11)+bias*.51);
+          float rim=exp(-abs(front)*mix(5.4,8.0,decay))*fan;
+          float lace=rim*smoothstep(-.21,.66,flecks+.28*sin(23.*across+12.*along+3.*b.z)-.23);
+          float runout=max(0.,advance-(.24+.74*age));
+          float churn=length(vec2(runout+max(0.,-advance)*1.6,lateral));
+          float froth=1.-smoothstep(.02,.25+spread*.37*age,churn+.13*f.z+.06*c.z);
+          float choppy=(part==0?.71:(part==1?.88:1.));
+          dolphinFoam+=action*choppy*(.64*lace+.59*froth*flecks);
+          ripple+=q/max(r,.12)*action*rim*.68*cos(front*13.);
+        }
       }
     }
     float eddy=contact*sin(7.*wall-2.6*time+b.z*2.);
@@ -348,6 +363,11 @@ const fragmentShader = `
     result=mix(result,aerated,min(.69,hullFoam));
     vec3 froth=mix(vec3(.74,.87,.93),warm,.24)*(1.-.56*night);
     result=mix(result,froth,min(.92,spray));
+    if(dolphinFoam>0.){
+      vec3 dolphinWash=(mix(vec3(.48,.57,.60),haze,.31)+warm*.12*(1.-night))*(1.-.56*night);
+      float coverage=dolphinFoam*(1.+.55*smoothstep(20.,57.,d));
+      result=mix(result,dolphinWash,min(.59,coverage));
+    }
     gl_FragColor=vec4(result,1.);
   }
 `;
@@ -397,9 +417,9 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
   }
   function reflect(renderer, camera, width, height, route = light.time.value) {
     const y = light.waterY.value;
-    dolphins.update(route);
     camera.updateWorldMatrix(true, false);
     mirror.position.setFromMatrixPosition(camera.matrixWorld);
+    dolphins.update(route, mirror.position);
     water.position.set(mirror.position.x, y, mirror.position.z);
     mirror.position.y = 2 * y - mirror.position.y;
     const q = camera.quaternion;
