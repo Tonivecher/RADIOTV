@@ -1,5 +1,5 @@
 import { MathUtils, Vector3 } from 'three';
-import { boardingLookout, passengerRoutes, stair, stairGrade } from './passengerRoutes.js';
+import { boardingLookout, galleryRoute, passengerRoutes, stair, stairGrade } from './passengerRoutes.js';
 import { promenadeMeetings, promenadeSignal } from './socialPromenade.js';
 
 const hz = 24;
@@ -51,16 +51,27 @@ function shortest(route, from, to, preference) {
   throw new Error('Unreachable passenger destination');
 }
 
+const galleryGuests = [
+  // Costume, place around the loop, height multiplier, cruising speed, stride, pause.
+  [0, 0.0820, 1.01, 1.13, 0.59, 0.75],
+  [1, 0.3173, 0.97, 0.96, 0.54, 1.65],
+  [5, 0.3769, 1.04, 1.01, 0.61, 0.86],
+  [6, 0.4122, 0.98, 1.05, 0.55, 1.29],
+  [3, 0.4505, 0.96, 1.10, 0.57, 1.06],
+  [2, 0.7938, 1.02, 0.99, 0.56, 1.48],
+];
+
 export function passengerWalk(period, social = false, { boardingPause, foredeckId } = {}) {
   const agents = [];
   let nextId = 0;
   const routes = boardingPause ? [...passengerRoutes.slice(0, -1), boardingLookout] : passengerRoutes;
-  for (const route of routes) {
+  for (const route of [...routes.slice(0, -2), galleryRoute, ...routes.slice(-2)]) {
     for (let i = 0; i < route.count; i++) {
-      const id = nextId++;
+      const gallery = route === galleryRoute ? galleryGuests[i] : null;
+      const id = gallery ? 22 + i : nextId++;
       if (id === foredeckId) continue;
       const random = makeRandom(5197 + id * 9709);
-      let offset = route.ring.length * (i + 0.16 + 0.16 * random()) / route.count;
+      let offset = route.ring.length * (gallery?.[1] ?? (i + 0.16 + 0.16 * random()) / route.count);
       if (route === boardingLookout) offset = MathUtils.euclideanModulo(offset + 9.5, route.ring.length);
       let edge = 0;
       while (offset >= route.edges[edge].length) offset -= route.edges[edge++].length;
@@ -71,9 +82,11 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       const narrow = route.y === 12.13;
       const style = (id * 3 + Math.floor(id / 7)) % 7;
       agents.push({
-        id, style, route, random, edge, offset, p, yaw, look: 0,
-        scale: (narrow ? 0.885 : 0.94) + random() * 0.066,
-        cruise: 0.94 + random() * 0.38, stride: 0.52 + random() * 0.115,
+        id, style: gallery?.[0] ?? style, route, random, edge, offset, p, yaw, look: 0,
+        scale: gallery?.[2] ?? (narrow ? 0.885 : 0.94) + random() * 0.066,
+        cruise: gallery?.[3] ?? 0.94 + random() * 0.38,
+        stride: gallery?.[4] ?? 0.52 + random() * 0.115,
+        pause: gallery?.[5] ?? 1,
         speed: 0.72 + 0.2 * random(), pace: 0.26 + random() * 1.7,
         goal: -1, plan: [], stop: 0, distance: 0, yielding: false, nextNode: to,
         settling: null, blockedFor: 0, turn: 0,
@@ -183,14 +196,22 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
       person.settling = null;
     }
     if (!person.stop && !person.plan.length && e.length - person.offset <= arrival) {
-      person.stop = now + 0.42 + 1.9 * random() ** 2;
+      person.stop = now + (0.42 + 1.9 * random() ** 2) * person.pause;
       if (route === boardingLookout && e.to === 0) person.stop = Math.max(person.stop, boardingPause(now - rampIn) + rampIn);
       person.speed = 0;
     }
     e.path.sample(e.start + person.offset, p);
     person.yaw += clamp(angle(ideal - person.yaw) * dt * 10, -2.55 * dt, 2.55 * dt);
     const scan = (person.stop ? 0.34 : 0.10) * Math.sin(now * (0.77 + 0.023 * person.id) + person.id * 2.19);
-    const glance = clamp(anticipation * 0.69 + scan, -0.75, 0.75);
+    let glance = anticipation * 0.69 + scan;
+    if (route === galleryRoute) {
+      // The water is on the left around the loop, including at the stem.
+      const watch = Math.max(smooth(Math.abs(p.z) / 5), smooth((p.x - 26) / 4));
+      const interest = smooth(Math.sin(now * (0.35 + (person.id % 5) * 0.033) + person.id));
+      glance -= watch * interest * (0.32 - 0.09 * smooth(person.speed));
+      glance = clamp(glance, -0.32, 0.32);
+    }
+    glance = clamp(glance, -0.75, 0.75);
     person.look = approach(person.look, signal ? lerp(glance, signal.look, signal.weight) : glance, dt * 1.75);
     person.turn = approach(person.turn, signal ? signal.yaw * signal.weight : 0, dt * 2.2);
     person.actual = advance / dt;
@@ -233,7 +254,12 @@ export function passengerWalk(period, social = false, { boardingPause, foredeckI
     const b = i * channels, c = Math.min(i + 1, frame) * channels;
     const d = Math.min(i + 2, frame) * channels;
     const data = agent.frames;
-    const curve = (j) => interpolate(data[a + j], data[b + j], data[c + j], data[d + j], u);
+    const curve = (j) => {
+      // The gallery cast starts in motion. Use its first forward difference
+      // at the origin of the interpolation table.
+      const before = !i && agent.route === galleryRoute ? 2 * data[b + j] - data[c + j] : data[a + j];
+      return interpolate(before, data[b + j], data[c + j], data[d + j], u);
+    };
     const filtered = (j, radius, continuous = true) => {
       const weight = (radius + 1) ** 2;
       let a = 0, b = 0, c = 0, d = 0;

@@ -39,31 +39,33 @@ test('the pool pair exchanges greetings, alternates gestures, and separates', ()
 
 test('passing walkers reserve a partner on the same deck, admit a third and resume walking', () => {
   const walk = passengerWalk(voyagePeriod, true);
-  const states = walk.agents.map(() => ({}));
+  const people = new Map(walk.agents.map(p => [p.id, p]));
+  const states = new Map(walk.agents.map(p => [p.id, {}]));
   const history = new Map(), maximum = new Map();
   for (let t = 0; t < voyagePeriod - 20; t += 1 / 48) {
     const now = walk.at(t);
-    for (const p of walk.agents) walk.sample(p, now, states[p.id]);
+    for (const p of walk.agents) walk.sample(p, now, states.get(p.id));
     for (const [i, p] of walk.agents.entries()) {
-      const s = states[i];
+      const s = states.get(p.id);
       for (let j = 0; j < i; j++) if (p.route === walk.agents[j].route) {
-        const d = Math.hypot(s.x - states[j].x, s.z - states[j].z);
+        const other = states.get(walk.agents[j].id);
+        const d = Math.hypot(s.x - other.x, s.z - other.z);
         assert(d > 0.675, 'spacing between passengers on the same promenade');
       }
       if (!s.partner) continue;
       assert(!p.route.stairs && p.route.y >= 15);
-      const partner = walk.agents[s.partner - 1];
+      const partner = people.get(s.partner - 1);
       assert.equal(p.route, partner.route);
       assert.notEqual(p, partner);
-      if (Math.abs(s.hand) > (maximum.get(i) ?? 0)) maximum.set(i, Math.abs(s.hand));
-      if (!history.has(i)) history.set(i, new Set());
-      history.get(i).add(s.meetingSize);
+      if (Math.abs(s.hand) > (maximum.get(p.id) ?? 0)) maximum.set(p.id, Math.abs(s.hand));
+      if (!history.has(p.id)) history.set(p.id, new Set());
+      history.get(p.id).add(s.meetingSize);
     }
   }
   for (const i of [6, 7, 11]) {
     assert(history.get(i).has(3), 'three walkers share the encounter');
     assert(maximum.get(i) > 0.22, `walker ${i + 1} actually gestures`);
-    assert.equal(walk.sample(walk.agents[i], walk.at(92), {}).partner, 0);
+    assert.equal(walk.sample(people.get(i), walk.at(92), {}).partner, 0);
   }
   function frame(t) {
     const at = walk.at(t);
@@ -170,7 +172,7 @@ test('the added guests reuse procedural meshes and are seekable across resize an
   const people = passengers(liner, illumination(0).u);
   const extras = liner.getObjectByName('Social guests').children;
   const walkers = liner.getObjectByName('Walking passengers').children.filter(m => !m.isInstancedMesh);
-  assert.equal(walkers.length, 18);
+  assert.equal(walkers.length, 24);
   assert.equal(extras.length, socialGuests.length);
   assert(extras.every(m => walkers.some(w => w.geometry === m.geometry)));
   await MeshoptSimplifier.ready;

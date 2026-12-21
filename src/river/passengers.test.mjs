@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Group, Matrix4, Vector3 } from 'three';
+import { Group, Matrix4, Triangle, Vector3 } from 'three';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 import { guestList } from './deck.js';
 import { illumination } from './illumination.js';
 import { buildLiner } from './linerModel.js';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
-import { passengerRoutes, stair, stairSurface } from './passengerRoutes.js';
+import { boardingPause, foredeckGuest, passengerReactions } from './passengerReactions.js';
+import { galleryRoute, passengerRoutes, stair, stairSurface } from './passengerRoutes.js';
 import { passengers } from './passengers.js';
 import { skaters } from './skateMotion.js';
 import { voyagePeriod } from './voyage.js';
@@ -60,10 +61,12 @@ function clearance(x, z, [[a, b], [c, d]]) {
 test('the promenades and bypasses have deck under both feet and avoid the built liner', () => {
   const geometry = buildLiner();
   const point = new Vector3();
-  for (const route of passengerRoutes.filter(({ stairs }) => !stairs)) {
+  for (const route of [...passengerRoutes, galleryRoute].filter(({ stairs }) => !stairs)) {
     const hasPlanks = support(geometry, route.y);
-    const obstacles = [0.13, 0.35, 0.72, 0.99, 1.31, 1.66].flatMap((height) => slice(geometry, route.y + height));
-    const minimum = route.y === 12.13 ? 0.266 : 0.29;
+    const levels = [0.13, 0.35, 0.72, 0.99, 1.31, 1.66];
+    if (route === galleryRoute) levels.push(0.3431, 0.6655, 1.04, 1.85);
+    const obstacles = levels.flatMap((height) => slice(geometry, route.y + height));
+    const minimum = route === galleryRoute ? 0.35 : route.y === 12.13 ? 0.266 : 0.29;
     for (const { start, length, path } of route.edges) {
       for (let d = 0; d < length; d += 0.09) {
         const { x, z } = path.sample(start + d, point);
@@ -92,6 +95,102 @@ test('the promenades and bypasses have deck under both feet and avoid the built 
       assert(rail.every((edge) => clearance(-35.31, z + dz, edge) > 0.26));
     assert(rail.some((edge) => clearance(-35.31, 0, edge) < 0.03));
   }
+  for (const g of geometry) g.dispose();
+});
+
+test('gallery walkers reach both sides and the stem with clearance in the live cast', () => {
+  const walk = passengerWalk(voyagePeriod, true, { boardingPause, foredeckId: foredeckGuest.id });
+  const people = walk.agents.filter(person => person.route === galleryRoute);
+  assert.deepEqual(people.map(person => person.id), [22, 23, 24, 25, 26, 27]);
+
+  const geometry = buildLiner(), y = galleryRoute.y;
+  const hasPlanks = support(geometry, y);
+  // Bin the gallery triangles by metre along the ship. Include both rails
+  // and braces so the animated joints are checked at their actual heights.
+  const bins = new Map(), margin = 0.22;
+  triangles(geometry, (a, ...indices) => {
+    const points = indices.map(i => new Vector3().fromArray(a, i));
+    if (Math.max(...points.map(p => p.y)) <= y + 0.001 ||
+        Math.min(...points.map(p => p.y)) > y + 2.1) return;
+    const face = new Triangle(...points);
+    const min = Math.floor(Math.min(...points.map(p => p.x)) - margin);
+    const max = Math.floor(Math.max(...points.map(p => p.x)) + margin);
+    for (let x = min; x <= max; x++) {
+      if (!bins.has(x)) bins.set(x, []);
+      bins.get(x).push(face);
+    }
+  });
+  const dancers = guestList().filter(person => person.y === y);
+  const pose = passengerPoser(), rig = Array.from({ length: 16 }, () => new Matrix4());
+  const reactions = passengerReactions();
+  const states = people.map(() => ({}));
+  const history = people.map(() => ({
+    zones: new Set(), goals: new Set(), shoes: [], waitFrames: 0, waits: new Set(), yielded: 0,
+  }));
+  const point = new Vector3(), nearest = new Vector3(), up = new Vector3(0, 1, 0);
+  const samples = [
+    [0, 0, 0, 0, 0.18], [2, 0, 0.1, 0, 0.11],
+    [4, 0, 0, 0, 0.08], [5, 0, 0, 0, 0.075], [6, 0, -0.07, 0, 0.045],
+    [10, 0, 0, 0, 0.08], [11, 0, 0, 0, 0.075], [12, 0, -0.07, 0, 0.045],
+    [6, 0, -0.13, 0, 0.042], [12, 0, -0.13, 0, 0.042],
+    [8, 0, 0, 0, 0.075], [14, 0, 0, 0, 0.075],
+  ];
+  for (let f = 2; f < (voyagePeriod - 0.05) * 30; f++) {
+    const time = f / 30 - 19.5, local = walk.at(time);
+    for (const [i, person] of people.entries()) {
+      const s = walk.sample(person, local, states[i]), record = history[i];
+      s.yaw += s.turn;
+      reactions.wave(person, time, s);
+      const feet = pose(rig, walk, person, s, local);
+      if (s.speed > 0.3) {
+        if (s.x > 30) record.zones.add('stem');
+        if (s.x > 0 && s.x < 22 && Math.abs(s.z) > 8.8) record.zones.add(Math.sign(s.z));
+      }
+      if (s.wait) {
+        record.goals.add(s.goal);
+        record.waitFrames++;
+      } else if (record.waitFrames) {
+        record.waits.add(record.waitFrames);
+        record.waitFrames = 0;
+      }
+      if (s.yielding && s.speed > 0.05) record.yielded++;
+      for (let j = 0; j < i; j++)
+        assert(Math.hypot(s.x - states[j].x, s.z - states[j].z) >= 0.675, 'gallery headway');
+      for (const dancer of dancers)
+        assert(Math.hypot(s.x - dancer.x, s.z - dancer.z) > 1.3, 'clear of the balcony dancers');
+
+      for (const [joint, x, height, z, radius] of samples) {
+        point.set(x, height, z).applyMatrix4(rig[joint]).multiplyScalar(person.scale)
+          .applyAxisAngle(up, s.yaw).add(s);
+        for (const face of bins.get(Math.floor(point.x)) ?? []) {
+          face.closestPointToPoint(point, nearest);
+          assert(point.distanceToSquared(nearest) > (radius * person.scale) ** 2,
+            `gallery obstruction at joint ${joint}, passenger ${person.id}, time ${time}`);
+        }
+      }
+      for (const [side, joint] of [9, 15].entries()) {
+        for (const z of [-0.078, 0.052, 0.176]) {
+          for (const x of [-0.058, 0.058]) {
+            point.set(x, -0.084, z).applyMatrix4(rig[joint]).multiplyScalar(person.scale)
+              .applyAxisAngle(up, s.yaw).add(s);
+            assert(hasPlanks(point.x, point.z), 'the gallery stays under the shoes');
+          }
+        }
+        if (!feet[side].planted) continue;
+        point.copy(feet[side].sole).multiplyScalar(person.scale).applyAxisAngle(up, s.yaw).add(s);
+        const contact = 2 * Math.floor((s.pace - side) / 2) + side;
+        const prior = record.shoes[side];
+        if (prior?.contact === contact) assert(point.distanceTo(prior.point) < 0.002, 'planted gallery shoe');
+        if (prior?.contact !== contact)
+          record.shoes[side] = { contact, point: point.clone() };
+      }
+    }
+  }
+  for (const record of history) {
+    assert.equal(record.zones.size, 3);
+    assert(record.goals.size >= 3 && record.waits.size >= 3);
+  }
+  assert(history.some(record => record.yielded > 20));
   for (const g of geometry) g.dispose();
 });
 
@@ -171,17 +270,18 @@ test('planted shoes hold their mark, roll above the deck and land on stair tread
 test('full steps drive opposite wrists and counter-rotate the chest on decks and stairs', () => {
   const walk = passengerWalk(voyagePeriod), pose = passengerPoser(), state = {};
   const rig = Array.from({ length: 16 }, () => new Matrix4());
-  const samples = walk.agents.map(() => ({ phases: [0, 0], ascents: 0, descents: 0, turns: 0, stops: 0 }));
+  const samples = new Map(walk.agents.map(({ id }) =>
+    [id, { phases: [0, 0], ascents: 0, descents: 0, turns: 0, stops: 0 }]));
   for (let t = 0; t < voyagePeriod - 20; t += 1 / 30) {
     const now = walk.at(t);
     for (const person of walk.agents) {
       walk.sample(person, now, state);
       pose(rig, walk, person, state, now);
-      const sample = samples[person.id], stairs = person.route.stairs;
+      const sample = samples.get(person.id), stairs = person.route.stairs;
       const stride = rig[9].elements[14] - rig[15].elements[14];
       const reach = rig[6].elements[14] - rig[12].elements[14];
       if (state.wait && state.speed < 0.003) {
-        assert(Math.abs(reach) < 0.075, 'the arms settle on a pause');
+        assert(Math.abs(reach) < 0.075, `the arms settle on a pause: ${person.id} at ${t.toFixed(3)}s (${reach})`);
         sample.stops++;
       }
       if (state.wait || state.speed < (stairs ? 0.34 : 0.74) ||
@@ -202,7 +302,7 @@ test('full steps drive opposite wrists and counter-rotate the chest on decks and
     }
   }
   for (const { id, route } of walk.agents) {
-    const { phases, ascents, descents, turns, stops } = samples[id];
+    const { phases, ascents, descents, turns, stops } = samples.get(id);
     assert(phases.every((n) => n > 100) && stops > 0);
     assert(turns > 0.98 * (phases[0] + phases[1]));
     if (route.stairs) assert(ascents > 100 && descents > 100);
@@ -235,7 +335,9 @@ test('wardrobes are shared, use a reduced distant mesh and dispose with the line
   const walking = passengers(liner, illumination(0).u);
   const model = liner.getObjectByName('Walking passengers');
   const actors = model.children.filter((node) => !node.isInstancedMesh);
-  assert.equal(actors.length, 18);
+  assert.equal(actors.length, 24);
+  for (const id of [...Array.from({ length: 18 }, (_, i) => i + 1), 23, 24, 25, 26, 27, 28])
+    assert(actors.some(actor => actor.name === 'Walking passenger ' + id));
   assert.equal(guestList().length, 58);
   assert.equal(skaters.length, 3);
   const near = new Set(actors.map((actor) => actor.geometry));

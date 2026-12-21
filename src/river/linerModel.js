@@ -504,7 +504,11 @@ function terraces(b) {
     for (const side of [-1, 1]) {
       for (let x = a + 2.32; x < f - 7.05; x += 2.05) {
         b.box(x, y + h - 0.565, (r + 0.19) * side, 1.45, 0.06, 0.12, amber, lamp);
-        if (y < 15) b.box(x, y + 0.65, side * (w - 0.61), 0.051, 1.3, 0.83, glass, metal);
+        if (y < 15) {
+          // Keep the inner ends in place while opening the passage at the rail.
+          const trim = y === 8.79 ? 0.21 : 0;
+          b.box(x, y + 0.65, side * (w - 0.61 - trim / 2), 0.051, 1.3, 0.83 - trim, glass, metal);
+        }
       }
       for (const x of [a + 1.32, f - 6.64]) {
         join(

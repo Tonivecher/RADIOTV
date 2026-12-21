@@ -143,6 +143,14 @@ function network(deck) {
 
 export const passengerRoutes = decks.map(network);
 
+// The aft crossover runs between the cabin wall and the balcony dancers.
+export const galleryRoute = network({ y: 8.79, count: 6, points: loop([
+  [-10.36, 0], [-10.36, 5.85], [-10.22, 7.17], [-9.69, 8.23], [-8.84, 8.79],
+  [-7.75, 8.87], [-7.1, 8.87], [-5.2, 8.87], [0, 8.87], [6, 8.87], [12, 8.87], [18, 8.87],
+  [22.2, 8.87], [24.1, 8.87], [24.9, 8.83], [26.65, 8.53], [28.21, 7.77], [29.66, 6.42],
+  [30.74, 4.81], [31.43, 3.04], [31.77, 1.48], [31.87, 0],
+]) });
+
 const boardingRoute = decks.at(-1);
 // The small detour is entirely on the boarding platform, aft of the
 // nosing. Leave the opposite staircase and both through lanes untouched.
