@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expression, carriageMotion } from './expression.js';
-import { createDanceScore } from '../utils/danceScore.ts';
+import { roofDance } from './roofDance.js';
 import { danceRig } from './danceRig.js';
 import { hairGuides } from './hair.js';
 import { forearmRoll, handGesture } from './gesture.js';
@@ -265,9 +265,8 @@ export function dancer(id, company, light) {
   const hair = hairGuides(id);
   const face = expression(id);
   const body = carriageMotion(id, bind, rig);
-  const score = createDanceScore();
+  const score = roofDance(id, company.tracks[id].size / company.rate, width);
   const movement = danceRig(bind);
-  const part = { index: id, soloBars: company.tracks[id].size / (4 * company.rate) };
   const uniforms = {
     ...light,
     rig: { value: rig },
@@ -309,18 +308,16 @@ export function dancer(id, company, light) {
     mesh.geometry = distance > 21 ? company.distant : company.mesh;
     const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
     sample(t);
-    const pose = score(beat, part, energy, accent);
+    const pose = score(beat, energy);
     movement.step(rig, pose);
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);
     uniforms.motion.value.set(phase, energy, accent * weight, breathe);
     const time = light.time?.value ?? 0;
-    body(time, t, energy, attention);
+    body(time, t, energy, attention * (0.5 + 0.5 * Math.cos(pose.heading)));
     movement.gesture(rig, pose, beat, id, id === 6);
     const head = rig[5].elements;
-    // Put the stance on a fixed mark. A changing mesh yaw would rotate
-    // both shoes around the origin even when their soles are planted.
-    mesh.rotation.y = heading + 0.12 * Math.cos(id);
+    mesh.rotation.y = heading + 0.12 * Math.cos(id) + pose.heading;
     // Express the camera direction in the dancer's rotating head frame.
     // The eyes can meet the lens briefly without making the body follow it.
     const delta = mesh.rotation.y - bearing;

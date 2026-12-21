@@ -316,7 +316,8 @@ function fitVest(geometry) {
 export function createScooter(id, light) {
   const kit = liveries[id];
   const material = new T.ShaderMaterial({ vertexShader: vertex, fragmentShader: fragment, uniforms: light, vertexColors: true });
-  const rigged = performer(kit.rider, { ...light, arrival: { value: 1 }, energy: { value: .42 } });
+  const rigged = performer(kit.rider, { ...light, arrival: { value: 1 }, energy: { value: .42 } },
+    { look: id ? 1 : 3, activity: 'rider' });
   const { mesh, rig } = rigged;
   shapeScooterPalms(mesh.geometry);
   fitVest(mesh.geometry);

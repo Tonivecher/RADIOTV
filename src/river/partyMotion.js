@@ -95,6 +95,11 @@ export function partyMotion(bind) {
   // foot contacts. In the live ensemble, step first sets the new contacts.
   function step(rig, spot, beat, energy, accent, hz) {
     const pose = score(beat, spot, energy, accent, hz);
+    // Compress the whole step in deck space, including the planted interval.
+    for (const foot of pose.feet) foot.x *= 0.62;
+    pose.x *= 0.76;
+    pose.sink *= 0.81;
+    pose.yaw += 0.09 * Math.sin(0.5 * Math.PI * beat + spot.phase);
     movement.step(rig, pose);
     return pose;
   }

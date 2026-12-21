@@ -98,7 +98,8 @@ export function danceRig(bind) {
       axis.multiplyScalar(1 / d);
       const along = (a * a - b * b + d * d) / (2 * d);
       const swing = 0.5 * (pose.yaw + foot.yaw);
-      pole.set(k ? -0.21 : 0.21, 0, 1).applyAxisAngle(up, swing);
+      const kneeOut = pose.heading === undefined ? 0.092 : 0.024;
+      pole.set(k ? -kneeOut : kneeOut, 0, 1).applyAxisAngle(up, swing);
       pole.addScaledVector(axis, -pole.dot(axis)).normalize();
       knee.copy(hip).addScaledVector(axis, along)
         .addScaledVector(pole, Math.sqrt(Math.max(0, a * a - along * along)));
@@ -111,6 +112,17 @@ export function danceRig(bind) {
   }
 
   const chest = new Quaternion();
+  // Blend directions rather than Euler angles. Fade opposing directions
+  // before they can cancel or flip through an ambiguous half turn.
+  function followTake(rig, index, influence) {
+    pole.subVectors(rest[index + 1], rest[index]).normalize();
+    axis.copy(pole).applyQuaternion(q);
+    pole.transformDirection(rig[index]);
+    const blend = influence * (1 - 0.25 * (1 - axis.dot(pole)) ** 2);
+    pole.lerp(axis, 1 - blend).normalize();
+    q.premultiply(turn.setFromUnitVectors(axis, pole));
+  }
+
   function gesture(rig, pose, beat, id, prop = false) {
     chest.setFromRotationMatrix(rig[3]).slerp(turn.identity(), 0.32);
     for (let k = 0; k < 2; k++) {
@@ -130,10 +142,12 @@ export function danceRig(bind) {
       place(rig[clavicle], clavicle, axis, q);
       pivot.copy(rest[i]).applyMatrix4(rig[clavicle]);
       q.copy(chest).multiply(frame.upper).multiply(upper);
+      if (pose.capture) followTake(rig, i, pose.capture);
       place(rig[i], i, pivot, q);
       pivot.copy(rest[i + 1]).applyMatrix4(rig[i]);
       delta.copy(rig[i + 1]).invert();
       q.copy(chest).multiply(frame.lower).multiply(lower);
+      if (pose.capture) followTake(rig, i + 1, pose.capture);
       place(rig[i + 1], i + 1, pivot, q);
       // Carry the captured wrist and all ten finger joints through the same
       // rigid transform, then add delayed wrist motion and independent curl.
@@ -142,8 +156,23 @@ export function danceRig(bind) {
       for (let j = 32 + 5 * k; j < 37 + 5 * k; j++) rig[j].premultiply(delta);
       const release = 0.5 + 0.5 * Math.sin(0.5 * Math.PI * beat + 0.71 * id + side * 0.85);
       const open = Math.min(1, hand.lift / 2.5);
-      hands(rig, side, 0.94 - 0.44 * open, -0.14 * pose.wrist,
+      hands(rig, side, 0.94 - 0.44 * open, -0.14 * (hand.wrist ?? pose.wrist),
         0.33 + 0.48 * release - 0.22 * open + 0.19 * Math.sin(Math.PI * beat - 0.53), open);
+      if (pose.hipClearance) {
+        // A counter-rotating spine can bring a low palm through the skirt.
+        // Ease the whole arm out at the shoulder, preserving the elbow bend.
+        const tip = 32 + 5 * k;
+        pole.copy(rest[i + 2]).applyMatrix4(rig[i + 2]);
+        offset.copy(rest[tip + 2]).applyMatrix4(rig[tip + 2]);
+        const proximity = 1 - pole.lerp(offset, 0.64).distanceTo(root) / pose.hipClearance;
+        if (proximity <= 0) continue;
+        pivot.copy(rest[i]).applyMatrix4(rig[i]);
+        q.setFromAxisAngle(axis.set(0, 0, 1), side * 0.75 * proximity ** 2);
+        offset.copy(pivot).applyQuaternion(q).negate().add(pivot);
+        delta.makeRotationFromQuaternion(q).setPosition(offset);
+        for (let j = i; j < i + 8; j++) rig[j].premultiply(delta);
+        for (let j = tip; j < tip + 5; j++) rig[j].premultiply(delta);
+      }
     }
   }
   return { step, gesture };

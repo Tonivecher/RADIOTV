@@ -1,0 +1,12 @@
+Night Session
+
+The character meshes, hair, skin textures and clothing used in night.bin,
+night.webp and commuters.webp are adapted from CC0 assets for MakeHuman
+and MPFB. Source packs include the MakeHuman system assets, hair01,
+skins01 and skins02.
+
+https://static.makehumancommunity.org/mpfb/faq/is_it_really_free.html
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+https://static.makehumancommunity.org/assets/assetpacks/hair01.html
+https://static.makehumancommunity.org/assets/assetpacks/skins01.html
+https://static.makehumancommunity.org/assets/assetpacks/skins02.html

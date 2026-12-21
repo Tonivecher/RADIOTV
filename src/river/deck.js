@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { dressGuest } from './nightCast.js';
 import { castFiles, danceTrack } from './company.js';
 import { performer } from './performer.js';
 import { Batch } from './coach.js';
@@ -857,6 +858,8 @@ export function deckParty(parent, light, invalidate) {
           },
         });
         const mesh = new T.Mesh(shapes[style], material);
+        const look = style >= 4 ? 3 + i % 2 : [0, 1, 2, 5, 6, 7][(style + Math.floor(i / 7)) % 6];
+        dressGuest(mesh, rig, look, spot.role, company.bind, (i * 3 + Math.floor(i / 7)) % 4);
         const smoke = spot.smoking ? smokingGesture(mesh, company.bind, rig, 16, 5.25) : null;
         const mixer = spot.role === 'dj' ? mixDesk(mesh, company.bind, rig) : null;
         actor = {

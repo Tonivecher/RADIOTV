@@ -52,7 +52,10 @@ export function passengers(parent, light) {
   const people = [...walkers, ...socialGuests];
   const figures = people.map((person) => {
     const shared = wardrobe.get(person.style);
-    const actor = performer(person.style, lighting, { sharedGeometry: shared?.near });
+    const index = person.id;
+    const feminine = [1, 3, 4].includes(person.style);
+    const look = feminine ? [0, 1, 2, 5, 6, 7][index % 6] : 3 + index % 2;
+    const actor = performer(person.style, lighting, { sharedGeometry: shared?.near, look });
     const costume = shared ?? { near: actor.mesh.geometry, far: null };
     if (!shared) wardrobe.set(person.style, costume);
     actor.update(0, 0, 0, 0);

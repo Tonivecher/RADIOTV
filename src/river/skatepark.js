@@ -260,7 +260,8 @@ function addRider(group, light, finish, wheels, pads, kit, shadows, index) {
   const rigRoot = new T.Group(), boardRoot = new T.Group();
   rigRoot.name = 'Skater ' + (group.children.length + 1);
   boardRoot.name = 'Skateboard';
-  const actor = performer(kit.style, { ...light, energy: { value: 0 }, arrival: { value: 1 } });
+  const actor = performer(kit.style, { ...light, energy: { value: 0 }, arrival: { value: 1 } },
+    { look: [4, 7, 3][kit.line], activity: 'skater' });
   // Reuse the articulated wardrobe and its relaxed finger curl. Each curl
   // matrix is stored relative to the wrist before replacing the dance pose.
   actor.update(0, 0, 0, 0);

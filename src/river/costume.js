@@ -172,6 +172,20 @@ export const costumeVertex = `
         cut.x+=side*.009*smoothstep(1.52,1.59,rest.y)*(1.-smoothstep(1.615,1.68,rest.y));
         if(portrait==1.||portrait==4.||portrait==6.){cut.x=-cut.x;n.x=-n.x;}
       }
+    }else if(surface==0.){
+      // Shape the fitted panels in bind space. The hem still meets the waist.
+      float inset=bell((rest.y-1.11)*14.)*(1.-smoothstep(.15,.20,abs(rest.x)));
+      cut.x*=1.-inset*(.042+.021*sin(1.7*portrait));
+      float cup=bell((abs(rest.x)-.071)*15.)*bell((rest.y-1.274)*15.)*smoothstep(.03,.113,rest.z);
+      cut.z+=cup*(.009+.006*cos(2.4*portrait));
+      cut.y+=.004*cup;
+    }else if(surface==3.){
+      // Continue the tapered thigh under the moving skirt on a deep bend.
+      float rise=smoothstep(.673,.72,rest.y);
+      vec2 axis=vec2(sign(rest.x)*.096,-.016);
+      cut.xz-=(cut.xz-axis)*vec2(.13,.25)*rise;
+      cut.y+=rise*.053;
+      n.y*=1.-.94*rise;
     }else if(surface==2.){
       // A gathered hem, a bias-cut skirt and a flared skirt move differently.
       float hem=pow(1.-coord.y,3.);
@@ -271,14 +285,73 @@ export const costumeFragment = `
     float l=1.-smoothstep(.15,.55,abs(a*b-.18));
     return mix(l,.57,clamp(fwidth(p.x)*.39,0.,1.));
   }
+  // All lengths below are in centimetres on the unposed costume.
+  float stitch(float distanceFromEdge,float radius){
+    float px=clamp(.57*fwidth(distanceFromEdge),.026,1.9);
+    return 1.-smoothstep(-px,px,abs(distanceFromEdge)-radius);
+  }
+  float filigree(vec2 p){
+    float az=atan(p.y,p.x);
+    float r=length(p);
+    float rim=stitch(r-2.85-.24*cos(12.*az),.064);
+    float petals=stitch(r-1.65-.82*cos(6.*az),.089);
+    float core=stitch(r-.46,.1);
+    return max(rim,max(petals,core))*(1.-smoothstep(.29,.72,fwidth(r)));
+  }
+  bool tights(){
+    return portrait==1.||portrait==3.||portrait==5.;
+  }
+  // U runs once around each leg. Integer repeats meet at the front seam.
+  vec3 hosiery(vec3 base,vec3 suit,vec3 accent,float y,float view){
+    float u=coord.x;
+    float density=portrait==0.||portrait==4.?.36:portrait==5.?.39:.52;
+    vec3 silk=portrait==5.?vec3(.068,.032,.019):mix(vec3(.029,.019,.032),suit,.094);
+    vec3 leg=mix(silk,base,density*mix(.28,1.,smoothstep(.04,.94,view)));
+    float seam=stitch((u-.5)*38.,.13);
+    leg*=1.-.7*seam;
+    if(portrait==1.||portrait==6.){
+      // Attenuate the weave as the projected diamonds approach a pixel.
+      vec2 grid=vec2(u*19.,y*.54);
+      vec2 thread=vec2(grid.x+grid.y,grid.x-grid.y);
+      float fade=1.-smoothstep(.13,.5,max(fwidth(thread.x),fwidth(thread.y)));
+      vec2 dist=abs(fract(thread+.5)-.5);
+      float net=1.-smoothstep(.02,.104,min(dist.x,dist.y));
+      leg=mix(leg,silk,mix(.16,net,fade)*.9);
+    }else if(portrait==3.){
+      vec2 tile=vec2(u*12.,y/2.95);
+      tile.x+=.5*mod(floor(tile.y),2.);
+      float dotMask=1.-smoothstep(.057,.12,length(fract(tile)-.5));
+      leg=mix(leg,silk,.9*dotMask*(1.-smoothstep(.13,.48,fwidth(tile.y))));
+    }
+    float shade=1.-.19*smoothstep(60.,67.,y)-.47*smoothstep(65.,71.6,y);
+    // Tights continue under the skirt without a bare strip or a lace top.
+    if(tights())return leg*shade;
+    float phase=u*6.2831853;
+    float h=64.7+1.15*cos(1.92*portrait)-y;
+    float scallop=.39*cos(10.*phase)+.11*cos(20.*phase);
+    float feather=clamp(.55*fwidth(y),.03,1.);
+    float worn=smoothstep(-feather,feather,h+scallop);
+    float depth=portrait==2.?4.1:5.22;
+    float laceBand=1.-smoothstep(depth-feather,depth+feather,h-.64*scallop);
+    float edge=max(stitch(h-.44+scallop,.24),stitch(h-depth+.4-.64*scallop,.23));
+    float motif=lace(vec2(u*45.,h*1.6));
+    float floral=.5+.5*cos(10.*phase+1.44*sin(1.23*h));
+    vec3 braid=mix(silk,base,.043+.37*motif*floral);
+    braid=mix(braid,silk*.47,.88*edge);
+    float satin=stitch(h-1.26,.27);
+    braid=mix(braid,suit*.55,satin*.82);
+    float stud=stitch(h-1.26,.145)*smoothstep(.74,.97,cos(18.*phase));
+    braid+=accent*stud*.61;
+    return mix(base,mix(leg,braid,laceBand),worn)*shade;
+  }
   vec3 pigment(){
-    if(portrait==0.)return vec3(.51,.031,.087);
-    if(portrait==1.)return vec3(.043,.224,.205);
-    if(portrait==2.)return vec3(.076,.056,.079);
-    if(portrait==3.)return vec3(.255,.062,.17);
-    if(portrait==4.)return vec3(.122,.158,.365);
-    if(portrait==5.)return vec3(.77,.49,.264);
-    return vec3(.186,.034,.057);
+    if(portrait==0.)return vec3(.62,.033,.098);
+    if(portrait==1.)return vec3(.028,.298,.249);
+    if(portrait==2.)return vec3(.081,.058,.099);
+    if(portrait==3.)return vec3(.383,.062,.215);
+    if(portrait==4.)return vec3(.116,.175,.44);
+    if(portrait==5.)return vec3(.85,.587,.354);
+    return vec3(.31,.031,.085);
   }
   vec3 dye(){
     if(portrait==0.)return vec3(.146,.079,.053);
@@ -363,6 +436,7 @@ export const costumeFragment = `
     vec3 q=rest*100.;
     float x=abs(q.x),y=q.y,z=q.z;
     vec3 suit=pigment(), gold=vec3(.87,.56,.235);
+    if(portrait==2.||portrait==4.)gold=vec3(.71,.81,.94);
     vec3 c=vec3(0.);
     vec3 tone=vec3(.709,.448,.325);
     if(portrait==2.||portrait==3.)tone*=vec3(.915,.899,.838);
@@ -371,52 +445,83 @@ export const costumeFragment = `
     float satin=portrait==2.||portrait==5.?.23:portrait==0.||portrait==3.?.079:.13;
     if(type<.5 || (type<1.5 && y<146.66)) {
       if(x<23.&&y<100.5)discard;
-      // Sleeveless sweetheart, halter, one-shoulder, velvet glove and satin cuts.
-      float front=smoothstep(-6.,2.,z);
+      // Each front has its own neckline and strap route. The back is cut
+      // separately so the plunge never wraps around a turning shoulder.
+      float front=smoothstep(-4.2,3.9,z);
       float arm=smoothstep(15.96,16.56,x);
-      float cut=130.6+3.29*bell((x-7.5)*.24)-4.*(1.-front);
+      float vx=sqrt(q.x*q.x+.15);
+      float cup=bell((x-7.9)*.245);
+      float plunge=bell(x*.309);
+      float cut=130.6+3.46*cup-10.74*plunge;
       float strap=10.4-.125*(y-130.);
-      float width=.65;
-      if(portrait==1.){strap=9.36-.276*(y-130.);width=1.86;cut+=1.;}
-      if(portrait==2.||portrait==6.)width=-1.;
-      if(portrait==3.){cut=125.4+.41*x+1.6*front;strap=10.95-.34*(y-130.);width=1.5;}
-      if(portrait==2.){cut=135.1+.44*q.x;arm=smoothstep(20.3,20.8,x);}
-      if(portrait==4.){cut=133.8+.16*x;width=-1.;arm=smoothstep(16.7,17.25,x);}
-      if(portrait==5.){cut+=.32*x-1.;width=.57;}
-      if(portrait==6.){cut=134.+.515*q.x;arm=smoothstep(19.2,19.6,x);}
-      float under=116.2+1.06*cos(x*.43);
-      if(portrait==1.)under=120.-.25*x;
+      float width=.61;
+      if(portrait==1.){
+        cut=min(134.7,118.9+2.32*vx);
+        strap=9.35-.306*(y-131.);
+        width=1.38;
+      }else if(portrait==2.){
+        cut=132.8+.51*q.x+2.9*cup-11.65*bell((q.x+.73)*.275);
+        width=-1.;
+        arm=smoothstep(20.3,20.8,x);
+      }else if(portrait==3.){
+        cut=min(134.,120.1+1.36*vx+.098*vx*vx);
+        strap=10.94-.374*(y-130.);
+        width=1.18;
+      }else if(portrait==4.){
+        cut=131.6+2.65*cup-9.78*bell(x*.327);
+        width=-1.;
+        arm=smoothstep(16.7,17.25,x);
+      }else if(portrait==5.){
+        cut=min(134.3+.23*x,118.45+2.12*vx);
+        width=.46;
+      }else if(portrait==6.){
+        cut=133.1+.52*q.x+2.4*cup-12.4*bell((q.x-.55)*.32);
+        arm=smoothstep(19.2,19.6,x);
+        width=-1.;
+      }
+      float backCut=125.1+.25*x;
+      if(portrait==2.||portrait==6.)backCut=132.1+.58*q.x;
+      cut=mix(backCut,cut,front);
+      float under=115.3+.66*cos(x*.43);
+      if(portrait==1.)under=113.5+.26*x;
       if(portrait==2.)under=95.;
-      if(portrait==3.)under=116.32+1.1*cos(x*.3);
-      if(portrait==4.)under=118.8;
-      if(portrait==5.)under=111.6+.54*x;
-      if(portrait==6.)under=116.-.29*q.x;
+      if(portrait==3.)under=113.88+.06*x;
+      if(portrait==4.)under=116.75+.21*x;
+      if(portrait==5.)under=110.35+.53*x;
+      if(portrait==6.)under=114.1-.29*q.x;
       float crop=y-under;
       float d=cut-y;
-      float aa=max(.18,.58*max(fwidth(d),fwidth(crop)));
+      float aa=clamp(.58*max(fwidth(d),fwidth(crop)),.055,1.3);
       float cloth=(1.-arm)*smoothstep(-aa,aa,d)*smoothstep(-aa,aa,crop);
-      float band=(1.-smoothstep(width-aa,width+aa,abs(x-strap)))*smoothstep(128.,132.,y);
+      float band=stitch(x-strap,max(0.,width))*smoothstep(124.,127.,y);
       if(width<0.)band=0.;
       if(portrait==1.||portrait==3.)band=max(band,smoothstep(143.,144.3,y)*(1.-smoothstep(4.5,6.6,x)));
       else band*=1.-smoothstep(145.2,145.8,y);
       float glove=portrait==2.||portrait==4.?smoothstep(32.,33.,x):0.;
-      float cuff=bell((x-33.12)*2.8)*glove;
+      float cuff=(stitch(x-33.12,.29)+.64*stitch(x-34.11,.12))*glove;
       cloth=max(cloth,max(band,glove));
-      float hem=d+1.57+.26*cos(q.x*3.1);
-      float trim=(1.-smoothstep(1.69,1.96,hem))*smoothstep(-.09,.13,hem)*(1.-arm);
-      float binding=bell((crop-.56)*1.34)*(1.-arm);
-      float scallop=crop+1.88+.25*cos(q.x*4.);
-      float frill=(1.-smoothstep(1.7,2.1,scallop))*smoothstep(-.13,.14,scallop);
+      // Centre the piping across the edge even along a steep neckline.
+      float slope=clamp(fwidth(d)/max(.04,fwidth(y)+fwidth(q.x)),.68,3.6);
+      float hem=d/slope;
+      float scallop=.22*cos(3.21*q.x+.96*y);
+      float trim=(1.-arm)*(1.-band)*stitch(hem-.39+scallop,.62);
+      float binding=stitch(crop-.46,.18)*(1.-arm);
+      float frill=stitch(crop+.14+.27*cos(q.x*3.1),.59);
       trim=max(trim,(1.-arm)*frill);
-      float rib=bell((x-6.3-.13*(y-120.))*2.4);
+      float rib=stitch(x-6.3-.13*(y-120.),.29);
       float drape=1.+(.069*cos(y*1.66+.23*x)+.035*sin(2.55*y+.4*q.x))*bell((y-113.)*.12);
-      vec3 fabric=suit*drape*(1.+.23*rib);
-      if(portrait==0.||portrait==4.){
-        float bone=bell((x-2.65-.15*crop)*3.4)+bell((x-10.8)*3.2);
-        fabric+=gold*.17*bone*(1.-smoothstep(119.,125.,y));
+      vec3 fabric=suit*drape*(1.+.21*rib);
+      if(portrait==0.||portrait==4.||portrait==2.){
+        float bone=stitch(x-2.65-.15*crop,.15)+stitch(x-10.8,.14);
+        fabric+=gold*.27*bone*(1.-smoothstep(119.,125.,y));
       }
-      if(portrait==1.||portrait==5.)fabric*=1.+.083*cos(y*1.95-.73*x);
+      if(portrait==1.||portrait==5.)fabric*=1.+.115*cos(y*1.95-.73*x);
       if(portrait==2.)fabric*=.49+.51*lace(vec2(q.x*2.7,y*2.8));
+      if(portrait==6.)fabric*=1.+.14*cos(.92*y-.98*q.x);
+      float channel=bell(x*.67)*bell((y-126.)*.20);
+      tone*=1.-front*(.38*channel+.115*bell(x*.32)*bell((y-124.)*.14));
+      float ink=filigree(vec2(q.x+(portrait==4.?-20.:20.),y-134.)*.93);
+      if(portrait==1.||portrait==4.||portrait==6.)tone=mix(tone,vec3(.057,.03,.051),ink*.85*smoothstep(-6.,-1.,z));
       float abdomen=bell((y-111.)*.12)*(1.-arm)*front;
       float navel=bell(q.x*1.83)*bell((y-107.05)*1.37);
       tone*=1.-abdomen*(.074*bell(x*.72)+.09*bell((x-6.4)*.31)+.48*navel);
@@ -434,14 +539,31 @@ export const costumeFragment = `
       tone*=1.-.09*bell((y-143.5)*.32)*bell((x-3.)*.28)*(1.-smoothstep(144.,146.66,y));
       tone+=vec3(.039,.032,.028)*bell((y-136.85+.36*x)*1.15)*front;
       fabric=mix(fabric,suit*.38,glove);
-      float edge=bell((d-.18)*3.2)*(1.-arm);
+      float edge=stitch(hem-.32,.155)*(1.-arm)*(1.-band);
       c=mix(tone,fabric,cloth);
-      c=mix(c,vec3(.049,.024,.036)+.19*lace(vec2(q.x*2.6,hem*1.54)),trim*.94);
-      c+=gold*(cuff+.24*edge+.065*band+.16*binding);
-      float necklace=bell((y-137.2-.098*x*x)*3.7)*front*(1.-smoothstep(6.6,8.7,x));
-      float pendant=(1.-smoothstep(.15,.46,x+.47*abs(y-136.8)))*front;
-      c=mix(c,gold,clamp(necklace+pendant,0.,1.));
+      vec3 piping=mix(vec3(.018,.012,.027),suit,.21+.27*lace(vec2(q.x*2.6,y*1.54)));
+      c=mix(c,piping,trim*.96);
+      c+=gold*(cuff+.68*edge+.065*band+.36*binding);
+      float dropY=portrait==5.||portrait==1.?130.3:134.2;
+      float necklace=stitch(y-dropY-.85*vx-.025*x*x,.114)*front*(1.-smoothstep(5.8,7.2,x));
+      float stem=stitch(x,.082)*smoothstep(dropY-4.1,dropY-3.8,y)*(1.-smoothstep(dropY,dropY+.28,y));
+      float gem=x+.5*abs(y-dropY+4.4);
+      float pendant=(1.-smoothstep(.64,.88,gem))*front;
+      float choker=stitch(y-144.85-.027*x*x,.77)*(1.-smoothstep(7.,8.,x));
+      if(portrait==0.||portrait==4.||portrait==6.){
+        c=mix(c,suit*.38,choker);
+        c+=choker*gold*(.72*stitch(y-145.36-.027*x*x,.095)+.6*stitch(length(vec2(q.x,y-144.84))-.42,.14)*smoothstep(-6.,-2.,z));
+      }
+      c=mix(c,gold,clamp(necklace+stem*front+pendant,0.,1.));
+      c=mix(c,suit*.81+vec3(.07,.061,.048),pendant*(1.-smoothstep(.33,.56,gem)));
       skin=(1.-cloth)*(1.-trim);
+      if(tights()){
+        // The narrow waistband just clears the skirt as the torso twists.
+        float waist=103.64+.24*cos(q.x*.27)-y;
+        float elastic=(1.-arm)*smoothstep(-.13,.13,waist);
+        c=mix(c,vec3(.037,.022,.032)+suit*.076+.084*stitch(waist-.36,.09),elastic);
+        skin*=1.-elastic;
+      }
       if(type>0.5 && y>145.87 && band>.01)c=mix(c,gold,bell((y-146.28)*5.)*band);
       shine=mix(.039,satin,cloth)+.45*necklace;
       hardness=42.;
@@ -478,18 +600,21 @@ export const costumeFragment = `
       float chain=y-96.7-.014*q.x*q.x-.17*q.x;
       float drop=bell(chain*2.51)+.75*bell((chain+2.42+.088*q.x)*2.91);
       if(portrait==0.||portrait==3.||portrait==5.)c+=gold*drop*(.61+.28*cos(q.x*4.3))*smoothstep(-5.,3.,z);
+      float hemline=y-69.7;
+      float laceEdge=1.-smoothstep(2.2,2.52,hemline+.44*cos(coord.x*125.6637));
+      if(portrait==0.||portrait==2.||portrait==4.){
+        c=mix(c,skirt*.28+suit*.23*lace(vec2(coord.x*101.,y)),laceEdge);
+      }else{
+        float folds=cos(113.097*coord.x+motion.w*.38);
+        c*=1.+.165*folds*(1.-smoothstep(72.,99.,y));
+      }
+      float scallops=cos(50.2655*coord.x);
+      c+=gold*(.42*stitch(hemline-2.04-.45*scallops,.12)+.26*stitch(hemline-.15,.095));
       c*=1.-.27*bell((y-100.34)*2.);
       shine=.09+.46*satin+.53*buckle;hardness=38.;
     }else if(type<3.5){
-      float h=y-62.8+.82*sin(.95*portrait)-.53*sin(q.x*.74)+.25*sin(q.x*3.6+z*.24);
-      float detail=lace(vec2((coord.x+.5)*42.,h));
-      float border=smoothstep(-.18,.3,h);
-      vec3 leg=tone*(.61+.15*max(0.,N.y));
-      c=mix(leg*(.83-.34*pow(max(0.,1.-abs(dot(N,V))),1.18)),leg*(.19+.57*detail),border);
-      c*=1.-.54*exp(-abs(h-.44)*4.);
-      c*=1.-.39*smoothstep(67.,71.,y);
-      c=mix(c,suit*.66,smoothstep(69.46,71.,y));
-      shine=.044;hardness=30.;
+      c=hosiery(tone,suit,gold,y,clamp(abs(dot(N,V)),0.,1.));
+      shine=.035;hardness=33.;
     }else if(type<4.5){
       c=mix(vec3(.048,.031,.047),suit,.24);
       vec3 r=reflect(-V,N);

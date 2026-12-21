@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { dressGuest } from './nightCast.js';
 import { createDanceScore } from '../utils/danceScore.ts';
 import { armFrames } from './danceRig.js';
 
@@ -690,7 +691,7 @@ export function dancerPose(rig, id, beat, energy, accent = 0,
   }
   return move?.jump ?? 0;
 }
-export function performer(id, uniforms, { sharedGeometry, roof, role, seat, spot } = {}) {
+export function performer(id, uniforms, { sharedGeometry, roof, role, seat, spot, look, activity } = {}) {
   const rig = Array.from({ length: 16 }, () => new M());
   const digitRig = roof ? undefined : Array.from({ length: 20 }, () => new M());
   const material = new T.ShaderMaterial({
@@ -704,6 +705,7 @@ export function performer(id, uniforms, { sharedGeometry, roof, role, seat, spot
     },
   });
   const mesh = new T.Mesh(sharedGeometry || wardrobe(id, roof), material);
+  if (look !== undefined) dressGuest(mesh, rig, look, activity, null, (id * 3) % 4);
   const feet = [new V(), new V()];
   const centre = new V();
   const part = spot ?? { index: id, role, soloBars: roof ? 12 : 0 };
