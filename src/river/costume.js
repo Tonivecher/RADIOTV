@@ -34,6 +34,52 @@ export const costumeVertex = `
   varying vec2 coord;
   float bell(float v){return exp(-v*v);}
   ${armVolume}
+  // Approximate the collar and ribcage in the animated chest frame. Push
+  // along the authored drape so a front lock cannot flip behind a shoulder.
+  vec3 drapeHair(vec3 p, vec3 cut, float reach, float back){
+    mat3 chest=mat3(rig[3]);
+    vec3 q=(p-rig[3][3].xyz)*chest;
+    float shoulder=1.-smoothstep(1.37,1.51,q.y);
+    float width=mix(.077,.199,shoulder);
+    float depth=mix(.069,.129,shoulder);
+    vec2 radial=vec2(width,depth);
+    vec2 centre=vec2(0.,-.045);
+    vec2 outwards=normalize((cut.xz-centre)/radial+vec2(.0001,0.));
+    vec2 scaled=(q.xz-centre)/radial;
+    float along=dot(scaled,outwards);
+    vec2 aside=scaled-outwards*along;
+    float hull=sqrt(max(.0,1.04-dot(aside,aside)));
+    float gap=hull-along;
+    float contact=smoothstep(-.01,.35,gap)*gap;
+    vec3 radialPush=vec3(outwards.x*width,0.,outwards.y*depth)*contact;
+    // The back is broad and flatter than the neck's radial cross section.
+    // Clear the nape first, so the curtain cannot disappear above its ends.
+    float backDepth=mix(.108,.158,1.-smoothstep(1.385,1.52,q.y))
+                    -.021*smoothstep(.083,.184,abs(q.x));
+    float intoBack=q.z+backDepth;
+    float backPush=.5*(intoBack+sqrt(intoBack*intoBack+.00011));
+    return p+chest*mix(radialPush,vec3(0.,0.,-backPush),back)*reach;
+  }
+  // Move the entire lower sweep around the shoulder from a shared guide.
+  // A contact computed separately at each vertex can fold the tip back.
+  vec3 shoulderDrape(float side, float lengthBias, vec3 lag){
+    mat3 chest=mat3(rig[3]);
+    vec3 shoulder=(rig[side>0.?11:24]*vec4(side*.1721,1.38,-.0605,1.)).xyz;
+    vec4 guide=vec4(side*.132,1.391+lengthBias*.73,-.125,1.);
+    vec3 posed=mix((rig[5]*guide).xyz,(rig[3]*guide).xyz,.245)+lag*.54;
+    vec3 radii=vec3(.118,.087,.120);
+    vec3 q=((posed-shoulder)*chest)/radii;
+    vec3 route=vec3(0.,.37,-.929);
+    float along=dot(q,route);
+    vec3 across=q-route*along;
+    float span=dot(across,across);
+    float edge=sqrt(max(.07,1.18-span));
+    float gap=edge-along;
+    float contact=.5*(gap+sqrt(gap*gap+.018));
+    float weight=1.-smoothstep(.46,1.27,span);
+    float reach=contact*inversesqrt(1.+contact*contact*.36);
+    return chest*(route*radii)*(reach*weight);
+  }
   void main(){
     mat4 skin=rig[int(joints.x)]*weights.x+rig[int(joints.y)]*weights.y+
               rig[int(joints.z)]*weights.z+rig[int(joints.w)]*weights.w;
@@ -44,7 +90,16 @@ export const costumeVertex = `
     vec3 cut=rest;
     float phase=motion.x;
     float strength=.45+.55*motion.y;
-    float loose=0.;
+    bool locks=surface==5.||surface==7.;
+    float along=coord.y;
+    float lockId=floor(coord.x*256.);
+    // Packed lock ranges include matching coarse locks and their flyaways.
+    // The asymmetric cut has a side curtain swept behind the neck.
+    bool swept=(lockId>=11.&&lockId<=21.)||(lockId>=76.&&lockId<=99.)||
+               (lockId>=171.&&lockId<=181.);
+    bool backCurtain=(lockId>=35.&&lockId<=51.)||lockId>=196.;
+    bool shortFlyaways=lockId>=100.&&lockId<=158.;
+    float lengthBias=0.;
     if(surface==1.){
       // Work in the neutral head's centimetre coordinates. The albedo
       // follows the same vertices as the cheeks, eyelids and jaw.
@@ -80,11 +135,11 @@ export const costumeVertex = `
       cut.x+=side*(.0032*corner*smile+.0013*cheek*mouth.w);
       cut.z+=cheek*(.0011+.0016*mouth.w)+.0027*pursed*lips-.28*drop;
       cut.x*=1.-.137*pursed*lips;
-    }else if(surface==5.||surface>=7.){
+    }else if(locks||surface==8.){
       // The waves, fine strands and scalp share the same parting and roots.
       float side=sign(rest.x);
       float part=smoothstep(1.59,1.75,rest.y);
-      float lengthBias=.024+.036*sin(portrait*1.41);
+      lengthBias=.024+.036*sin(portrait*1.41);
       float curl=.005;
       if(portrait==1.){lengthBias=-.039;curl=.012;}
       if(portrait==2.){lengthBias=.116;curl=.004;}
@@ -99,13 +154,21 @@ export const costumeVertex = `
         cut.z-=.0061*roots;
         cut.y+=.0013*sin(coord.x*101.)*roots;
       }else{
-        loose=1.-smoothstep(1.245,1.674,rest.y);
+        float loose=1.-smoothstep(1.245,1.674,rest.y);
         float wave=(1.74-rest.y)*(28.+portrait*2.)+.5*side+portrait;
         cut.x+=loose*curl*sin(wave);
         cut.z+=loose*curl*cos(wave);
         cut.y+=loose*lengthBias;
         if(portrait==2.||portrait==4.)cut.z-=loose*smoothstep(.028,.12,rest.z)*.021;
         cut.z+=smoothstep(.03,.07,rest.z)*.035*loose;
+        if(swept){
+          // Relax the baked upturn between the nape and the ends.
+          float drape=smoothstep(.58,.78,along);
+          cut.y=mix(cut.y,1.441-.38*(along-.62)+loose*lengthBias,
+                    .72*drape*(1.-.62*smoothstep(.88,1.,along)));
+          cut.y-=.017*smoothstep(.82,1.,along)*(.45+.55*sin(lockId*3.71));
+          cut.z=mix(cut.z,-.043-.125*smoothstep(.55,.93,along),.55*drape);
+        }
         cut.x+=side*.009*smoothstep(1.52,1.59,rest.y)*(1.-smoothstep(1.615,1.68,rest.y));
         if(portrait==1.||portrait==4.||portrait==6.){cut.x=-cut.x;n.x=-n.x;}
       }
@@ -118,29 +181,46 @@ export const costumeVertex = `
       cut.x+=hem*(.004+.052*flare)*sin(phase*.5-.92);
       cut.y+=hem*((portrait==3.||portrait==6.)?.144*cut.x:-.008+.01*cos(portrait));
     }
+    if(locks){
+      // Follow the head down past the ears. Spread the transfer into the
+      // chest over the length of the lock, across each whole cross section.
+      float front=smoothstep(-.045,.085,rest.z);
+      float chestFollow=mix(.36,portrait==2.?.25:.43,front);
+      float drape=(1.-smoothstep(1.26,1.57,rest.y))*smoothstep(.32,.68,along)*chestFollow;
+      skin=rig[5]*(1.-drape)+rig[3]*drape;
+    }
     vec3 p=(skin*vec4(cut,1.)).xyz;
     float bend=motion.z*.013+strength*.008*cos(phase-.33);
-    p.y-=bend*smoothstep(.19,.89,rest.y);
-    p.z+=bend*1.1*exp(-pow(abs(rest.y-.47)*7.,2.));
-    if(loose>0.){
-      // A section belongs to the front or back curtain. Blend through the
-      // parting. Vary flexibility per lock without detaching its roots.
-      float lockId=floor(coord.x*256.);
-      float flex=sin(lockId*19.17+portrait);
-      float right=smoothstep(-.044,.044,cut.x);
-      float front=smoothstep(-.112,.033,rest.z);
+    if(locks){
+      float right=smoothstep(-.105,.105,cut.x);
+      float front=smoothstep(-.144,.097,rest.z);
       vec3 mid=mix(mix(hairMid[0],hairMid[1],right),mix(hairMid[2],hairMid[3],right),front);
       vec3 tip=mix(mix(hairEnd[0],hairEnd[1],right),mix(hairEnd[2],hairEnd[3],right),front);
-      float free=1.-smoothstep(1.39,1.591,rest.y);
-      float tail=1.-smoothstep(1.235,1.46+.025*flex,rest.y);
-      vec3 sway=mix(mid,tip,tail);
-      sway*=free*(1.+.19*flex+.24*step(6.5,surface))*(portrait==4.?.76:1.);
-      // The shoulders stop the front locks from cutting through the chest.
-      sway.z=mix(sway.z,max(-.009,sway.z),front);
-      sway.y=sway.y*.37+dot(sway.xz,sway.xz)*1.31;
-      sway.x+=free*tail*.13*sin(8.*coord.y+flex*3.)*length(tip-mid);
+      float reach=smoothstep(.3,.56,along)*(1.-smoothstep(1.27,1.582,cut.y));
+      float tail=1.-smoothstep(1.24,1.56,rest.y);
+      vec3 sway=mix(mid,tip,tail)*reach*(portrait==4.?.8:1.);
+      sway.y=sway.y*.46+dot(sway.xz,sway.xz)*1.4;
+      float contact=smoothstep(.33,.64,along)*(1.-smoothstep(1.46,1.565,cut.y));
       p+=sway;
+      if(backCurtain){
+        // Below the nape, the drape hangs down even when the head pitches
+        // far forward. Keep transverse movement from the guides.
+        float nape=(rig[5]*vec4(cut.x,1.55,-.155,1.)).y;
+        float fall=nape-.96*max(0.,1.55-cut.y);
+        float lift=p.y-fall;
+        p.y-=.40*(lift+sqrt(lift*lift+.00009))*smoothstep(.39,.8,along);
+        contact=smoothstep(.22,.54,along);
+      }
+      if(swept){
+        float side=sign(cut.x);
+        vec3 lag=mix(hairMid[0],hairMid[1],step(0.,side));
+        p+=shoulderDrape(side,lengthBias,lag)*smoothstep(.34,.81,along);
+      }else if(!shortFlyaways){
+        p=drapeHair(p,cut,contact,backCurtain?1.:0.);
+      }
     }
+    p.y-=bend*smoothstep(.19,.89,rest.y);
+    p.z+=bend*1.1*exp(-pow(abs(rest.y-.47)*7.,2.));
     if(surface==0.){
       p+=roundArm(mat3(skin),cut);
       p.z+=.003*motion.w*smoothstep(1.1,1.28,rest.y);
