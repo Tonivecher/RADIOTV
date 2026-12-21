@@ -194,6 +194,14 @@ function shipView(s, a, end, lap, aspect, pan, ambient, water, shipX, foredeck) 
     y -= 0.38 * portrait * bowClose;
     z += 1.5 * portrait * chase;
     fov += 2.6 * portrait * bowClose;
+
+    // Truck aft during the run-up to fit the filmer and rider at the
+    // close-up's existing focal length. Hold the diagonal through the roll-away.
+    const filming = portrait * smootherstep(a, 96.2, 99.2) * (1 - smootherstep(a, 102.6, 105));
+    x += 5.5 * filming;
+    y -= 0.35 * filming;
+    z -= 0.5 * filming;
+    lookX += 0.25 * filming;
   }
   const sway = shipMotion(ambient);
   const ride = Math.max(aboard, bowClose);
