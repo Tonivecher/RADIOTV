@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   getEvidenceFilePath,
+  interactiveCabinSelector,
   loadPlaywright,
   solvePow,
   writeEvidenceJson,
@@ -216,7 +217,7 @@ try {
     await pageA.locator('.drift-stage[data-render="fallback"], .drift-stage canvas.drift-world')
       .first().waitFor();
     await stage.locator('.drift-train').waitFor();
-    assert.equal(await stage.locator('.cabin-rail, .cabin-dialog, [data-car]').count(), 0);
+    assert.equal(await pageA.locator(interactiveCabinSelector).count(), 0);
     await stage.locator('.drift-form-toggle').waitFor();
     await stage.locator('.drift-menu-toggle').click();
     const sky = stage.locator('.drift-sky');

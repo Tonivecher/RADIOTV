@@ -3,6 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+// The seven glass booths and their dancers belong to the normal train scene.
+export const interactiveCabinSelector = [
+  '.cabin-rail', '.cabin-dialog', '.cabin-teaser', '.drift-cabin', '.train-markers-field',
+  '.orbital-callout', '[data-car]', '[data-cabin]', 'a[href^="/go/"]',
+].join(', ');
+
 /**
  * Resolves Playwright either from `PLAYWRIGHT_MODULE_PATH` (file or package dir)
  * or from standard ESM module resolution (`import('playwright')`).
