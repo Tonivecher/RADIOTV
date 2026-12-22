@@ -203,27 +203,21 @@ export function partyMotion(bind) {
       }
       end.copy(origin);
     }
-    // Keep the bases and tips of all five fingers attached as the palm turns.
-    delta.copy(rig[wrist]).invert();
     from.subVectors(rest[wrist + 3], rest[wrist]).normalize();
     q.setFromUnitVectors(from, to.set(handX, handY, handZ).normalize());
     if (blend < 1) q.slerp(originalArm[2], 1 - blend);
     place(rig[wrist], wrist, end, q);
-    delta.premultiply(rig[wrist]);
-    for (let j = wrist + 1; j <= wrist + 5; j++) rig[j].premultiply(delta);
-    const tips = side === 1 ? 32 : 37;
-    for (let j = tips; j < tips + 5; j++) rig[j].premultiply(delta);
   }
 
+  const loungeTorso = [1, 2, 3, 4, 5, 10, 11, 12, 13, 23, 24, 25, 26];
   function lean(rig, x, y, z) {
     at(rig, 0, pivot);
     q.setFromEuler(euler.set(x, y, z, 'YXZ'));
     offset.copy(pivot).applyQuaternion(q).negate().add(pivot);
-    m.makeRotationFromQuaternion(q).setPosition(offset);
-    for (let j = 1; j < 42; j++) {
-      if (j === 6 || j === 19) j += 4;
-      rig[j].premultiply(m);
-    }
+    // Lounge guests start in one rest frame. Pose their fingers only
+    // after the free wrist and the glass have reached their targets.
+    m.makeRotationFromQuaternion(q).setPosition(offset).multiply(rig[0]);
+    for (const j of loungeTorso) rig[j].copy(m);
   }
 
   // The upper-body pass also accepts an unmodified take with captured
@@ -247,26 +241,35 @@ export function partyMotion(bind) {
       const height = 1.26 + 0.08 * cos(arc);
       goal.set(x / mesh.scale.x, height / mesh.scale.y, (p.gap / 2 - 0.095) / mesh.scale.z);
       pole.set(p.hand * 0.41, -1, 0);
+      // Only a meeting carries an articulated take through the wrist turn.
+      const wrist = p.hand === 1 ? 13 : 26, tips = p.hand === 1 ? 32 : 37;
+      delta.copy(rig[wrist]).invert();
       arm(rig, p.hand, 0, p.reply ? 0.19 : -0.19, 1, p.touch);
+      delta.premultiply(rig[wrist]);
+      for (let j = wrist + 1; j <= wrist + 5; j++) rig[j].premultiply(delta);
+      for (let j = tips; j < tips + 5; j++) rig[j].premultiply(delta);
     }
     softenRoll(rig);
   }
 
   // Curl each finger around the glass. The thumb opposes the other four.
+  const glassGrips = [1, -1].map(side => {
+    const axis = new Vector3(0, side, 0);
+    const bend = angle => new Quaternion().setFromAxisAngle(axis, angle);
+    return Array.from({ length: 5 }, (_, j) =>
+      [bend(j === 0 ? 0.34 : -0.24 - 0.05 * j), bend(j === 0 ? 0.34 : -0.83)]);
+  });
   function grip(rig, side) {
     const wrist = side === 1 ? 13 : 26,
-      tip = side === 1 ? 32 : 37;
+      tip = side === 1 ? 32 : 37,
+      bends = glassGrips[side === 1 ? 0 : 1];
+    rotation.setFromRotationMatrix(rig[wrist]);
     for (let j = 0; j < 5; j++) {
       const root = wrist + 1 + j;
-      for (let k = 0; k < 2; k++) {
-        const bone = k === 0 ? root : tip + j;
-        const parent = k === 0 ? wrist : root;
-        pivot.copy(rest[bone]).applyMatrix4(rig[parent]);
-        const angle = j === 0 ? 0.34 : k === 0 ? -0.24 - 0.05 * j : -0.83;
-        rotation.setFromAxisAngle(to.set(0, side, 0), angle);
-        q.setFromRotationMatrix(rig[parent]).premultiply(rotation);
-        place(rig[bone], bone, pivot, q);
-      }
+      pivot.copy(rest[root]).applyMatrix4(rig[wrist]);
+      place(rig[root], root, pivot, q.copy(rotation).premultiply(bends[j][0]));
+      pivot.copy(rest[tip + j]).applyMatrix4(rig[root]);
+      place(rig[tip + j], tip + j, pivot, q.setFromRotationMatrix(rig[root]).premultiply(bends[j][1]));
     }
   }
   const cup = new Vector3(),
@@ -286,17 +289,20 @@ export function partyMotion(bind) {
     // Start the conversation from an upright stance. The hip pivot sits
     // above the cushion, with the feet hanging over the edge of the seat.
     const height = seat ? 0.724 / mesh.scale.y - rest[0].y : 0;
-    for (const bone of rig) bone.makeTranslation(0, height, 0);
-    if (seat)
-      for (let s = 1; s >= -1; s -= 2) {
-        const i = s === 1 ? 6 : 19;
+    rig[0].makeTranslation(0, height, 0);
+    for (let s = 1; s >= -1; s -= 2) {
+      const i = s === 1 ? 6 : 19;
+      rig[i].copy(rig[0]);
+      rig[i + 1].copy(rig[0]);
+      if (seat) {
         pole.set(0.12 * s, 0.13, 1);
         goal.set(s * 0.148, 0.294 / mesh.scale.y, 0.396 + 0.027 * s * listen);
         limb(rig, i);
         offset.subVectors(end, rest[i + 2]);
         rig[i + 2].makeTranslation(offset.x, offset.y, offset.z);
-        rig[i + 3].copy(rig[i + 2]);
-      }
+      } else rig[i + 2].copy(rig[0]);
+      rig[i + 3].copy(rig[i + 2]);
+    }
     lean(
       rig,
       0.055 * listen + 0.103 * cheers + 0.084 * sip + 0.02 * nod,
@@ -325,7 +331,16 @@ export function partyMotion(bind) {
       0.178 + 0.146 * chat + 0.036 * talk
     );
     pole.set(-hand, -0.78, -0.31);
+    const wrist = hand === 1 ? 26 : 13, tips = hand === 1 ? 37 : 32;
+    delta.copy(rig[wrist]).invert();
     arm(rig, -hand, -hand * 0.36, -0.85 + 1.43 * chat, 0.68);
+    // Apply the original wrist delta once to the shared rest transform
+    // to preserve the same multiplication order for all ten joints.
+    delta.premultiply(rig[wrist]).multiply(rig[1]);
+    for (let j = 0; j < 5; j++) {
+      rig[wrist + 1 + j].copy(delta);
+      rig[tips + j].copy(delta);
+    }
 
     // Both glasses meet at the same point in ship space. Only the straw
     // goes to the lips. The wrist follows it, never the other way round.

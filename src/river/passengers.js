@@ -80,6 +80,21 @@ export function passengers(parent, light) {
   const finger = new T.Matrix4(), open = new T.Quaternion(), closedFinger = new T.Quaternion();
   const relaxed = new T.Vector3(), relaxedScale = new T.Vector3(1, 1, 1);
 
+  function poseHand(digits, curl, first, wrist, amount) {
+    for (let i = first; i < first + 10; i++) {
+      let shape = curl[i];
+      if (amount > 0) {
+        // Recover the finger's hinge translation while opening the
+        // joint, then parent it back onto the animated wrist.
+        closedFinger.setFromRotationMatrix(shape);
+        open.identity().slerp(closedFinger, 1 - amount);
+        relaxed.setFromMatrixPosition(shape).multiplyScalar(1 - amount);
+        shape = finger.compose(relaxed, open, relaxedScale);
+      }
+      digits[i].multiplyMatrices(wrist, shape);
+    }
+  }
+
   return {
     update(time, cameraX, cameraY, cameraZ, inView, radio, outfits) {
       if (closed) return;
@@ -129,20 +144,13 @@ export function passengers(parent, light) {
           phone.update(wrist);
           grip(digits, wrist, state.phonePressure);
         }
-        for (let i = 0; i < (phone ? 10 : digits.length); i++) {
-          const side = i < 10 ? -1 : 1;
-          const amount = (social && Math.abs(state.wristRelease) > Math.abs(state.hand)
-            ? state.wristRelease : state.hand) * side > 0 ? state.open : 0;
-          let shape = curl[i];
-          if (amount > 0) {
-            // Recover the finger's hinge translation while opening the
-            // joint, then parent it back onto the animated wrist.
-            closedFinger.setFromRotationMatrix(shape);
-            open.identity().slerp(closedFinger, 1 - amount);
-            relaxed.setFromMatrixPosition(shape).multiplyScalar(1 - amount);
-            shape = finger.compose(relaxed, open, relaxedScale);
-          }
-          digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], shape);
+        // The costume skins its own fingers from the wrists. Only the
+        // procedural material reads digitRig, including while assets load.
+        if (mesh.material.visible) {
+          const hand = social && Math.abs(state.wristRelease) > Math.abs(state.hand)
+            ? state.wristRelease : state.hand;
+          poseHand(digits, curl, 0, actor.rig[6], hand < 0 ? state.open : 0);
+          if (!phone) poseHand(digits, curl, 10, actor.rig[12], hand > 0 ? state.open : 0);
         }
         shadows.cast(actor, person, distance);
       }

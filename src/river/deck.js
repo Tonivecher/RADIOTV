@@ -7,6 +7,7 @@ import { crowdResponse, djMark, setTime } from './djSet.js';
 import { smokingGesture } from './gesture.js';
 import { partyMotion } from './partyMotion.js';
 import { partyEffects } from './partyEffects.js';
+import { flushShadowInstances } from './shadowInstances.js';
 import { floor } from './linerModel.js';
 import { armVolume } from './costume.js';
 import { guestThoughts } from './guestThoughts.js';
@@ -572,6 +573,9 @@ const limbs = [
   [24, 25, 0.061],
   [25, 26, 0.05],
 ];
+const contactJoints = [0, 9, 22];
+const projectedJoints = [...new Set([...contactJoints, ...limbs.flatMap(([a, b]) => [a, b])])];
+
 export function deckShadows(count) {
   const geometry = new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   // Two light sources overlap at twilight. Hip occlusion and both soles
@@ -624,7 +628,8 @@ export function deckShadows(count) {
     m = new T.Matrix4(),
     ax = new T.Vector3(),
     az = new T.Vector3();
-  const points = Array.from({ length: 27 }, () => new T.Vector3());
+  const points = [];
+  for (const j of projectedJoints) points[j] = new T.Vector3();
   let cursor = 0,
     sunlight = 0,
     lamps = 0;
@@ -693,8 +698,12 @@ export function deckShadows(count) {
     const { x, z } = mesh.position;
     stage.set(-16.08 - x, 8.886 - y, T.MathUtils.clamp(0.62 * z, -3.6, 3.6) - z).normalize();
     stageKey.value.copy(stage).applyQuaternion(rotation);
+    // The shaders still need stageKey when neither light projects a body.
+    // Hip occlusion and heel/toe contacts are independent of both lights.
+    const stageStrength = y < 8 ? 0.19 * lamps : 0;
+    const joints = sunlight > 0 || stageStrength > 0 ? projectedJoints : contactJoints;
     mesh.updateMatrix();
-    for (let j = 0; j < points.length; j++) {
+    for (const j of joints) {
       points[j]
         .fromArray(bind, j * 3)
         .multiplyScalar(0.0001)
@@ -715,17 +724,15 @@ export function deckShadows(count) {
       segment(heel.x, heel.z, toe.x, toe.z, y, width, contact(heel.y - y), contact(toe.y - y));
     }
     project(sun, sunlight, y);
-    if (y < 8) project(stage, 0.19 * lamps, y);
+    project(stage, stageStrength, y);
   }
   return {
     mesh: shadow,
     begin,
     cast,
     flush() {
-      shadow.count = cursor;
+      flushShadowInstances(shadow, profile, cursor);
       cursor = 0;
-      profile.needsUpdate = true;
-      shadow.instanceMatrix.needsUpdate = true;
     },
     dispose() {
       shadow.dispose();

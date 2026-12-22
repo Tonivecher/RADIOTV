@@ -3,6 +3,7 @@ import { stair } from './passengerRoutes.js';
 import { shoeHeel, shoeToe, soleY } from './passengerSole.js';
 import { linerPerimeter } from './shipWater.js';
 import { parkRim } from './skateTerrain.js';
+import { flushShadowInstances } from './shadowInstances.js';
 
 const { smoothstep } = T.MathUtils;
 const deck = 0, landing = 5, tread = 6;
@@ -361,13 +362,16 @@ export function passengerShadows(parent, root, light, people) {
       const { x, y, z } = figure.position;
       const direct = Number(style.x > .0001);
       const scale = person.scale;
+      const pad = .29*scale/key.y;
       bounds.set(Infinity, Infinity, -Infinity, -Infinity);
       const first = row * stride * 4;
       for (let i = 0; i < nodes.length; i++) {
-        const [joint, a = 0, b = 0, c = 0] = nodes[i];
-        point.set(a,b,c).applyMatrix4(rig[joint]).multiplyScalar(scale).applyQuaternion(figure.quaternion);
+        const node = nodes[i], bone = rig[node[0]];
+        if (node.length === 1) point.setFromMatrixPosition(bone);
+        else point.fromArray(node, 1).applyMatrix4(bone);
+        point.multiplyScalar(scale).applyQuaternion(figure.quaternion);
         point.toArray(samples, first + i * 4);
-        if (direct > 0) include(bounds, point.x+point.y*dx, point.z+point.y*dz, .29*scale/key.y);
+        if (direct > 0) include(bounds, point.x+point.y*dx, point.z+point.y*dz, pad);
       }
       const info = first + nodes.length * 4;
       samples[info] = x;
@@ -385,11 +389,12 @@ export function passengerShadows(parent, root, light, people) {
         place(landing, stair.landingY, direct * (1 - smoothstep(y-stair.landingY,.18,.67)),
           -40.5205, -32.8935, -7, 7);
         for (let j = 0; j < stair.count; j++) {
+          const edge = stairStart+j*stair.run;
+          const min = Math.max(x-limit,edge), max = Math.min(x+limit,edge+stair.run,stair.bridgeStart);
+          if (max <= min) continue;
           const height = stair.firstY + j*stair.rise + .026;
           const weight = direct * (1 - smoothstep(Math.abs(height-y), .15, .57));
-          const edge = stairStart+j*stair.run;
-          place(tread+j, height, weight, Math.max(x-limit,edge),
-            Math.min(x+limit,edge+stair.run,stair.bridgeStart), side-1.09,side+1.09);
+          place(tread+j, height, weight, min, max, side-1.09,side+1.09);
         }
       } else {
         const [min, max, width] = edges[level];
@@ -398,9 +403,8 @@ export function passengerShadows(parent, root, light, people) {
       if (cursor > start) row++;
     },
     flush() {
-      mesh.count = cursor;
-      if (!cursor) return;
-      mesh.instanceMatrix.needsUpdate = receivers.needsUpdate = poses.needsUpdate = true;
+      flushShadowInstances(mesh, receivers, cursor);
+      if (cursor) poses.needsUpdate = true;
     },
     dispose() {
       mesh.removeFromParent();

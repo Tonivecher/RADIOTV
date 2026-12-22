@@ -10,7 +10,14 @@ export function passengerFit(bind) {
   const links = [];
   const up = new Vector3(0, 1, 0);
   function attach(first, last, source, matrix) {
-    links.push({ first, last, source, matrix });
+    // The clavicles share the torso transform, and fingertip indices
+    // are stored separately from the other bones of each hand.
+    let link = links.find(l => l.source === source && l.matrix === matrix);
+    if (!link) {
+      link = { source, matrix, joints: [] };
+      links.push(link);
+    }
+    for (let i = first; i <= last; i++) link.joints.push(i);
   }
   function align(at, to, length) {
     const axis = to.clone().sub(at);
@@ -46,9 +53,9 @@ export function passengerFit(bind) {
     attach(32 + 5 * side, 36 + 5 * side, target + 2, hand);
   }
   return (source, rig) => {
-    for (const link of links) {
-      rig[link.first].multiplyMatrices(source[link.source], link.matrix);
-      for (let i = link.first + 1; i <= link.last; i++) rig[i].copy(rig[link.first]);
+    for (const { source: from, matrix, joints } of links) {
+      const joint = rig[joints[0]].multiplyMatrices(source[from], matrix);
+      for (let i = 1; i < joints.length; i++) rig[joints[i]].copy(joint);
     }
   };
 }
