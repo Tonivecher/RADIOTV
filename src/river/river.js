@@ -206,7 +206,7 @@ const fragmentShader = `
     vec3 a=layer(st/vec2(168.,93.)+time*vec2(-.0021,.0026));
     vec3 b=layer((st+vec2(st.y,-st.x)*.22)/vec2(76.,33.)-time*vec2(.004,.0064)+a.xy*.004);
     vec3 c=layer((st+vec2(-st.y,st.x)*.31)/vec2(39.,16.)+time*vec2(.008,-.013)+b.xy*.002);
-    vec3 f=layer(st/vec2(17.,8.4)-time*vec2(.01,-.029)+b.xy*.005);
+    vec4 f=texture2D(ripples,st/vec2(17.,8.4)-time*vec2(.01,-.029)+b.xy*.005)*2.-1.;
     vec2 waves=(.56*a.xy+.79*b.xy+.67*c.xy+.52*f.xy)*vec2(.59,1.);
     vec2 ripple=waves*axes-gradient*12.;
     float spray=0.;
@@ -318,9 +318,16 @@ const fragmentShader = `
     vec3 mirror=.54*texture2D(planar,uv).rgb+
        .23*(texture2D(planar,uv+delta).rgb+texture2D(planar,uv-delta).rgb);
 
-    vec3 haloA=texture2D(planar,uv+delta*3.1).rgb;
-    vec3 haloB=texture2D(planar,uv-delta*3.1).rgb;
-    mirror+=max(vec3(0.),max(haloA,haloB)-mirror-.09)*(.055+.092*night);
+    // Keep the three silhouette taps everywhere. Only the wide glow fades
+    // on distant sunlit water. At night the key light points at the moon.
+    float highSun=smoothstep(.085,.225,sun.y*(1.-night));
+    float glow=1.-highSun*smoothstep(68.,124.,d);
+    if(glow>0.){
+      // The mirror has no mip chain. Avoid implicit derivatives in the branch.
+      vec3 haloA=textureLod(planar,uv+delta*3.1,0.).rgb;
+      vec3 haloB=textureLod(planar,uv-delta*3.1,0.).rgb;
+      mirror+=max(vec3(0.),max(haloA,haloB)-mirror-.09)*(.055+.092*night)*glow;
+    }
     float sky=clamp(dot(N,V),0.,1.);
     float fresnel=.035+.965*pow(1.-sky,4.7);
     vec3 deep=mix(vec3(.047,.132,.155),vec3(.023,.055,.093),night)+.076*zenith;

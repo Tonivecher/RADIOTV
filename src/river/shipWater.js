@@ -80,6 +80,13 @@ const bounds = waterlines.map((points) => {
   const beam = Math.max(...points.map(p => Math.abs(p[1])));
   return [Math.min(...xs), Math.max(...xs), beam];
 });
+// The outgoing crest peels off along the supporting line z + spread*x = c.
+// Find its tangent on each model, including the liner's long, rounded bow.
+const shoulders = waterlines.map((points, i) => {
+  const spread = [0.24, 0.29, 0.17][i];
+  const [x, z] = points.reduce((a, b) => b[1] + spread * b[0] > a[1] + spread * a[0] ? b : a);
+  return [x, z, spread];
+});
 const margin = 7;
 
 export function shipContourTexture() {
@@ -133,6 +140,7 @@ export const shipSurface = `
   uniform sampler2D shipContours;
   const vec3 hullBounds[3]=vec3[3](${bounds.map(b => `vec3(${b.map(glsl)})`)});
   const vec4 hullProfiles[3]=vec4[3](${profiles.map(b => `vec4(${b.map(glsl)})`)});
+  const vec3 hullShoulders[3]=vec3[3](${shoulders.map(b => `vec3(${b.map(glsl)})`)});
   vec2 shipLocal(vec2 p,vec4 hull){
     return (p-hull.xy)*hull.z;
   }
@@ -154,7 +162,7 @@ export const shipSurface = `
     return max(shoulder,.26*smoothstep(hull.x-1.,hull.x+4.,q.x))*
       (1.-.79*max(0.,-contour.y));
   }
-  vec2 bowWave(vec2 q,vec3 contour,vec3 hull,vec4 profile){
+  vec4 bowWave(vec2 q,vec3 contour,vec3 hull,vec4 profile){
     float d=contour.x;
     float pressure=bowPressure(q,contour,hull,profile);
     float phase=q.x*.8+q.y*.94-time*2.7;
@@ -165,7 +173,22 @@ export const shipSurface = `
     float crest=exp(-.65*u*u), trough=.31*exp(-.68*v*v);
     float strength=profile.y*pressure;
     float fade=1.-smoothstep(4.,6.,d);
-    return strength*fade*vec2(crest-trough,-1.3*u*crest/width+1.36*v*trough/1.53);
+    vec2 wave=strength*fade*vec2(crest-trough,-1.3*u*crest/width+1.36*v*trough/1.53);
+    return vec4(wave,u,pressure);
+  }
+  // One widening crest with a hollow on either side. Both height and
+  // transverse slope reach zero at the edges, with no repeating wave train.
+  vec2 shoulderWave(vec2 q,vec3 shoulder,vec3 hull,vec4 profile){
+    float run=shoulder.x-q.x;
+    float reach=shoulder.x-hull.x+5.*profile.x;
+    if(run<=0. || run>=reach)return vec2(0.);
+    float width=3.65+.045*run;
+    float u=(abs(q.y)-shoulder.y-.56-shoulder.z*run)/width;
+    float r=u*u;
+    if(r>=1.)return vec2(0.);
+    float rise=smoothstep(0.,6.,run)*(1.-smoothstep(.16*reach,reach,run));
+    float w=1.-r;
+    return .72*profile.y*rise*w*w*vec2((1.-9.*r)*w,(72.*r-24.)*u/width);
   }
   float shipLift(vec2 p,float d){
     if(d>=115.)return 0.;
@@ -174,7 +197,9 @@ export const shipSurface = `
       vec4 ship=ships[i];
       vec2 q=shipLocal(p,ship);
       vec3 hull=hullBounds[i];
-      if(ship.z!=0. && nearHull(q,hull)){
+      if(ship.z==0.)continue;
+      height+=shoulderWave(q,hullShoulders[i],hull,hullProfiles[i]).x;
+      if(nearHull(q,hull)){
         vec3 contour=hullContour(q,hull,i);
         height+=bowWave(q,contour,hull,hullProfiles[i]).x;
       }
@@ -184,7 +209,7 @@ export const shipSurface = `
 `;
 
 export const shipWash = `
-  void shipWater(vec2 p,float d,vec3 fine,vec3 broad,
+  void shipWater(vec2 p,float d,vec4 fine,vec3 broad,
       inout vec2 ripple,out float shade,out float foam,out float churn){
     shade=foam=churn=0.;
     float view=1.-smoothstep(140.,440.,d);
@@ -196,19 +221,27 @@ export const shipWash = `
       float aft=hull.x-q.x;
       float cross=abs(q.y);
       if(ship.z==0. || view<=0. || q.x>hull.y+7. || aft>151. || cross>49.)continue;
+      vec3 shoulder=hullShoulders[i];
+      vec2 wing=shoulderWave(q,shoulder,hull,profile);
+      ripple-=vec2(shoulder.z,sign(q.y))*wing.y*9.*ship.z*view;
+      // Break the raised face into short streaks using the passing river
+      // texture. Leave the troughs clear so they still reflect the hull.
+      float ridge=max(0.,wing.x)*view/profile.y;
+      float flecks=smoothstep(-.12,.52,1.05*broad.z+.73*fine.z+.27*fine.a);
+      foam+=ridge*profile.w*flecks*.67;
+      churn+=ridge*(.19+.23*flecks);
       if(nearHull(q,hull)){
         vec3 contour=hullContour(q,hull,i);
-        float edge=contour.x, side=bowPressure(q,contour,hull,profile);
-        float variation=sin(q.x*.68+q.y*1.2-time*2.4+broad.z*2.7);
-        vec2 bow=bowWave(q,contour,hull,profile);
+        vec4 bow=bowWave(q,contour,hull,profile);
+        float edge=contour.x, side=bow.w;
+        float variation=sin(q.x*.68+q.y*1.2+time*(.68*profile.x)+broad.z*2.7);
         float flow=exp(-1.06*abs(edge-2.1-.27*broad.z))*sin(edge*3.4+q.x*.47-time*2.05);
         ripple-=contour.yz*(bow.y*9.+.47*flow*side)*ship.z*view;
-        shade+=.29*(1.-smoothstep(-.2,1.4,edge))*view;
-        float scatter=smoothstep(-.22,.39,1.2*fine.z+.68*broad.z+.19*variation);
-        float crest=.35+.44*side+.39*broad.z+.12*variation;
-        float wash=1.-smoothstep(.08,.99+side*.51,abs(edge-crest-.35*fine.z));
-        foam+=wash*(.19+.81*scatter)*profile.w*(.16+.75*side)*view;
-        churn+=view*side*(.39*wash+.18*max(0.,flow));
+        shade+=.34*(1.-smoothstep(-.1,1.24,edge+.14*broad.z))*view;
+        float scatter=smoothstep(-.09,.48,.89*fine.z+.76*broad.z+.25*variation+.32*fine.a);
+        float wash=1.-smoothstep(.06,.94,abs(bow.z-.29*broad.z-.22*fine.z));
+        foam+=wash*scatter*profile.w*(.17+.78*side)*view;
+        churn+=view*side*(wash*(.21+.24*scatter)+.18*max(0.,flow));
       }
       if(aft< -1. || cross>hull.z+max(0.,aft)*.25+6.)continue;
       float age=max(0.,aft)/profile.x;
@@ -227,12 +260,15 @@ export const shipWash = `
       // The x frequencies complete a whole number of periods in 3200 m.
       // The ship moves past the froth it leaves in the river.
       float stream=p.x*ship.z;
-      vec2 uv=vec2(stream*.1475+time*.041,lateral*.192+float(i)*.27);
-      float cells=layer(uv).z;
-      float patches=layer(vec2(stream*.02375-time*.018,lateral*.078)+vec2(.17,time*.013)).z;
-      float coverage=smoothstep(-.34,.29,patches+.3*broad.z);
-      float grains=texture2D(ripples,vec2(stream*.0625+time*.034,lateral*.094)).a;
-      float flakes=smoothstep(.035,.46,.74*cells+.43*fine.z+.86*(grains-.5));
+      // Only the envelope meanders with age. Stretching the grains with
+      // the full drift would turn the bubbles into long unbroken ribbons.
+      float shear=q.y+.16*drift;
+      vec3 patches=layer(vec2(stream*.010625-time*.008,shear*.037)+vec2(.17,time*.013));
+      vec2 uv=vec2(stream*.0875+time*.026,shear*.17+float(i)*.27);
+      float cells=layer(uv+.007*patches.xy).z;
+      float coverage=smoothstep(-.27,.33,patches.z+.32*broad.z);
+      float grains=texture2D(ripples,vec2(stream*.0625+time*.034,q.y*.094)).a;
+      float flakes=smoothstep(-.01,.44,.7*cells+.35*fine.z+.18*patches.z+.79*(grains-.5));
       float bubbles=born*life*view*envelope;
       float fresh=1.-smoothstep(3.,16.,aft);
       float aeration=i==1?.87+.29*fresh:.77;
@@ -241,7 +277,7 @@ export const shipWash = `
       float fan=cross-(hull.z*.68+max(0.,aft)*.195)-drift*.55;
       float train=exp(-abs(fan)/(.99+max(0.,aft)*.029))*sin(fan*2.2+aft*.415-time*1.28);
       ripple+=view*born*life*(vec2(-.30,sign(q.y))*train*.47+
-        bubbles*vec2(cells*.29,patches*.43))*ship.z;
+        bubbles*vec2(cells*.29,patches.z*.43))*ship.z;
     }
   }
 `;
