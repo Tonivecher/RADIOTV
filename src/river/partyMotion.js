@@ -2,6 +2,7 @@ import { Euler, Matrix4, Quaternion, Vector3, MathUtils } from 'three';
 import { forearmRoll } from './gesture.js';
 import { createDanceScore } from '../utils/danceScore.ts';
 import { danceRig } from './danceRig.js';
+import { meetingPose } from './encounters.js';
 
 const { euclideanModulo } = MathUtils;
 const { sin, cos, PI } = Math;
@@ -62,6 +63,7 @@ function floorStep(pose, spot, beat, energy) {
   pose.capture = 0.23 + 0.09 * wave;
   pose.hipClearance = 0.29;
   pose.glance = 0;
+  pose.attention = 0;
 }
 
 // A glance precedes the shoulder turn. The neighbour answers with a
@@ -103,10 +105,12 @@ export function createFloorScore() {
     const next = after(beat + 0.36, spot, energy, accent, hz);
     for (let side = 0; side < 2; side++) {
       const hand = pose.arms[side];
+      hand.wrist = pose.wrist;
       for (const key of armAngles)
         hand[key] = 0.44 * hand[key] + 0.28 * (previous.arms[side][key] + next.arms[side][key]);
     }
     exchange(pose, spot, beat);
+    meetingPose(pose, spot, beat, energy);
     return pose;
   };
 }
@@ -170,14 +174,26 @@ export function partyMotion(bind) {
     end.copy(rest[i + 2]).applyMatrix4(rig[i + 1]);
   }
 
-  function arm(rig, side, handX, handY, handZ) {
+  const originalArm = [new Quaternion(), new Quaternion(), new Quaternion()];
+  function arm(rig, side, handX, handY, handZ, blend = 1) {
     const i = side === 1 ? 11 : 24,
       wrist = i + 2;
+    if (blend < 1)
+      for (let k = 0; k < 3; k++) originalArm[k].setFromRotationMatrix(rig[i + k]);
     limb(rig, i);
+    if (blend < 1) {
+      for (let k = 0; k < 2; k++) {
+        q.setFromRotationMatrix(rig[i + k]);
+        place(rig[i + k], i + k, origin, originalArm[k].slerp(q, blend));
+        origin.copy(rest[i + k + 1]).applyMatrix4(rig[i + k]);
+      }
+      end.copy(origin);
+    }
     // Keep the bases and tips of all five fingers attached as the palm turns.
     delta.copy(rig[wrist]).invert();
     from.subVectors(rest[wrist + 3], rest[wrist]).normalize();
     q.setFromUnitVectors(from, to.set(handX, handY, handZ).normalize());
+    if (blend < 1) q.slerp(originalArm[2], 1 - blend);
     place(rig[wrist], wrist, end, q);
     delta.premultiply(rig[wrist]);
     for (let j = wrist + 1; j <= wrist + 5; j++) rig[j].premultiply(delta);
@@ -209,6 +225,17 @@ export function partyMotion(bind) {
     pose ??= original(beat, spot, energy, accent);
     mesh.position.y = spot.y + 0.008 + pose.jump;
     movement.gesture(rig, pose, beat, spot.index);
+    const p = spot.meeting;
+    if (p?.amount && p.touch > 0) {
+      // Both dancers reach for the same point in ship space with opposite
+      // hands. Keep the elbow soft as their shoulders follow the music.
+      const arc = PI * beat / 2 + p.index;
+      const x = p.hand * (0.18 + 0.05 * sin(arc));
+      const height = 1.26 + 0.08 * cos(arc);
+      goal.set(x / mesh.scale.x, height / mesh.scale.y, (p.gap / 2 - 0.095) / mesh.scale.z);
+      pole.set(p.hand * 0.41, -1, 0);
+      arm(rig, p.hand, 0, p.reply ? 0.19 : -0.19, 1, p.touch);
+    }
     softenRoll(rig);
   }
 

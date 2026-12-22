@@ -486,7 +486,7 @@ export function cruiseLiner(scene, light, invalidate) {
       uniforms.bands.value.set(radio.bass || 0, radio.mid || 0, radio.top || 0);
       uniforms.resolution.value = height;
       deck.visible = name.visible = dist < 167;
-      party.update(company, dist, radio, s.shipX - s.cameraX, lane - s.cameraZ);
+      party.update(company, dist, radio, s.shipX - s.cameraX, lane - s.cameraZ, s.voyageTime);
       walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ,
         dist < 155, radio, party.wardrobe);
       lights.update(t, dist);

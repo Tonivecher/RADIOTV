@@ -43,7 +43,7 @@ export function danceRig(bind) {
   }));
   const root = new Vector3(), pivot = new Vector3(), offset = new Vector3();
   const axis = new Vector3(), pole = new Vector3(), knee = new Vector3();
-  const q = new Quaternion(), turn = new Quaternion(), euler = new Euler();
+  const q = new Quaternion(), turn = new Quaternion(), neutral = new Quaternion(), euler = new Euler();
   const transform = new Matrix4(), delta = new Matrix4();
   const hands = danceHands(rest, place);
   function place(matrix, i, position, orientation) {
@@ -80,9 +80,20 @@ export function danceRig(bind) {
     }
     place(rig[0], 0, root, q);
     q.setFromEuler(euler.set(pose.pitch, pose.turn, pose.lean, 'YXZ'));
+    // Let the partner lead the gaze instead of carrying the old solo's
+    // downward glance or shoulder twist through a conversation.
+    if (pose.attention) {
+      turn.setFromRotationMatrix(rig[3]).invert();
+      q.multiply(turn.slerp(neutral, 1 - pose.attention));
+    }
     // Keep the rib cage balanced when the take and the new sway both
     // lean the same way. Rotate the spine as a unit about the pelvis.
     offset.copy(rest[5]).applyMatrix4(rig[5]).sub(pivot).applyQuaternion(q);
+    if (pose.attention) {
+      const pitch = Math.atan2(offset.z, offset.y);
+      q.premultiply(turn.setFromAxisAngle(across, pose.attention * (pose.pitch - pitch)));
+      offset.applyQuaternion(turn);
+    }
     const lean = Math.atan2(offset.x + pose.x * 0.36, offset.y);
     const correction = lean - 0.19 * Math.tanh(lean / 0.24);
     q.premultiply(turn.setFromAxisAngle(axis.set(0, 0, 1), correction));
@@ -97,6 +108,12 @@ export function danceRig(bind) {
       (pose.glance ?? 0) - 0.34 * pose.turn, -0.36 * pose.lean));
     offset.copy(pivot).applyQuaternion(q).negate().add(pivot);
     rig[5].premultiply(transform.makeRotationFromQuaternion(q).setPosition(offset));
+    if (pose.attention) {
+      q.setFromRotationMatrix(rig[5]);
+      turn.setFromEuler(euler.set(pose.chin + pose.nod, pose.glance + pose.turn,
+        -0.44 * pose.lean, 'YXZ'));
+      place(rig[5], 5, pivot, q.slerp(turn, pose.attention));
+    }
 
     for (let k = 0; k < 2; k++) {
       const { i, hip, ankle, a, b, thigh, shin } = legs[k];

@@ -7,7 +7,6 @@ import { danceTrack, readCompany } from './company.js';
 import { deckCostumes, guestList, readDeck } from './deck.js';
 import { passengerFit } from './passengerCostume.js';
 import { soleY } from './passengerSole.js';
-import { thoughtAt } from './guestThoughts.js';
 import { partyMotion } from './partyMotion.js';
 import { performer } from './performer.js';
 import { createDanceScore } from '../utils/danceScore.ts';
@@ -76,7 +75,7 @@ test('promenade and dance floor share one body with two lighter triangle sets', 
   }
 });
 
-test('neighbours exchange looks with a delay and the speaker changes between passes', () => {
+test('neighbours exchange looks with a delay', () => {
   const spots = guestList(), motion = partyMotion(company.bind);
   const guests = spots.filter(p => p.friend !== undefined);
   assert.equal(guests.length, 22);
@@ -94,23 +93,6 @@ test('neighbours exchange looks with a delay and the speaker changes between pas
     assert(look(other, 3) * other.glance > 0.35);
     assert.equal(look(p, 8), 0);
   }
-  const speakers = new Set();
-  for (let lap = 0; lap < 2; lap++) {
-    let active = 0;
-    const pass = new Set();
-    for (let tick = 0; tick < 700; tick++) {
-      const cue = thoughtAt(tick / 10, lap);
-      if (!cue) continue;
-      const [, id, ru, en] = cue;
-      assert(spots[id] && ru.length && en.length);
-      pass.add(id);
-      speakers.add(id);
-      active++;
-    }
-    assert.equal(pass.size, 3);
-    assert(active < 90);
-  }
-  assert.equal(speakers.size, 5);
 });
 
 test('all deck dancers keep planted feet and attached limbs at 60 fps', () => {

@@ -9,6 +9,7 @@ import { partyEffects } from './partyEffects.js';
 import { floor } from './linerModel.js';
 import { armVolume } from './costume.js';
 import { guestThoughts } from './guestThoughts.js';
+import { deckEncounters } from './encounters.js';
 
 function linkArmNeighbours(a, b) {
   if (a.neighbours && !a.neighbours.includes(b)) a.neighbours.push(b);
@@ -399,7 +400,7 @@ export function guestList() {
     });
   };
   // Leave a winding path between the pairs, from the stern past the
-  // bar to the front of the booth. These marks stay fixed as the lens passes.
+  // bar to the front of the booth. Guests return to these marks after a duet.
   // Stagger the rows so a wide sweep clears the next dancer's torso.
   const floorMarks = [
     [-18.89, -4.89],
@@ -822,6 +823,7 @@ export function deckParty(parent, light, invalidate) {
   group.userData.skipReflection = true;
   parent.add(group);
   const spots = guestList();
+  const arrange = deckEncounters(spots);
   const thoughts = typeof document === 'undefined' ? null : guestThoughts(group);
   const shadows = deckShadows(spots.length);
   const effects = partyEffects(group, spots.filter((s) => s.role === 'lounge').length);
@@ -955,7 +957,13 @@ export function deckParty(parent, light, invalidate) {
               const phase = time + spot.phase;
               dress.uniforms.motion.value.set(groove * 2 * Math.PI, level,
                 spot.role === 'lounge' ? 0 : accent, Math.sin(phase * 1.52));
-              dress.face.update(phase, level, 0, 0, 0);
+              const meeting = spot.meeting;
+              const attention = meeting?.amount || 0;
+              dress.face.update(phase, level, attention, attention ? -meeting.toward : 0, 0);
+              if (attention) {
+                dress.face.mouth.x += 0.27 * (meeting.hear + meeting.duet);
+                dress.face.mouth.z += meeting.say * (0.62 + 0.48 * Math.sin(26 * time));
+              }
               dress.hair.update(time, mesh.quaternion, rig, distance);
               mesh.geometry = wardrobe.geometry(distance);
             }
@@ -970,6 +978,10 @@ export function deckParty(parent, light, invalidate) {
       actor.mesh.position.set(x, y + 0.008, z);
       actor.mesh.scale.multiplyScalar(scale * (style >= 4 ? 1.054 : 1));
       if (style >= 4) actor.mesh.scale.x *= 1.023;
+      if (spot.meeting) {
+        spot.meeting.scaleX = actor.mesh.scale.x;
+        spot.meeting.scaleZ = actor.mesh.scale.z;
+      }
       actor.mesh.name = spot.role === 'dj' ? 'DJ' : 'Deck guest ' + (i + 1);
       group.add(actor.mesh);
       return actor;
@@ -980,22 +992,28 @@ export function deckParty(parent, light, invalidate) {
     thought(t, lap, camera, form) {
       if (group.visible) thoughts?.update(actors, t, lap, light.time.value, camera, form);
     },
-    update(company, distance, radio, eyeX = -22, eyeZ = distance) {
+    update(company, distance, radio, eyeX = -22, eyeZ = distance, voyageTime = light.time.value) {
       group.visible = distance < 155;
       if (!group.visible) return;
       if (!actors.length || (fallback && shapes && company)) populate(company);
       const beat = radio.beat ?? light.time.value * 2;
       energy.value = Math.min(1, (radio.bass || 0) * 0.71 + (radio.mid || 0) * 0.41);
       const pulse = Math.max(0, Math.cos(beat * 2 * Math.PI)) ** 3 * (0.19 + 0.81 * energy.value);
+      arrange(voyageTime);
       shadows.begin(group, light);
       for (let i = 0; i < actors.length; i++) {
-        const { x, y, z, phase, heading } = spots[i];
+        const { y, phase, heading, meeting } = spots[i];
+        const { x, z } = meeting ?? spots[i];
         const who = actors[i];
         if (!who) continue;
+        if (meeting) {
+          who.mesh.position.x = x;
+          who.mesh.position.z = z;
+        }
         const sway = Math.sin(0.14 * beat + i * 2.72);
         const groove = beat + phase + 0.083 * sway + 0.052 * Math.sin(Math.PI * beat + phase);
         const range = Math.hypot(eyeX - x, eyeZ - z);
-        who.update(groove, energy.value, pulse, heading, beat, range, radio.beatHz);
+        who.update(groove, energy.value, pulse, meeting?.yaw ?? heading, beat, range, radio.beatHz);
         shadows.cast(who, fallback ? null : company.bind, y);
       }
       effects.update(beat, !fallback, distance);

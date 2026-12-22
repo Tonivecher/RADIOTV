@@ -1,27 +1,5 @@
 import { CanvasTexture, MathUtils, Sprite, SpriteMaterial, Vector3 } from 'three';
-
-// Each thought belongs to a particular guest. The intervals follow the
-// camera's pass, from the toast on the stern to the DJ's turntables.
-const cues = [
-  [22.68, 41, 'Дружим с детства', 'Friends since childhood'],
-  [27.23, 17, 'Собираю винил', 'I collect vinyl'],
-  [32.44, 11, 'Мой первый рейв', 'My first rave'],
-  [39.34, 43, 'Я с ночной смены', 'Just off the night shift'],
-  [49.77, 57, 'Это мой ремикс', 'This is my remix'],
-];
-const duration = 2.85;
-
-export function thoughtAt(t, lap) {
-  if (t < cues[0][0] || t > cues.at(-1)[0] + duration) return;
-  for (const cue of cues) {
-    const [start, id] = cue;
-    if (t < start || t >= start + duration) continue;
-    if (id === (lap % 2 ? 11 : 17)) continue;
-    if (id === 43 && lap % 2 === 0) continue;
-    if (id === 41 && lap % 2 !== 0) continue;
-    return cue;
-  }
-}
+import { dialogue, thoughtAt } from './deckDialogue.js';
 
 // One canvas and one billboard for the whole party. Only repaint when the
 // speaker or language changes, and keep the dots over the moving head.
@@ -40,6 +18,7 @@ export function guestThoughts(group) {
   sprite.renderOrder = 8;
   group.add(sprite);
   const eye = new Vector3();
+  const lineFor = dialogue();
   const font = '600 45px -apple-system, BlinkMacSystemFont, Arial, sans-serif';
   let previous, text, started, tail, pixels;
   function paint(line, anchor) {
@@ -70,23 +49,23 @@ export function guestThoughts(group) {
   return {
     update(actors, t, lap, elapsed, camera, form) {
       sprite.visible = false;
-      const cue = thoughtAt(t, lap);
+      const cue = thoughtAt(t);
       if (previous !== cue) {
         previous = cue;
         started = elapsed;
       }
-      if (!cue || elapsed - started >= duration) return;
-      const [start, id, ru, en] = cue;
+      if (!cue || elapsed - started >= cue.duration) return;
+      const { start, id, duration } = cue;
       const actor = actors[id];
       if (!actor?.rig) return;
-      const line = document.documentElement.lang === 'en' ? en : ru;
+      const line = lineFor(cue, lap, document.documentElement.lang === 'en');
       if (line !== text) {
         ctx.font = font;
         pixels = Math.min(canvas.width, Math.ceil(ctx.measureText(line).width) + 108);
       }
       const age = Math.max(t - start, elapsed - started);
-      const show = MathUtils.smootherstep(age, 0, 0.34);
-      const fade = 1 - MathUtils.smootherstep(age, duration - 0.42, duration);
+      const show = MathUtils.smootherstep(age, 0, 0.22);
+      const fade = 1 - MathUtils.smootherstep(age, duration - 0.26, duration);
       // The sprite and the mesh share a parent. Keep depth testing on, so
       // another passenger in the foreground can pass in front of the text.
       group.updateWorldMatrix(true, false);
@@ -102,21 +81,34 @@ export function guestThoughts(group) {
       eye.applyMatrix4(camera.projectionMatrix);
       const x = 0.5 + 0.5 * eye.x, y = 0.5 - 0.5 * eye.y;
       const aspect = camera.aspect;
-      const width = Math.min(0.47, pixels * 0.000399 / aspect) * (0.91 + 0.09 * show);
-      const height = width * aspect * canvas.height / pixels;
-      const anchor = MathUtils.clamp((x - 0.027) / width, 0.36, 0.76);
+      let width = Math.min(0.57, pixels * 0.000418 / aspect) * (0.91 + 0.09 * show);
+      let height = width * aspect * canvas.height / pixels;
+      // Tuck the card closer to the head below the drifting sculpture.
+      // Only the two dots extend below the rounded rectangle.
+      let base = 0.08;
+      if (form && y > form.y) {
+        const beside = Math.abs(x - form.x) - form.rx;
+        const room = y - form.y - form.ry * 0.95;
+        const squeeze = (1 - MathUtils.smoothstep(beside, 0, width * 0.75))
+          * (1 - MathUtils.smoothstep(room / height, 0.48, 0.95));
+        base += 0.17 * squeeze;
+        width *= 1 - 0.22 * squeeze;
+        height *= 1 - 0.22 * squeeze;
+      }
+      const anchor = MathUtils.clamp(0.73, Math.max(0.19, 1 - (0.974 - x) / width),
+        Math.min(0.83, (x - 0.026) / width));
       const left = x - anchor * width, right = left + width;
       const edge = Math.min(left, 1 - right, y - height, 0.89 - y);
       let opacity = show * fade * MathUtils.smoothstep(edge, 0, 0.025);
       if (form) {
         const dx = (form.x - MathUtils.clamp(form.x, left, right)) / form.rx;
-        const dy = (form.y - MathUtils.clamp(form.y, y - height, y)) / form.ry;
-        opacity *= MathUtils.smoothstep(Math.hypot(dx, dy), 0.95, 1.28);
+        const dy = (form.y - MathUtils.clamp(form.y, y - (0.94 - base) * height, y)) / form.ry;
+        opacity *= MathUtils.smoothstep(Math.hypot(dx, dy), 0.73, 0.92);
       }
       if (opacity < 0.005) return;
       if (line !== text || Math.abs(tail - anchor) > 0.042) paint(line, anchor);
       const span = 2 * depth / camera.projectionMatrix.elements[5];
-      sprite.center.set(anchor, 0.08);
+      sprite.center.set(anchor, base);
       sprite.scale.set(width * aspect * span, height * span, 1);
       material.opacity = opacity;
       sprite.visible = true;
