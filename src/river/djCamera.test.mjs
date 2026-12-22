@@ -53,6 +53,41 @@ test('a stopped close-up keeps playing and rejoins the next camera on cue', () =
   assert.equal(direct(26, 1.6, 0, 32.25, water).djView, undefined);
 });
 
+test('manual cuts share one live performance and release the original edit even after hours', () => {
+  const views = ['face', 'hands', 'floor'];
+  for (const aspect of [390 / 844, 1.6]) {
+    for (const t of [0, 15, 20, 25, 34, 64.9, 72.5, 147, broadcastPeriod * 3 + 16]) {
+      const direct = broadcast(sequence(8));
+      const original = direct(t, aspect, 0, t, water);
+      const lens = s => [s.cameraX, s.cameraZ, s.eye, s.pitch, s.angle, s.fov, s.horizon];
+      let elapsed = 0;
+      for (const mode of views) {
+        const cut = direct(t, aspect, 0, t + elapsed, water, mode);
+        assert.equal(cut.djView, mode);
+        assert.equal(cut.focus, 0);
+        assert.equal(cut.cameraSpeed, 0);
+        if (original.djView === mode) {
+          const sameTime = broadcast(sequence(8))(t, aspect, 0, t + elapsed, water);
+          assert.deepEqual(lens(cut), lens(sameTime));
+        }
+        elapsed += 3600.75;
+        const held = direct(t, aspect, 0, t + elapsed, water, mode);
+        assert.equal(held.djView, mode);
+        assert.equal(held.skateTime, original.skateTime);
+        assert(Math.abs(held.boothTime - original.boothTime - elapsed) < 1e-8);
+        assert(Math.abs(held.partyTime - original.voyageTime - elapsed) < 1e-8);
+      }
+      const resumed = direct(t, aspect, 0, t + elapsed, water, 'auto');
+      assert.equal(resumed.djView, original.djView);
+      assert.equal(resumed.skateTime, original.skateTime);
+      const next = direct(t + 4, aspect, 0, t + elapsed + 4, water, 'auto');
+      const expected = broadcast(sequence(8))(t + 4, aspect, 0, t + elapsed + 4, water);
+      assert.deepEqual(lens(next), lens(expected));
+      assert.equal(next.skateTime, expected.skateTime);
+    }
+  }
+});
+
 test('the moving face, live controls and responding floor stay framed in portrait and landscape', () => {
   const bones = () => Array.from({ length: 42 }, () => new Matrix4());
   const dj = performance(bones(), bones());

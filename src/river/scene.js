@@ -241,7 +241,8 @@ export function startScene(host, bars, initial, clocks, actions) {
       const was = running;
       running = clamp(running + ((ui.stopped ? -1 : 1) * dt) / 0.44);
       const f = (running + was) * 0.5;
-      clocks.train += delta * f * f * (3 - 2 * f);
+      // Pin the edit, not the live performance or the time of day.
+      if (!ui.camera || ui.camera === 'auto') clocks.train += delta * f * f * (3 - 2 * f);
       clocks.elapsed += delta;
       // Integrate only the new interval so speed changes never skip a sunrise.
       if (!ui.skyPaused) clocks.sky += delta * (DAY_SECONDS / (60 * ui.skyMinutes));

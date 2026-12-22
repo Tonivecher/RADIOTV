@@ -155,11 +155,55 @@
   width: 1px;
   background: #fff6;
 }
-.drift-stage .drift-train {
+.drift-camera {
+  position: relative;
   margin-left: auto;
 }
+.drift-header .drift-camera-toggle {
+  gap: 7px;
+}
+.drift-stage:not([data-camera='auto']) .drift-camera-toggle,
 .drift-stage .drift-train[aria-pressed='true'] {
   color: var(--glow);
+}
+.drift-stage .drift-camera-auto {
+  gap: 6px;
+}
+.drift-camera .drift-cameras {
+  right: -48px;
+  width: min(250px, 80vw);
+  padding: 7px;
+  border-radius: 17px;
+}
+.drift-stage .drift-cameras > button {
+  gap: 11px;
+  min-height: 46px;
+  padding: 0 12px;
+  border-radius: 11px;
+  text-align: left;
+}
+.drift-cameras button span {
+  flex: 1;
+}
+.drift-cameras button[aria-pressed='true'] {
+  background: #fff3dc12;
+  color: var(--glow);
+}
+.drift-cameras kbd {
+  width: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  text-align: center;
+  font: inherit;
+  font-size: 11px;
+  line-height: 19px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+@media (pointer: coarse) {
+  .drift-cameras kbd {
+    display: none;
+  }
 }
 .drift-header .drift-menu-toggle {
   margin-right: -10px;
@@ -573,7 +617,7 @@
     margin-left: auto !important;
     padding: 0 !important;
   }
-  .drift-stage .drift-train {
+  .drift-camera {
     margin-left: 0;
   }
   .drift-train span,

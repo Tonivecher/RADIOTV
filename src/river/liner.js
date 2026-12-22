@@ -466,7 +466,7 @@ export function cruiseLiner(scene, light, invalidate) {
       // Stopping the travelling camera holds the encounters in frame, while
       // the DJ and crowd keep playing through the set on the ambient clock.
       const boothTime = s.boothTime ?? (s.skateTime == null ? t : s.voyageTime + (t - s.skateTime));
-      party.update(company, dist, radio, s.shipX - s.cameraX, lane - s.cameraZ, s.voyageTime,
+      party.update(company, dist, radio, s.shipX - s.cameraX, lane - s.cameraZ, s.partyTime ?? s.voyageTime,
         s.eye - group.position.y, boothTime);
       walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ,
         dist < 155, radio, party.wardrobe);

@@ -183,6 +183,9 @@
   }
   .drift-header .drift-form-toggle span,
   .drift-header .drift-form-toggle svg:last-child,
+  .drift-header .drift-camera-toggle span,
+  .drift-header .drift-camera-toggle svg:last-child,
+  .drift-header .drift-camera-auto svg,
   .drift-header .drift-train span {
     display: none;
   }
@@ -291,10 +294,10 @@
 }
 @media (max-width: 760px) and (max-height: 700px) {
   .drift-stage .drift-header {
-    top: calc(env(safe-area-inset-top) + 50px);
+    top: calc(env(safe-area-inset-top) + 57px);
   }
   .drift-stage .drift-destination {
-    top: calc(env(safe-area-inset-top) + 94px);
+    top: calc(env(safe-area-inset-top) + 101px);
   }
   .drift-stage .drift-destination h1 {
     font-size: min(12vw, 7.3vh);
@@ -308,6 +311,12 @@
   }
   .spatial-root .record-stage {
     margin-top: 7px;
+  }
+}
+@media (max-width: 375px) {
+  .drift-header .drift-brand {
+    font-size: clamp(15px, calc(11vw - 20px), 20px);
+    gap: 4px;
   }
 }
 @media (max-width: 355px) {
@@ -343,8 +352,15 @@
   .drift-stage .drift-header .drift-form-toggle {
     margin-left: 0 !important;
   }
-  .drift-stage .drift-header .drift-train {
+  .drift-stage .drift-header .drift-camera {
     margin-left: auto;
+  }
+}
+@media (max-width: 555px) and (orientation: landscape) {
+  .player-views[data-view='panorama'] {
+    --view-w: min(226px, calc(90vw - 209px));
+    left: calc(50% - 23px);
+    font-size: 11px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

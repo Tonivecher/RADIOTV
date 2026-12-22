@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CHANNEL_ORDER } from '../constants/radio';
 import { useI18n } from '../i18n/I18nContext';
-import type { SceneHandle, SceneInput, SceneOptions } from '../river/scene';
+import type { CameraMode, SceneHandle, SceneInput, SceneOptions } from '../river/scene';
 import type { VinylSource } from '../audio/grooveEnvelope';
 import { localizeSetCode } from '../i18n/translations';
 import { formatTimecode } from '../utils/pow';
@@ -31,6 +31,11 @@ const icons = {
   reset: <path d="M4 10a8.3 8.3 0 1 1 1 7M4 4v6h6" />,
   menu: <path d="M3 6h18M3 12h18M3 18h18" />,
   wave: <path d="M2 12h2l2-6 3 13 3-16 3 16 3-11 2 4h2" />,
+  camera: <path d="M5 5.5h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3zM16 10l6-3.5v11L16 14" />,
+  auto: <path d="M3 11a9 9 0 0 1 15-5l2 2m0-5v5h-5m6 5a9 9 0 0 1-15 5l-2-2m0 5v-5h5" />,
+  face: <path d="M3 14v-3a9 9 0 1 1 18 0v3M3 14a2 2 0 0 1 2-2h2v8H5a2 2 0 0 1-2-2zm18 0a2 2 0 0 0-2-2h-2v8h2a2 2 0 0 0 2-2z" />,
+  floor: <path d="M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zM5 20a7 6 0 0 1 14 0M18 5a3.5 3.5 0 0 1 0 6.5m2 3a5 5 0 0 1 2.5 4M6 5a3.5 3.5 0 0 0 0 6.5m-2 3a5 5 0 0 0-2.5 4" />,
+  check: <path d="m5 12 4.5 4.5L19 7" />,
   form: (
     <>
       <circle cx="12" cy="12" r="7.5" />
@@ -64,6 +69,7 @@ export function DriftIcon({ name, size = 21 }: { name: keyof typeof icons; size?
 }
 
 const stations: readonly string[] = CHANNEL_ORDER;
+const cameras: readonly CameraMode[] = ['auto', 'face', 'hands', 'floor'];
 const cycles = [1, 2, 4, 8];
 const signatureForms = [
   [0, 1],
@@ -87,6 +93,9 @@ const shapes = {
 const labels = {
   ru: {
     scene: 'Панорама',
+    camera: 'Камера',
+    views: { auto: 'Авто', face: 'DJ крупно', hands: 'Руки на пульте', floor: 'Из-за плеча' },
+    resumeCamera: 'Вернуть автоматическую камеру',
     train: 'Остановить поезд',
     resume: 'Продолжить путь',
     menu: 'Меню',
@@ -125,6 +134,9 @@ const labels = {
   },
   en: {
     scene: 'Panorama',
+    camera: 'Camera',
+    views: { auto: 'Auto', face: 'DJ close-up', hands: 'Hands on decks', floor: 'Over the shoulder' },
+    resumeCamera: 'Resume automatic camera',
     train: 'Stop the train',
     resume: 'Resume train',
     menu: 'Menu',
@@ -188,8 +200,9 @@ const key = (name: string) => 'radiotv_drift_' + name;
 
 function initialOptions(): SceneOptions {
   const minutes = Number(safeStorage.getItem(key('skyMinutes')));
-  const values = {
+  const values: SceneOptions = {
     ...defaultShape,
+    camera: 'auto',
     reduced: false,
     skyPaused: false,
     skyMinutes: cycles.includes(minutes) ? minutes : 2,
@@ -210,9 +223,10 @@ export function DriftStage(p: Props) {
   const [settings, setSettings] = useState(initialOptions);
   const [render, setRender] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [attempt, retry] = useState(0);
-  const [panel, setPanel] = useState<'menu' | 'form' | null>(null);
+  const [panel, setPanel] = useState<'menu' | 'form' | 'camera' | null>(null);
   const [clean, setClean] = useState(false);
   const root = useRef<HTMLElement>(null);
+  const cameraToggle = useRef<HTMLButtonElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const bars = useRef<HTMLCanvasElement>(null);
   const player = useRef<SceneHandle | null>(null);
@@ -248,6 +262,12 @@ export function DriftStage(p: Props) {
   const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
   const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));
   const toggleForm = () => setPanel((v) => (v === 'form' ? null : 'form'));
+  const selectCamera = useCallback((camera: CameraMode) => {
+    setSettings((s) => ({ ...s, camera, stopped: camera === 'auto' ? false : s.stopped }));
+    setPanel(null);
+    if (root.current?.querySelector('.drift-camera :focus, .drift-camera-auto:focus'))
+      cameraToggle.current?.focus({ preventScroll: true });
+  }, []);
   const actions = useRef({ options, select: p.onChannel, clean });
   actions.current = { options, select: p.onChannel, clean };
 
@@ -319,7 +339,20 @@ export function DriftStage(p: Props) {
       setClean(false);
       return;
     }
-    const escape = (event: KeyboardEvent) => {
+    const keydown = (event: KeyboardEvent) => {
+      if (
+        render === 'ready' && !p.preparing && (!panel || panel === 'camera') &&
+        !event.defaultPrevented && !event.repeat && !event.isComposing &&
+        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        /^[0-3]$/.test(event.key) &&
+        !(event.target instanceof Element && event.target.closest(
+          'input, textarea, select, [contenteditable], [role="textbox"], [role="dialog"]'
+        ))
+      ) {
+        event.preventDefault();
+        selectCamera(cameras[Number(event.key)]);
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (panel) {
         root.current?.querySelector<HTMLButtonElement>('.drift-' + panel + '-toggle')?.focus();
@@ -330,18 +363,18 @@ export function DriftStage(p: Props) {
       if (
         e.target instanceof Element &&
         !e.target.closest(
-          '.drift-panel, .drift-menu-toggle, .drift-form-toggle, .drift-tip, .drift-world'
+          '.drift-panel, .drift-menu-toggle, .drift-form-toggle, .drift-camera-toggle, .drift-tip, .drift-world'
         )
       )
         setPanel(null);
     };
-    window.addEventListener('keydown', escape);
+    window.addEventListener('keydown', keydown);
     window.addEventListener('pointerdown', close);
     return () => {
-      window.removeEventListener('keydown', escape);
+      window.removeEventListener('keydown', keydown);
       window.removeEventListener('pointerdown', close);
     };
-  }, [panel, clean, p.visible]);
+  }, [panel, clean, p.visible, p.preparing, render, selectCamera]);
   useEffect(() => {
     if (!p.visible) return;
     if (clean || restoreFocus.current) {
@@ -353,6 +386,7 @@ export function DriftStage(p: Props) {
   }, [p.visible, clean]);
   if (!p.visible) return null;
   const fallback = render === 'fallback';
+  const manual = settings.camera !== 'auto';
   const train = settings.stopped ? l.resume : l.train;
   const channel = channelsCopy[p.channelId];
   const title = (s: string) => ({ 'aria-label': s, title: s });
@@ -383,6 +417,7 @@ export function DriftStage(p: Props) {
       className="drift-stage"
       ref={root}
       data-ch={ch}
+      data-camera={settings.camera}
       data-render={render}
       data-clean={clean || undefined}
       data-still={options.reduced || undefined}
@@ -407,16 +442,61 @@ export function DriftStage(p: Props) {
             <span>{l.form}</span>
             <DriftIcon name="down" size={15} />
           </button>
-          <button
-            className="drift-train"
-            {...title(train)}
-            aria-pressed={settings.stopped}
-            disabled={options.reduced || fallback}
-            onClick={() => update({ stopped: !settings.stopped })}
+          <div
+            className="drift-camera"
+            onBlur={(e) => {
+              if (panel === 'camera' && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget))
+                setPanel(null);
+            }}
           >
-            <DriftIcon name="train" />
-            <span>{train}</span>
-          </button>
+            <button
+              ref={cameraToggle}
+              className="drift-camera-toggle"
+              {...title(l.camera + ' · ' + l.views[settings.camera])}
+              aria-expanded={panel === 'camera'}
+              aria-controls={panel === 'camera' ? 'drift-cameras' : undefined}
+              disabled={render !== 'ready'}
+              onClick={() => setPanel(panel === 'camera' ? null : 'camera')}
+            >
+              <DriftIcon name="camera" />
+              <span>{manual ? l.views[settings.camera] : l.camera}</span>
+              <DriftIcon name="down" size={15} />
+            </button>
+            {panel === 'camera' && (
+              <div id="drift-cameras" className="drift-panel drift-cameras" role="group" aria-label={l.camera}>
+                {cameras.map((mode, index) => (
+                  <button
+                    key={mode}
+                    aria-pressed={settings.camera === mode}
+                    aria-keyshortcuts={String(index)}
+                    onClick={() => selectCamera(mode)}
+                  >
+                    <DriftIcon name={mode === 'hands' ? 'eq' : mode} size={19} />
+                    <span>{l.views[mode]}</span>
+                    {settings.camera === mode && <DriftIcon name="check" size={17} />}
+                    <kbd aria-hidden="true">{index}</kbd>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {manual ? (
+            <button className="drift-camera-auto" {...title(l.resumeCamera)} onClick={() => selectCamera('auto')}>
+              <DriftIcon name="auto" size={17} />
+              <span>{l.views.auto}</span>
+            </button>
+          ) : (
+            <button
+              className="drift-train"
+              {...title(train)}
+              aria-pressed={settings.stopped}
+              disabled={options.reduced || fallback}
+              onClick={() => update({ stopped: !settings.stopped })}
+            >
+              <DriftIcon name="train" />
+              <span>{train}</span>
+            </button>
+          )}
           <button
             className="drift-menu-toggle"
             {...title(panel === 'menu' ? l.close : l.menu)}
