@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { Vector3 } from 'three';
+import { Vector3, Vector4 } from 'three';
+import { guestGaze } from './expression.js';
 import { readCompany } from './company.js';
 import { fitNightCast, readNightCast } from './nightCast.js';
 
@@ -13,6 +14,39 @@ function unpack(name) {
 
 const cast = readNightCast(unpack('night'));
 const { bind } = readCompany(unpack('company'));
+
+test('deck guests glance and blink independently on the ambient clock, including after a seek', () => {
+  const bar = guestGaze('Bar guest'), dancer = guestGaze('Deck guest 7');
+  const eyes = new Vector4(), other = new Vector4();
+  let blinks = 0, independent = 0, previous = 0;
+  for (let frame = 0; frame < 60 * 20; frame++) {
+    const time = frame / 60;
+    bar(time, 4, eyes);
+    dancer(time, 4, other);
+    assert.ok(eyes.x >= 0 && eyes.x <= 1);
+    assert.ok(Math.abs(eyes.y) <= .27 && Math.abs(eyes.z) <= .13);
+    if (eyes.x === 1 && previous < 1) {
+      blinks++;
+      if (other.x === 0) independent++;
+    }
+    previous = eyes.x;
+  }
+  assert.ok(blinks >= 4 && independent >= 2);
+  const paused = bar(7.5, 9, eyes).clone();
+  bar(102.8, 120, eyes);
+  assert.deepEqual(bar(7.5, 9, eyes), paused);
+  assert.deepEqual(guestGaze('Bar guest')(7.5, 9, other), paused);
+});
+
+test('eye detail fades between four and eight metres and resets on the distant pass', () => {
+  const pose = guestGaze('Deck guest 14');
+  const eyes = new Vector4();
+  const close = pose(11, 16, eyes).clone();
+  assert.equal(close.w, 1);
+  assert.deepEqual(pose(11, 40, eyes), close.clone().multiplyScalar(.5));
+  assert.deepEqual(pose(11, 64, eyes).toArray(), [0, 0, 0, 0]);
+  assert.deepEqual(pose(11, 1, eyes), close);
+});
 
 test('all eight looks have two valid resolutions with shared normalized skin weights', () => {
   assert.equal(cast.length, 8);

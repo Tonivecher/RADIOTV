@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, DoubleSide, LOD, Matrix4, Mesh, Quaternion,
-  ShaderMaterial, Sphere, Vector3 } from 'three';
+  ShaderMaterial, Sphere, Vector3, Vector4 } from 'three';
+import { guestGaze } from './expression.js';
 import { castFiles } from './company.js';
 import { nightVertex, nightFragment } from './nightMaterial.js';
 
@@ -148,21 +149,30 @@ export function dressGuest(mesh, rig, look, role, bind, variation = 0) {
     const model = cast[look];
     const target = fitNightCast(model, bind, role);
     const bones = target.map(() => new Matrix4());
+    const eyes = new Vector4(0, 0, 0, 0);
+    const onDeck = !!bind || role === 'passenger';
+    const gaze = onDeck && (look === 3 || look === 4) ? guestGaze(mesh.name) : null;
     fabric = new ShaderMaterial({
       vertexShader: nightVertex, fragmentShader: nightFragment, side: DoubleSide,
       uniforms: {
         ...original.uniforms,
         jointsWorld: { value: bones }, look: { value: look }, atlas: { value: entry.atlas },
         colourway: { value: variation }, unitSize: { value: model.bones[7].y / 1.27 },
-        onDeck: { value: !!bind || role === 'passenger' },
+        onDeck: { value: onDeck }, guestEyes: { value: eyes },
         arrival: original.uniforms.arrival ?? { value: 1 },
       },
     });
     lod = new LOD();
     lod.name = 'Night cast ' + look;
-    const update = () => {
+    const head = new Vector3(), eye = new Vector3();
+    const update = (renderer, scene, camera) => {
       for (let i = 0; i < target.length; i++)
         bones[i].multiplyMatrices(rig[target[i].joint], target[i].fit);
+      if (gaze) {
+        head.copy(model.eye).applyMatrix4(bones[5]).applyMatrix4(mesh.matrixWorld);
+        eye.setFromMatrixPosition(camera.matrixWorld);
+        gaze(original.uniforms.time.value, head.distanceToSquared(eye), eyes);
+      }
     };
     for (const [level, geometry] of model.levels.entries()) {
       const body = new Mesh(geometry, fabric);

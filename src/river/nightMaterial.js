@@ -48,6 +48,7 @@ export const nightFragment = `
   uniform sampler2D atlas;
   uniform vec3 sun, warm, haze;
   uniform float night, energy, arrival, look, colourway;
+  uniform vec4 guestEyes;
   uniform bool onDeck;
   varying vec3 vNormal, world, sleeve, restPoint;
   varying vec2 tex;
@@ -76,6 +77,38 @@ export const nightFragment = `
     return texture2D(atlas,pixel/vec2(3072.,4096.));
   }
   vec4 inkMap(vec2 coord){return samplePanel(vec4(1280.,640.,256.,384.),coord);}
+  // The left and right irises occupy separate islands in the eye panel.
+  // Locate the lids in millimetres on the mesh so they do not follow the gaze.
+  void guestEye(inout vec3 eye, vec2 uv, vec3 view){
+    float right=step(0.,restPoint.x);
+    vec2 center=mix(vec2(94.,89.),vec2(225.,39.),right);
+    vec2 iris=(uv*vec2(315.,123.)+2.5-center)/vec2(35.,14.);
+    iris-=guestEyes.yz;
+    float ring=length(iris);
+    float aa=clamp(.45*fwidth(ring),.035,.52);
+    float pupil=1.-smoothstep(.31-aa,.31+aa,ring);
+    float colour=1.-smoothstep(.85-aa,.85+aa,ring);
+    float light=smoothstep(.35,.76,ring);
+    vec3 brown=mix(vec3(.29,.156,.085),vec3(.11,.065,.044),light);
+    vec3 white=mix(vec3(.75,.715,.67),eye,.26);
+    vec3 surface=mix(white,mix(brown,vec3(.049,.031,.027),pupil),colour);
+    float y=(restPoint.y-(look==3.?1.4865:1.4875))*1000.;
+    float x=(abs(restPoint.x)-.028)*74.;
+    float seam=-1.85+1.24*x*x;
+    float lid=mix(4.5-2.7*x*x,seam,guestEyes.x);
+    float lower=mix(-5.4+2.3*x*x,seam,guestEyes.x);
+    float pixel=clamp(fwidth(y)*.55,.18,2.4);
+    surface*=.72+.28*smoothstep(.1,3.8,lid-y);
+    vec2 glint=iris-vec2(-.28+.12*view.x,-.27);
+    surface+=vec3(.67,.7,.74)*exp(-dot(glint,glint)*16.)*(1.-guestEyes.x);
+    vec3 skin=look==3.?vec3(.74,.535,.428):vec3(.36,.227,.157);
+    float shut=smoothstep(.0,.21,guestEyes.x);
+    float open=smoothstep(lower-pixel,lower+pixel,y)*(1.-smoothstep(lid-pixel,lid+pixel,y));
+    open*=1.-smoothstep(.74,1.,guestEyes.x);
+    surface=mix(surface,skin,shut*(1.-open));
+    surface*=1.-.67*shut*(1.-smoothstep(.0,pixel+.82,abs(lid-y)));
+    eye=mix(eye,surface,guestEyes.w);
+  }
   void main(){
     vec3 vViewPosition=cameraPosition-world;
     vec3 v=normalize(vViewPosition);
@@ -86,6 +119,16 @@ export const nightFragment = `
     vec2 coord=vec2(tex.x,1.-tex.y);
     if(part<.5){
       diffuseColor=samplePanel(vec4(0.,0.,896.,896.),coord);
+      // One portrait has a painted black eye. Reflect only the affected
+      // patch across the nose in the rotated face island of the skin atlas.
+      if(onDeck && look==3.){
+        vec2 px=2.5+coord*891.;
+        float radius=length((px-vec2(752.,428.))/vec2(30.,33.));
+        vec2 sampleUV=(vec2(1536.,1024.)+vec2(px.x,925.-px.y))/vec2(3072.,4096.);
+        vec2 dx=dFdx(sampleUV),dy=dFdy(sampleUV);
+        if(radius<1.)diffuseColor.rgb=mix(diffuseColor.rgb,textureGrad(atlas,sampleUV,dx,dy).rgb,
+          1.-smoothstep(.64,1.,radius));
+      }
       diffuseColor.rgb=pow(diffuseColor.rgb,vec3(2.2));
       // Rest space makes the ink follow the shoulder as the forearm twists.
       vec3 P=restPoint;
@@ -145,7 +188,7 @@ export const nightFragment = `
               garment=1.;
               fabric=shirting(look==3.?vec3(.012,.017,.021):vec3(.45,.34,.236));
           }
-          float beard=smoothstep(.028,.038,x)*smoothstep(1.47,1.42,y)+smoothstep(1.422,1.4,y);
+          float beard=smoothstep(.028,.038,x)*(1.-smoothstep(1.42,1.47,y))+(1.-smoothstep(1.4,1.422,y));
           beard*=smoothstep(1.36,1.39,y)*smoothstep(.017,.095,z);
           if(look==3.)skin*=1.-clamp(beard,0.,1.)*.6;
       }else{
@@ -335,9 +378,25 @@ export const nightFragment = `
           float chain=y-1.159-.88*sqrt(x*x+.00006);
           float front=smoothstep(.05,.103,z)*(1.-smoothstep(.105,.142,x));
           float pendant=stroke(length(vec2(x,y-1.145))-.011,.002);
-          b+=front*(stroke(chain,.0019)+pendant);
-          vec3 dye=shirting(c)*(.92+.079*fold+.041*cos(517.*y));
+          float clasp=stroke(x,.0016)*strip(y,1.155,1.167);
+          b+=front*(stroke(chain,.0019)+pendant+clasp);
+          // Fade the knit and the finer cross threads independently as
+          // they approach the pixel footprint. Keep the broad folds.
+          float footprint=max(fwidth(y),fwidth(.814*p.x+.344*z));
+          weave=mix(weave,.965,smoothstep(.0012,.003,footprint));
+          float knit=.041*cos(517.*y)*(1.-smoothstep(.0024,.006,fwidth(y)));
+          vec3 dye=shirting(c)*(.92+.079*fold+knit);
           dye*=1.-.4*stroke(y-.886,.007);
+          if(guestEyes.w>0.){
+            float collar=1.263+4.4*x*x+.014*smoothstep(.078,.105,x)-y;
+            float edge=look==3.?collar:1.239+1.24*x-y;
+            float neck=(1.-smoothstep(.071,.109,x))*smoothstep(.035,.087,z);
+            float binding=stroke(edge-.007,.006);
+            float hem=stroke(edge-.013,.0017);
+            float gathers=sin(97.*y+15.*a+sin(183.*z))*(1.-smoothstep(.87,1.075,y));
+            float relief=.13*gathers+neck*(.28*binding-.4*hem-.32*exp(-abs(edge)*26.));
+            dye*=1.+guestEyes.w*relief;
+          }
           diffuseColor.rgb=mix(dye*weave,gold,clamp(b,0.,1.));
         }else if(colourway>.5)diffuseColor.rgb=mix(shirting(c)*weave,gold,clamp(b,0.,1.));
       }else{
@@ -351,6 +410,14 @@ export const nightFragment = `
       if(part>4.5)cell=vec4(896.,640.,384.,384.);
       diffuseColor=samplePanel(cell,coord);
       if(part<3.5 && diffuseColor.a<.32)discard;
+      if(guestEyes.w>0. && part>1.5 && part<4.5){
+        if(part>3.5)guestEye(diffuseColor.rgb,coord,v);
+        else{
+          if(part>2.5 && diffuseColor.a<.32+guestEyes.w*.29+guestEyes.x*.4)discard;
+          vec3 root=look==3.?vec3(.152,.091,.058):vec3(.08,.051,.035);
+          diffuseColor.rgb+=guestEyes.w*root*(1.9+2.1*(1.-diffuseColor.a));
+        }
+      }
       if(part<1.5){
         if(look==2. || look==4. || look==6.)diffuseColor.rgb*=vec3(.49,.31,.29);
         if(look==7.)diffuseColor.rgb*=vec3(.63,.39,.33);
