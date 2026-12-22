@@ -76,8 +76,8 @@ function boothCamera() {
 
 export function broadcast(run) {
   const frame = boothCamera();
-  let lastLap, cuts, previousView, pause = 0;
-  return (t, aspect, pan, ambient, water) => {
+  let lastLap, cuts, previousView, pinnedAt, pause = 0;
+  return (t, aspect, pan, ambient, water, camera = 'auto') => {
     const lap = Math.floor(t / broadcastPeriod);
     if (lap !== lastLap) {
       cuts = schedule(run, lap);
@@ -119,6 +119,16 @@ export function broadcast(run) {
       pause = ambient - t;
     }
     s.boothTime = cue + (ambient - t - pause);
+    // Keep the cue clock shared across manual cuts. Pinning the current
+    // dolly shot preserves its exact framing, including an off-centre lens.
+    if (camera === 'auto') {
+      pinnedAt = undefined;
+    } else {
+      pinnedAt ??= ambient;
+      s.partyTime = a + (ambient - pinnedAt);
+      s.cameraSpeed = 0;
+      if (camera !== s.djView) frame(s, camera, 0.5, aspect, pan, ambient, water);
+    }
     return s;
   };
 }

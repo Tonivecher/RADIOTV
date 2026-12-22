@@ -1,6 +1,9 @@
 import type { VinylSource } from '../audio/grooveEnvelope';
 
+export type CameraMode = 'auto' | 'face' | 'hands' | 'floor';
+
 export interface SceneOptions {
+  camera: CameraMode;
   zoom: number;
   texture: number;
   auto: boolean;
