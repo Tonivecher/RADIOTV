@@ -1,5 +1,7 @@
 import * as T from 'three';
-import { buildLandmarks, plantTree, skylineHeight } from './landmarks.js';
+import { cityVisibility } from './cityVisibility.js';
+import { avenueTree, balustrade, frontageDetails, highrise, paintFrontage, paintStreets } from './cityArchitecture.js';
+import { buildLandmarks, skylineHeight } from './landmarks.js';
 
 // Raw atlas channels: diffuse wall, specular glass, room lighting.
 // Sampling a mip chain avoids flicker as individual floors go below one pixel.
@@ -55,34 +57,7 @@ function facadeAtlas(random) {
     }
     g.restore();
   }
-  // The last atlas row is reserved for the riverfront and the two towers
-  // with glazed facades. Keep all four bays mip-filtered in the same texture.
-  for (let style = 0; style < 4; style++) {
-    g.save();
-    g.translate(style * 512, 1536);
-    rect(0, 0, 512, 512, 171);
-    const bay = [32, 32, 64, 16][style];
-    for (let y = 0; y < 512; y += 16) {
-      rect(0, y, 512, 16, 158 + 7 * Math.cos(y * 0.21));
-      rect(0, y, 512, 1, style === 3 ? 166 : 190);
-      for (let x = 0; x < 512; x += bay) {
-        const margin = [9, 5, 6, 1][style];
-        const w = bay - 2 * margin, h = [10, 12, 12, 14][style];
-        const sill = y + 2, left = x + margin;
-        const shade = 0.5 + 0.5 * Math.sin(x * 0.369 + y * 0.119);
-        const light = shade > 0.8 ? 71 + 112 * shade : 0;
-        rect(left - 2, sill - 1, w + 4, h + 2, 88);
-        rect(left, sill, w, h, 22, style === 3 ? 216 : 174, light);
-        rect(left, sill + h - 2, w, 2, 45, 114, light * 0.48);
-        rect(left, sill, w, 2, 15, 105, light * 0.35);
-        if (style !== 3) {
-          rect(left + Math.floor(w / 2), sill, 1, h, 123, 32);
-          rect(left - 2, sill - 1, w + 4, 1, 202);
-        }
-      }
-    }
-    g.restore();
-  }
+  paintFrontage(g, rect);
   const texture = new T.CanvasTexture(c);
   texture.anisotropy = 4;
   return texture;
@@ -117,7 +92,7 @@ void main(){
   vInfo=info;
   // Lose the silhouette in the distance before a whole lot wraps to the
   // other end of the river. Use the same bank offset in the mirror pass.
-  if(info.x==3.||info.x>=5.||info.x==2.)vInfo.w=atSeam(p.x);
+  if(station> -5000.&&(info.x==3.||info.x>=5.||info.x==2.))vInfo.w=atSeam(p.x);
   vUV=uv;
   vTone=tone;
   gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
@@ -139,6 +114,10 @@ vec3 paving(vec2 p,vec3 stone){
   float slab=cos(p.y*1.12)*cos(p.x*(6.2831853*164./1664.)+row*2.7);
   float seams=max(joint(p.y,2.,.026),joint(p.x+row*2.,4.,.017));
   return stone*(1.+slab*.053-.173*seams);
+}
+vec3 streetMap(float x,float edge,float north){
+  vec2 texel=vec2(520.+mod(x,1664.)*(1520./1664.),1036.+north*256.+clamp(edge,-5.,139.)*1.65);
+  return textureLod(facades,vec2(texel.x,2048.-texel.y)/2048.,.65).rgb;
 }
 vec3 shoreSurface(float x,float edge,vec3 sky){
   float north=step(0.,vWorld.z);
@@ -162,8 +141,22 @@ vec3 shoreSurface(float x,float edge,vec3 sky){
   float fixture=mix(-729.,-819.,north);
   vec2 delta=vec2(mod(x-fixture+13.,26.)-13.,edge-3.1);
   float pool=exp(-dot(delta,delta*vec2(.036,.054)));
-  return surface*(sky*1.04+warm*max(0.,sun.y)*.65+vec3(.12,.106,.091))+
-    lamps*pool*vec3(.135,.086,.041);
+  float marking=joint(edge-9.83,10.,.016)*smoothstep(.41,.59,cos(x*(6.2831853*208./1664.)));
+  surface=mix(surface,vec3(.83,.78,.62),.82*marking*(1.-north)*step(5.,edge)*step(edge,14.));
+  vec3 lot=streetMap(x,edge,north);
+  vec2 dir=vec2(sun.x,sun.z*(north*2.-1.));
+  float sunlight=max(0.,sun.y);
+  float shade=0.;
+  // Sample the height field towards the moving sun. Occlusion only affects
+  // the direct component. The warm display spill survives in the shade.
+  for(int i=1;i<=3;i++){
+    float stepSize=float(i*i)*2.65;
+    vec2 sampleAt=vec2(x,edge)+dir*stepSize;
+    float height=streetMap(sampleAt.x,sampleAt.y,north).r*63.75;
+    shade=max(shade,smoothstep(.15,3.8,height-stepSize*sunlight));
+  }
+  vec3 light=sky*.86+warm*sunlight*(.88-.74*shade)+vec3(.108,.10,.079);
+  return surface*light*(1.-.56*lot.g)+lamps*(pool*vec3(.35,.211,.09)+lot.b*vec3(.41,.215,.079));
 }
 void main(){
   vec3 toCam=cameraPosition-vWorld;
@@ -200,12 +193,76 @@ void main(){
       }
     }else if(vInfo.x==7.){
       vec3 tiles=texture2D(facades,vUV).rgb;
-      float high=smoothstep(-5.84,4.5,vWorld.y);
+      float high=smoothstep(-5.84,12.,vWorld.y);
       float fresnel=pow(1.-clamp(dot(n,v),0.,1.),2.);
-      vec3 wall=vTone*(sky*(.81+.15*n.x+.11*n.z)+warm*side*.63+vec3(.17,.148,.115));
-      vec3 glass=mix(sky,hazeColor,.43)*(.52+.28*fresnel+.29*side)+warm*.21*backlight;
-      base=mix(wall*(.41+tiles.r*.99),glass,tiles.g*.89)*(.64+.36*high);
-      base+=tiles.b*lamps*vec3(.72,.49,.25)*(1.+.27*(1.-high));
+      vec3 wall=vTone*(sky*(.87+.22*n.x+.09*n.z)+warm*side*.8+vec3(.186,.154,.118));
+      vec3 glass=mix(sky,hazeColor,.33)*(.37+.44*fresnel+.25*side)+warm*.43*backlight;
+      vec3 detail=wall*(.025+tiles.r*1.52)+glass*tiles.g;
+      base=detail*(.59+.41*high);
+      base+=tiles.b*(.042+lamps*1.38)*mix(vec3(1.,.59,.248),vec3(.87,.86,.75),step(.69,vInfo.z));
+      base+=wall*vec3(.9,.48,.2)*lamps*(1.-high)*.38;
+      float bay=fract(vUV.x*64.);
+      float storey=fract(vUV.y*64.);
+      float reveal=smoothstep(.025,.25,bay)*(1.-smoothstep(.87,.99,bay));
+      float eaves=smoothstep(.69,.96,storey);
+      float relief=(.12*reveal-.17*eaves)*(1.-smoothstep(.12,.46,fwidth(vUV.x*64.)));
+      base*=.98+relief;
+    }else if(vInfo.x==9.){
+      // Street glass, steel jambs, transom and recessed display lights.
+      float bay=floor(vUV.x/2.1);
+      float room=fract(sin(bay*33.1+vInfo.y*81.)*753.69);
+      float bars=max(joint(vUV.x,2.1,.037),joint(vUV.y-.21,2.32,.031));
+      float shade=smoothstep(.04,.44,vUV.y)*(1.-smoothstep(2.24,3.8,vUV.y));
+      float blind=smoothstep(.42,.48,room);
+      float display=1.-smoothstep(.17,.48,abs(vUV.y-1.6)+.17*abs(mod(vUV.x,2.1)-1.05));
+      float stripe=joint(vUV.y-.45,.85,.063);
+      vec3 window=mix(sky,hazeColor,.63)*(.125+.24*room)+warm*backlight*.27;
+      vec3 inside=mix(vec3(1.,.52,.185),vec3(1.,.83,.56),room);
+      window+=inside*(.085+1.12*lamps)*(.23+.65*blind)*shade*(1.-.48*stripe);
+      window+=inside*(.04+lamps*.74)*display*step(.62,room);
+      window+=vec3(.045,.072,.089)*(.5+.5*side)*(1.-night);
+      base=mix(window,vTone*(.082+.16*side),bars);
+    }else if(vInfo.x==10.){
+      vec3 foliage=texture2D(facades,vUV).rgb;
+      if(foliage.b<.41)discard;
+      float shade=foliage.r+.34*foliage.g;
+      base=vTone*(sky*(.62+shade)+warm*(.22+.78*max(sun.y,side))*foliage.g*1.27+.11)*shade;
+      base+=vec3(.121,.07,.016)*lamps*shade*(1.-smoothstep(-5.,3.,vWorld.y));
+    }else if(vInfo.x==11.){
+      float top=smoothstep(.85,1.,vUV.y);
+      float u=vInfo.z>.5 ? mod(vWorld.x-cameraPosition.x+bank,1664.) : vUV.x;
+      float metal=max(top,max(joint(u,1.3,.047),joint(vUV.y,.67,.092)));
+      if(metal<.33)discard;
+      base=vTone*(sky+warm*side+.24)+.135*top*sky;
+      if(vInfo.z>.5)base+=(.12+.26*side)*top*vec3(.77,.60,.39);
+    }else if(vInfo.x==12.){
+      float stripe=joint(vUV.x,.81,.128);
+      base=mix(vTone,vec3(.95,.88,.68),step(1.5,vInfo.z)*stripe);
+      base*=sky*(1.+.26*n.y)+warm*side*.74+vec3(.148,.118,.098);
+      base+=lamps*vTone*.23;
+    }else if(vInfo.x==13.){
+      // Pane spacing stays fixed as the tower narrows. Vertical gradients
+      // reflect the sky above the darker silhouettes of the next street.
+      // Sample the existing office atlas with continuous derivatives even
+      // at a repeat. Far windows integrate to a stable floor instead of dots.
+      vec2 storey=vUV/vec2(2.35,3.65);
+      vec2 atlas=vec2(544.,32.)+mod(vec2(storey.x+floor(vInfo.y*83.),-storey.y),28.)*16.;
+      vec2 surface=vec2(atlas.x,2048.-atlas.y)/2048.;
+      vec3 panes=textureGrad(facades,surface,dFdx(storey)/128.,dFdy(storey)/128.).rgb;
+      float seed=panes.g;
+      float office=vInfo.y;
+      float story=joint(storey.y,1.,.096);
+      float pier=joint(storey.x,1.,.026);
+      float frame=max(story,pier);
+      float reflectedHorizon=smoothstep(.035,.31,-v.y+.025*seed+.088*n.x+.054*sin(vUV.x*.23+office*31.));
+      float fresnel=pow(1.-clamp(dot(n,v),0.,1.),2.);
+      vec3 tinted=mix(vTone*sky,hazeColor,.12+.57*reflectedHorizon);
+      vec3 skyglass=tinted*(.42+.26*n.x+.17*n.z+.21*seed+.35*fresnel)+warm*backlight*.8;
+      vec3 mullion=vTone*(sky*(.65+.21*n.x)+warm*side*.56+.07);
+      base=mix(skyglass,mullion,frame);
+      float light=panes.b*(.94+.37*office);
+      vec3 roomLight=mix(vec3(1.,.656,.315),vec3(.63,.785,.925),step(.875,office));
+      base+=roomLight*light*(1.-frame)*(.07+lamps*1.09);
     }else{
       float flood=vInfo.y*lamps;
       float facing=.79-.16*n.x+.09*n.z;
@@ -217,8 +274,13 @@ void main(){
       }else if(vInfo.z==-4.){
         float glint=pow(max(0.,dot(reflect(-v,n),sun)),12.);
         base+=vTone*(sky*.18+warm*glint*.48)*(1.-.63*night);
+        base+=max(0.,flood-.54)*vec3(1.,.51,.162)*(1.+.38*side);
       }else if(vInfo.z>0.){
-        vec3 tiles=texture2D(facades,vUV).rgb;
+        // The landmark elevations keep their original storey heights even
+        // though the riverfront atlas now devotes twice the texels to a floor.
+        vec2 tower=vec2(vUV.x,2.*vUV.y);
+        vec2 panel=vec2(tower.x,(32.+mod(tower.y*2048.,448.))/2048.);
+        vec3 tiles=textureGrad(facades,panel,dFdx(tower),dFdy(tower)).rgb;
         float fresnel=pow(1.-clamp(dot(n,v),0.,1.),2.);
         vec3 glass=mix(sky,hazeColor,.34+.21*alt)+warm*(.35*backlight+.04)*side;
         glass*=.51-.30*n.x+.22*n.z+.38*side+.24*fresnel+.24*alt;
@@ -239,7 +301,7 @@ void main(){
       float pool=exp(-dot(delta,delta*vec2(.078,.42)));
       base=vTone*(sky*.92+warm*side*.54+vec3(.105,.092,.073))*
         (.61+.39*stain)*(1.-.24*bonds+.072*cos(x*(6.2831853*77./1664.)+row*1.82));
-      base+=lamps*pool*smoothstep(.02,.42,-vWorld.y-5.8)*vec3(.29,.169,.071);
+      base+=lamps*pool*smoothstep(.02,.42,-vWorld.y-5.8)*vec3(.47,.263,.093);
     }
   }else if(vInfo.x>1.5){
     base=vTone*(sky*(.69+.19*n.y)+warm*side*.48+vec3(.07,.084,.043));
@@ -253,8 +315,8 @@ void main(){
     float bands=.42+.055*sin(vWorld.y*.36+vInfo.z*18.)+.31*alt+.23*n.x;
     vec3 reflected=spec*(bands+.31*fresnel+.35*backlight);
     reflected+=warm*.43*backlight*(1.-.7*night);
-    vec3 opaque=base*(.4+tiles.r*1.26);
-    vec3 glazing=reflected*mix(.49,.97,glass);
+    vec3 opaque=base*(.21+tiles.r*1.37);
+    vec3 glazing=reflected*mix(.45,1.04,glass)*(.86+.21*n.z);
     base=mix(opaque,glazing,tiles.g*.94);
     base*=.56+.44*smoothstep(-6.,17.,vWorld.y);
     base+=warm*(.06+.07*n.x)*glass*smoothstep(.72,1.,vInfo.z)*(.3+.7*alt)*(1.-night);
@@ -266,6 +328,11 @@ void main(){
     base=vTone;
   }else{
     base+=vTone*.062;
+  }
+  // Lower contrast before the dithered ends of the moving shore, where
+  // window highlights would otherwise sparkle against the distant blocks.
+  if(vInfo.w>0.&&(vInfo.x==3.||vInfo.x>=5.||vInfo.x==2.)){
+    base=mix(base,hazeColor*(.37+.22*alt),smoothstep(0.,.61,vInfo.w)*.85);
   }
   base=mix(base,hazeColor,air*.95);
   gl_FragColor=vec4(base,1.);
@@ -320,12 +387,14 @@ export function createCity(scene, light) {
     lt = [],
     li = [];
   const stations = [],
-    lightStations = [];
+    lightStations = [],
+    lotEnds = [];
   function anchor(x = -10000) {
+    lotEnds.push(indices.length);
     while (stations.length < pos.length / 3) stations.push(x);
     while (lightStations.length < lp.length / 3) lightStations.push(x);
   }
-  const facades = facadeAtlas(random);
+  const facades = facadeAtlas(random), plots = [];
   // Canvas rows run down from the top. CanvasTexture uploads them flipped.
   const facadeV = (canvasY) => 1 - canvasY / facades.image.height;
   // Keep the established inland districts and traffic placements stable when
@@ -348,12 +417,18 @@ export function createCity(scene, light) {
     const tiles = style >= 0;
     const waterfront = style >= 4;
     const row = tiles ? Math.floor(random() * 4) : 0;
-    const tile = waterfront ? style + 8 : style + 4 * Math.min(row, 2);
-    const ww = Math.min(501, w * (waterfront && style === 6 ? 9.5 : style === 0 ? 5.4 : 5.1)),
-      hh = Math.min(480, Math.max(16, Math.round(h / 3.6) * 16));
-    const u = ((tile % 4) * 512 + 5 + Math.floor(random() * (502 - ww))) / 2048;
-    const atlasTop = Math.floor(tile / 4) * 512 + (waterfront ? 6 : 5) +
-      Math.floor((random() * (502 - hh)) / 16) * 16;
+    // The third row is dedicated to trees and the two street maps.
+    // Preserve the original number of random draws per wall.
+    const tile = waterfront ? style + 8 : style + 4 * (row % 2);
+    const bays = waterfront ? Math.min(15, Math.max(1, Math.round(w / [3.15, 3.8, 3.2, 2.8][style - 4]))) : 0;
+    const floors = Math.min(15, Math.max(1, Math.round(h / 3.6)));
+    const ww = waterfront ? bays * 32 - 2 : Math.min(501, w * (style === 0 ? 7.8 : 5.1));
+    const hh = waterfront ? floors * 32 - 2 : Math.min(480, Math.max(16, Math.round(h / 3.6) * 16));
+    const offsetX = random(), offsetY = random();
+    const u = ((tile % 4) * 512 + (waterfront ? 1 + 32 * Math.floor(offsetX * (17 - bays))
+      : 5 + Math.floor(offsetX * (502 - ww)))) / 2048;
+    const atlasTop = Math.floor(tile / 4) * 512 + (waterfront ? 1 + 32 * Math.floor(offsetY * (17 - floors))
+      : 5 + Math.floor(offsetY * (502 - hh) / 16) * 16);
     const bottomV = facadeV(atlasTop + hh), topV = facadeV(atlasTop);
     const glass = style === 1 || style === 2 ? 0.95 : 0.33;
     const k = tiles ? random() : phase;
@@ -373,7 +448,12 @@ export function createCity(scene, light) {
     wall(x + w / 2, z + d / 2, x + w / 2, z - d / 2, y, h, c, style, phase, speed);
     wall(x - w / 2, z - d / 2, x - w / 2, z + d / 2, y, h, c, style, phase, speed);
     if (z > 0) wall(x + w / 2, z - d / 2, x - w / 2, z - d / 2, y, h, c, style, phase, speed);
-    if (y + h > 7) return;
+    if (y + h > 7) {
+      // Cap inland blocks so high passes can't see other windows through
+      // their tops. The riverfront builds its own roofs and parapets.
+      if (style < 0 || style >= 4) return;
+      c = slate;
+    }
     const start = pos.length / 3;
     pos.push(
       x - w / 2,
@@ -425,8 +505,8 @@ export function createCity(scene, light) {
     edge.fromArray(points[1]).sub(origin);
     normal.fromArray(points[2]).sub(origin);
     normal.crossVectors(edge, normal).normalize();
-    const width = Math.min(480, edge.length() * (mode === 7 ? 17 : glass > 0.5 ? 10 : 13));
-    const tile = mode === 7 ? 2 : glass > 0.5 ? 3 : 0;
+    const width = Math.min(480, edge.length() * (glass > 0.5 ? 10 : 13));
+    const tile = glass > 0.5 ? 3 : 0;
     const offset = 8 + Math.floor(Math.abs(origin.x * 17 + origin.z * 41) % (496 - width));
     for (let i = 0; i < points.length; i++) {
       const p = points[i];
@@ -434,13 +514,19 @@ export function createCity(scene, light) {
       norm.push(normal.x, normal.y, normal.z);
       tone.push(r, g, b);
       info.push(mode, flood, glass, 0);
-      if (mode === 6) {
+      if (mode === 10) {
+        const col = glass % 2, row = Math.floor(glass / 2);
+        uv.push((col * 256 + (i === 1 || i === 2 ? 254 : 2)) / 2048,
+          facadeV(1024 + row * 256 + (i < 2 ? 254 : 2)));
+      } else if (mode >= 9) {
+        uv.push(i === 1 || i === 2 ? edge.length() : 0, p[1] - (mode === 13 ? base : origin.y));
+      } else if (mode === 6) {
         uv.push(i === 1 || i === 2 ? 1 : -1, i < 2 ? 1 : -1);
       } else {
         const px = tile * 512 + offset + (i === 1 || i === 2 ? width : 0);
         // Anchor all stepped faces to one floor grid, measured up from
         // the bottom of the detailed facade row.
-        const py = facades.image.height - 7 - (p[1] - base) * (mode === 7 ? 3.5 : glass > 0.5 ? 3.6 : 4.1);
+        const py = facades.image.height - 7 - (p[1] - base) * (glass > 0.5 ? 3.6 : 4.1);
         uv.push(px / 2048, facadeV(py));
       }
     }
@@ -448,10 +534,10 @@ export function createCity(scene, light) {
     if (points.length === 4) indices.push(start, start + 2, start + 3);
   }
   const waterfrontPalette = [
-    [[0.88, 0.69, 0.49], [0.79, 0.58, 0.44], [0.82, 0.78, 0.64]],
-    [[0.78, 0.67, 0.54], [0.73, 0.76, 0.72], [0.62, 0.67, 0.63]],
-    [[0.68, 0.48, 0.38], [0.78, 0.63, 0.46], [0.62, 0.55, 0.49]],
-    [[0.67, 0.71, 0.68], [0.58, 0.67, 0.73], [0.78, 0.72, 0.59]],
+    [[.98, .73, .43], [.75, .41, .25], [.99, .9, .71]],
+    [[.65, .255, .164], [.55, .28, .187], [.81, .48, .271]],
+    [[.94, .74, .55], [.96, .895, .75], [.55, .69, .601]],
+    [[.59, .66, .66], [.44, .54, .62], [.83, .77, .63]],
   ];
   function pad(x, y, z, w, d, material) {
     face(material, [x - w / 2, y, z + d / 2], [x + w / 2, y, z + d / 2],
@@ -461,9 +547,10 @@ export function createCity(scene, light) {
   function riverfrontHouse(x, z, w, h, d, tint, style) {
     const bank = Math.sign(z);
     const front = z - bank * d / 2;
-    pad(x, base + 0.031, z - bank * 0.85, w * 1.21, d + 6.2, shoreShadow);
+    plots.push([x, z, w, h, d, true]);
+    pad(x, base + 0.031, z - bank * 0.85, w + 1.1, d + 7.8, shoreShadow);
     // Recessed shopfront glazing is under a projecting stone lintel.
-    const glass = [...tint.map((c) => c * 0.78), 0, 0, 7];
+    const glass = [...tint, Math.abs(x * .102) % 1, style, 9];
     const trim = tint.map((c) => c * 0.89);
     const sill = base + 0.28, lintel = base + Math.min(h * 0.58, 4.06);
     const a = x + bank * (w / 2 - 0.43), b = x - bank * (w / 2 - 0.43);
@@ -477,8 +564,9 @@ export function createCity(scene, light) {
         0.48 + 0.15 * (style % 2), lintel - base, 0.51, tint);
     }
 
+    frontageDetails(face, x, base, z, w, h, d, style);
     const top = base + h;
-    const roof = [[.36, .35, .36], [.43, .46, .45], [.51, .33, .24], [.43, .49, .49]][style];
+    const roof = [[.174, .23, .315], [.34, .33, .285], [.61, .202, .088], [.165, .29, .31]][style];
     if (style === 0 || style === 2) {
       const eave = top + 0.16, ridge = top + Math.min(4.1, d * 0.19);
       const l = x - w / 2 - 0.23, r = x + w / 2 + 0.23;
@@ -515,10 +603,26 @@ export function createCity(scene, light) {
       h = skylineHeight(x, z, w, h, d);
       if (!h) return;
     }
+    if (frontage) {
+      // Preserve the gaps at monument approaches. Fill most of each of the
+      // remaining parcels, with a continuous shopping street at ground level.
+      const street = Math.sign(z) * (214 + (Math.abs(z) - 212) * .32);
+      const width = w * 1.17;
+      const limit = skylineHeight(x, street, width, h * 1.56 + 5.1, d);
+      if (limit) {
+        z = street;
+        w = width;
+        h = Math.min(limit, Math.round(limit / 3.6) * 3.6);
+      }
+    }
     const c = [bronze, gray, slate, [0.67, 0.53, 0.42], [0.37, 0.35, 0.37]][
       Math.floor(random() * 5)
     ];
-    const style = Math.floor(random() * 4);
+    let style = Math.floor(random() * 4);
+    // More pitched roofs on the promenade, more glass along the traffic side.
+    if (frontage && z > 0 && style === 3 && Math.cos(x * .044) > -.35) {
+      style = Math.sin(x * .1) > 0 ? 2 : 0;
+    }
     const tint = frontage ? waterfrontPalette[style][Math.floor(Math.abs(x * 0.47) % 3)] : c;
     block(x, base, z, w, h, d, tint, frontage ? 4 + style : style);
     if (random() < 0.74) {
@@ -535,6 +639,10 @@ export function createCity(scene, light) {
     }
     if (random() < 0.29 && !frontage) block(x, base + h - 0.35, z, w + 0.6, 0.53, d + 0.5, gray);
     if (frontage) riverfrontHouse(x, z, w, h, d, tint, style);
+    else if (Math.abs(z) > 335 || !repeat) {
+      const limit = repeat ? skylineHeight(x, z, w, 162, d) : 164;
+      highrise(face, x, base, z, w, h, d, style, limit);
+    }
     anchor(repeat ? x : undefined);
   }
   // Successive districts, with a bend at the far end of the river.
@@ -594,6 +702,7 @@ export function createCity(scene, light) {
   block(-165, -19, quay - 128, 2190, 13.16, 256, quayStone, -5);
   block(-165, -6.27, quay, 2190, 0.48, 0.58, gray);
   block(-165, -8.28, quay, 2190, 0.39, 0.39, dark);
+  balustrade(face, -1, base, -1260, 930);
   anchor(-20000);
   block(-997, -19, 70, 485, 13.10, 540, slate);
   anchor();
@@ -670,9 +779,10 @@ export function createCity(scene, light) {
         const z = bank * (190.4 + (j % 2) * 3);
         if (!skylineHeight(x, z, 8, 8, 10)) continue;
         const variant = (lot + j * 3) % 6;
-        const h = 4.6 + variant * .6, r = 1.9 + variant * .21;
-        pad(x + .37, base + .023, z + .24, 2 * r + 2.5, 2 * r + 1.5, shoreShadow);
-        plantTree(face, x, base, z, h, r, variant);
+        const h = 8.6 + variant * 1.04, r = 4.3 + variant * .53;
+        pad(x + .37, base + .023, z + .24, 7.32, 2 * r + 1.5, shoreShadow);
+        plots.push([x, z, 1.26 * r, .81 * h, r, false]);
+        avenueTree(face, x, base, z, h, r, variant);
         anchor(x);
       }
     }
@@ -693,6 +803,7 @@ export function createCity(scene, light) {
   block(0, -19, 298, 1870, 13.16, 256, quayStone, -5);
   block(0, -6.27, 170, 1870, 0.48, 0.58, gray);
   block(0, -8.28, 170, 1870, 0.39, 0.39, dark);
+  balustrade(face, 1, base, -935, 935);
   anchor(-20000);
   for (let x = -819; x < 845; x += 26) {
     block(x, base, 171, 0.16, 6.1, 0.16, dark);
@@ -734,6 +845,24 @@ export function createCity(scene, light) {
   }
   block(1050, -20, 0, 400, 14.10, 660, slate);
   anchor();
+  // The cross streets lead to a second, lower row with planted courtyards.
+  // Leave the avenues framing the six monuments free of new buildings.
+  for (const dir of [-1, 1]) {
+    for (let i = 0; i < 52; i++) {
+      const x = i * 32 - 816 + dir * 4, z = dir * (255 + 3 * Math.cos(i * 5.9));
+      const w = 24 + 6 * Math.sin(i * 2.1);
+      const h = skylineHeight(x, z, w, 12 + 15 * random(), 16);
+      if (h < 7) continue;
+      const style = (i + 1) % 3;
+      const tint = waterfrontPalette[style][Math.floor(random() * 3)];
+      plots.push([x, z, w, h, 16, false]);
+      block(x, base, z, w, h, 16, tint, 4 + style);
+      if (base + h > 7) pad(x, base + h, z, w, 16, [...slate, .02]);
+      if (i % 3) avenueTree(face, x - 13, base, z - dir * 11, 12.7, 6, i % 4);
+      anchor(x);
+    }
+  }
+  paintStreets(facades.image, plots);
   const geo = new T.BufferGeometry(),
     pts = new T.BufferGeometry();
   const attr = (geo, name, data, count) =>
@@ -765,9 +894,14 @@ export function createCity(scene, light) {
     })
   );
   city.frustumCulled = lamps.frustumCulled = false;
+  const select = cityVisibility(geo, lotEnds, uniforms);
+  let mainCamera;
+  // The river supplies its cropped, oblique projection only at draw time.
+  city.onBeforeRender = (renderer, scene, camera) => select(camera, mainCamera);
   scene.add(city, lamps);
   return {
     update(camera) {
+      mainCamera = camera;
       uniforms.focal.value = (900 * camera.projectionMatrix.elements[5]) / 2;
     },
     dispose() {
