@@ -24,9 +24,7 @@ const metal = 1,
   led = 6,
   fabric = 7,
   video = 8,
-  vinyl = 10,
   bottle = 11,
-  mixer = 12,
   wetPaint = 13,
   hullGlass = 14,
   portGlass = 15,
@@ -840,67 +838,13 @@ function speakers(b, side) {
   }
 }
 
-function decks(b, side) {
-  const x = -16.51,
-    z = side * 1.25;
-  b.bevel(x, 6.507, z, 0.834, 0.092, 0.929, 0.027, black);
-  b.add(platter, x, 6.563, z, 0.338, 0.039, 0.338, steel, metal);
-  b.add(platter, x, 6.59, z, 0.316, 0.017, 0.316, black, vinyl);
-  b.add(barrel, x, 6.609, z, 0.009, 0.024, 0.009, steel, metal);
-  // Tonearm, cartridge and transport controls on either side of the mixer.
-  const pivot = z + side * 0.36;
-  b.add(barrel, x - 0.26, 6.598, pivot, 0.053, 0.092, 0.053, steel, metal);
-  join(b, [x - 0.26, 6.636, pivot], [x + 0.064, 6.636, z + side * 0.25], 0.019, steel);
-  b.box(x + 0.088, 6.62, z + side * 0.242, 0.068, 0.04, 0.03, brass, metal);
-  for (let i = 0; i < 3; i++) {
-    b.add(
-      barrel,
-      x + 0.31,
-      6.559,
-      z + side * (0.357 - i * 0.081),
-      0.033,
-      0.017,
-      0.033,
-      i === 0 ? amber : ice,
-      lamp
-    );
-  }
-  for (let j = 0; j < 5; j++) {
-    const channel = side * (0.076 + j * 0.136);
-    b.box(x + 0.11, 6.515, channel, 0.373, 0.006, 0.014, 0x040608);
-    const value = x + 0.105 + 0.127 * Math.sin(j + side);
-    b.bevel(value, 6.534, channel, 0.046, 0.039, 0.079, 0.008, 0x434a5d, enamel);
-    b.box(value, 6.555, channel, 0.006, 0.005, 0.073, ivory);
-    for (let k = 0; k < 3; k++) {
-      const at = x - 0.15 - 0.095 * k;
-      b.add(barrel, at, 6.518, channel, 0.036, 0.012, 0.036, 0x696b77);
-      b.add(barrel, at, 6.54, channel, 0.027, 0.049, 0.027, black, enamel);
-      const angle = 0.94 * Math.sin(16 * channel + 2 * k);
-      b.box(
-        at + 0.012 * Math.cos(angle),
-        6.566,
-        channel - 0.012 * Math.sin(angle),
-        0.024,
-        0.004,
-        0.006,
-        k === 0 ? amber : ice,
-        lamp,
-        [0, angle, 0]
-      );
-    }
-    b.box(x + 0.344, 6.52, channel, 0.044, 0.023, 0.064, (j + side) % 3 ? ice : amber, lamp);
-  }
-}
-
 function soundStage(b) {
   b.bevel(-15.64, 5.159, 0, 3.33, 0.318, 7.37, 0.137, navy);
-  b.bevel(-16.58, 5.824, 0, 0.941, 1.07, 5.12, 0.11, black);
-  b.bevel(-16.58, 6.396, 0, 1.04, 0.132, 5.24, 0.065, teak, wood);
-  b.box(-17.058, 5.881, 0, 0.038, 0.771, 4.836, black, led);
-  b.bevel(-16.51, 6.483, 0, 0.834, 0.058, 1.45, 0.02, black, mixer);
+  b.bevel(-16.49, 5.746, 0, 0.692, 0.89, 5.12, 0.11, black);
+  b.bevel(-16.46, 6.24, 0, 0.79, 0.132, 5.24, 0.065, teak, wood);
+  b.box(-16.848, 5.749, 0, 0.038, 0.695, 4.836, black, led);
   for (const side of [-1, 1]) {
     speakers(b, side);
-    decks(b, side);
     b.box(-15.74, 7.08, side * 3.86, 0.19, 4.18, 0.19, brass, metal);
   }
   b.box(-14.34, 7.58, 0, 0.39, 3.36, 7.97, navy, metal);

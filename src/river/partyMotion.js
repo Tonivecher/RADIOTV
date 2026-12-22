@@ -110,6 +110,20 @@ export function createFloorScore() {
         hand[key] = 0.44 * hand[key] + 0.28 * (previous.arms[side][key] + next.arms[side][key]);
     }
     exchange(pose, spot, beat);
+    if (spot.rally) {
+      const w = spot.rally, cue = Math.PI * beat + spot.phase;
+      pose.nod -= w * (0.12 + 0.062 * cos(cue));
+      pose.pitch -= w * 0.078;
+      pose.sink *= 1 - 0.46 * w;
+      for (let k = 0; k < 2; k++) {
+        const lift = w * (k === (spot.index & 1) || spot.index % 5 === 0 ? 1 : 0.25);
+        const arm = pose.arms[k];
+        arm.lift += (2.76 + 0.21 * cos(cue + k) - arm.lift) * lift;
+        arm.bend += (0.41 + 0.25 * sin(cue) - arm.bend) * lift;
+        arm.sweep += (0.43 + 0.19 * cos(cue) - arm.sweep) * lift;
+        arm.wrist += 0.39 * sin(cue * 0.5) * lift;
+      }
+    }
     meetingPose(pose, spot, beat, energy);
     return pose;
   };
@@ -221,7 +235,6 @@ export function partyMotion(bind) {
   }
 
   function dance(rig, mesh, spot, beat, energy, accent, pose) {
-    if (spot.role === 'dj') return softenRoll(rig);
     pose ??= original(beat, spot, energy, accent);
     mesh.position.y = spot.y + 0.008 + pose.jump;
     movement.gesture(rig, pose, beat, spot.index);

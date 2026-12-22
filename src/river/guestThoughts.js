@@ -57,7 +57,7 @@ export function guestThoughts(group) {
       if (!cue || elapsed - started >= cue.duration) return;
       const { start, id, duration } = cue;
       const actor = actors[id];
-      if (!actor?.rig) return;
+      if (!actor?.rig && !actor?.anchor) return;
       const line = lineFor(cue, lap, document.documentElement.lang === 'en');
       if (line !== text) {
         ctx.font = font;
@@ -70,7 +70,8 @@ export function guestThoughts(group) {
       // another passenger in the foreground can pass in front of the text.
       group.updateWorldMatrix(true, false);
       actor.mesh.updateMatrix();
-      if (actor.rig.length === 16)
+      if (actor.anchor) sprite.position.copy(actor.anchor);
+      else if (actor.rig.length === 16)
         sprite.position.set(0, 0.29, 0).applyMatrix4(actor.rig[2]);
       else sprite.position.set(0, 1.814, -0.02).applyMatrix4(actor.rig[5]);
       sprite.position.y += 0.037 * show;
