@@ -465,7 +465,7 @@ export function cruiseLiner(scene, light, invalidate) {
       deck.visible = name.visible = dist < 167;
       // Stopping the travelling camera holds the encounters in frame, while
       // the DJ and crowd keep playing through the set on the ambient clock.
-      const boothTime = s.skateTime == null ? t : s.voyageTime + (t - s.skateTime);
+      const boothTime = s.boothTime ?? (s.skateTime == null ? t : s.voyageTime + (t - s.skateTime));
       party.update(company, dist, radio, s.shipX - s.cameraX, lane - s.cameraZ, s.voyageTime,
         s.eye - group.position.y, boothTime);
       walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ,

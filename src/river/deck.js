@@ -3,7 +3,7 @@ import { dressGuest } from './nightCast.js';
 import { castData, castFiles, costume, danceTrack } from './company.js';
 import { performer } from './performer.js';
 import { resident } from './resident.js';
-import { crowdResponse, setTime } from './djSet.js';
+import { crowdResponse, djMark, setTime } from './djSet.js';
 import { smokingGesture } from './gesture.js';
 import { partyMotion } from './partyMotion.js';
 import { partyEffects } from './partyEffects.js';
@@ -497,7 +497,7 @@ export function guestList() {
     couple(-25.15, s * 7.805, 1.32, 0, s, 8 + 4.25 * s, s === 1 ? [4, 1] : [5, 3], true);
     couple(-20.3, s * 7.805, 1.32, 0, s, 6 + 3.46 * s, s === 1 ? [0, 5] : [1, 2], true);
   }
-  add(-15.93, 0, -Math.PI / 2, 5.318);
+  add(djMark.x, djMark.z, djMark.heading, djMark.y);
   Object.assign(list.at(-1), { role: 'dj', style: 6, take: 6, scale: 1.04 });
   // Vary the grouping nearest the lens so that identical outfits do not
   // stand side by side or obscure the sightline to the mixing desk.
@@ -837,7 +837,7 @@ export function deckParty(parent, light, invalidate) {
       const spot = spots[i];
       if (spot.role === 'dj') {
         artist ??= resident(light, null, controller.signal, invalidate);
-        artist.mesh.position.set(x, y + 0.008, z);
+        artist.mesh.position.set(x, y + djMark.lift, z);
         artist.mesh.rotation.y = spot.heading;
         group.add(artist.mesh);
         return artist;

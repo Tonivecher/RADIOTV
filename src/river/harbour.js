@@ -6,7 +6,7 @@ import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence, followBooth } from './travelling.js';
-import { voyage, voyagePeriod } from './voyage.js';
+import { broadcast } from './djCamera.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
 import { createScooters } from './scooters.js';
@@ -121,6 +121,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     lights = lamps(fleet),
     post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
+  const direct = broadcast(run);
   const track = new T.Vector3();
   let trackedCar = -1;
   let w = 0,
@@ -150,7 +151,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     if (!w || !h || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const s = voyage(run, t, aspect, pan, fx.time, u.waterY.value);
+    const s = direct(t, aspect, pan, fx.time, u.waterY.value);
     // Rebase by whole bridge spans and texture periods, outside the camera math.
     const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
     const x = s.cameraX - origin,
@@ -194,7 +195,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     const pos = fx.position(fx.time, w, h);
     // Give the skyline room on a wide shot. Keep the pointer target
     // registered to the projected sculpture as the camera pulls away.
-    const scale = 0.58 * (1 - (0.32 + 0.1 * portrait) * s.reveal);
+    const scale = 0.58 * (1 - (0.32 + 0.1 * portrait) * s.reveal) * (s.djView ? 0.72 : 1);
     const margin = Math.min(0.45 * Math.min(w, h), pos.radius * scale * 1.22 + 8);
     pos.x = clamp(pos.x, margin, w - margin);
     pos.y = clamp(pos.y - h * (0.06 * portrait * s.reveal + (s.formLift ?? 0)), margin, h - margin);
@@ -202,7 +203,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     fx.area.y = pos.y / h;
     fx.area.rx *= scale;
     fx.area.ry *= scale;
-    ship.thought(s.voyageTime, Math.round(t / voyagePeriod), camera, ui.showForm ? fx.area : null);
+    ship.thought(s.voyageTime, s.number, camera, ui.showForm ? fx.area : null);
     fx.animate(dt);
     // Keep the broadcast form in the foreground as the camera moves past the
     // liner or tilts over the water. Scale it by the same screen-space frustum.
@@ -219,7 +220,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     scooters.renderWake(renderer);
-    river.reflect(renderer, camera, w, h, t);
+    river.reflect(renderer, camera, w, h, s.skateTime);
     post.render(scene, camera, s.focus);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
       firstFrame = true;

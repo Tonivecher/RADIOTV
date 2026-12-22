@@ -5,6 +5,7 @@ const { lerp, smootherstep, euclideanModulo } = MathUtils;
 export const surface = 1.069;
 export const channel = 0.041;
 export const wheel = 0.413;
+export const djMark = { x: -15.93, y: 5.318, z: 0, heading: -Math.PI / 2, lift: 0.008 };
 
 export function makeControls() {
   const list = [];
