@@ -88,6 +88,85 @@ test('manual cuts share one live performance and release the original edit even 
   }
 });
 
+test('four deck positions and every roof performer can be held through a train gap', () => {
+  const direct = broadcast(sequence(7));
+  const lens = s => [s.cameraX, s.cameraZ, s.eye, s.pitch, s.angle, s.fov];
+  for (const t of [0, 15, 60, 170, 314, 3 * broadcastPeriod + 19]) {
+    const shot = (mode, step = 0, dt = 0) => direct(t, 1.6, 0, t + dt, water, mode, step);
+    const original = shot('auto');
+    if (t === 314) assert.equal(original.visible, false);
+    const angles = new Set();
+    for (let i = 0; i < 4; i++) {
+      const s = shot('deck', i);
+      angles.add(s.angle);
+      assert.equal(s.focus, 0);
+      assert.equal(s.djView, undefined);
+      assert.deepEqual(lens(s), lens(shot('deck', i - 4)));
+    }
+    assert.equal(angles.size, 4);
+    const cast = new Set();
+    for (let i = 0; i < 7; i++) {
+      const s = shot('roof', i);
+      cast.add(s.soloist);
+      assert.equal(s.visible, true);
+      assert.equal(s.arrival, 1);
+      assert.equal(s.focus, 1);
+      assert.equal(s.number, original.number);
+      assert.equal(s.soloist, shot('roof', i - 7).soloist);
+      assert.equal(s.soloist, shot('roof', i, 7200).soloist);
+      if (i === 0 && original.arcProgress >= 0 && original.focus === 1)
+        assert.equal(s.soloist, original.soloist);
+    }
+    assert.equal(cast.size, 7);
+    for (const mode of ['deck', 'ship', 'roof', 'train']) {
+      const s = shot(mode), held = shot(mode, 0, 7200);
+      const origin = mode === 'roof' || mode === 'train' ? 'trainX' : 'shipX';
+      assert(Math.abs(held[origin] - s[origin] - 7200 * s.cameraSpeed) < 1e-6);
+      assert(Math.abs(held.cameraX - held[origin] - (s.cameraX - s[origin])) < 0.15);
+      assert(Math.abs(held.boothTime - s.boothTime - 7200) < 1e-6);
+      assert.equal(held.djView, undefined);
+      assert.equal(held.focus, mode === 'roof' ? 1 : 0);
+    }
+    const resumed = shot('auto', 0, 7200);
+    const expected = broadcast(sequence(7))(t, 1.6, 0, t + 7200, water);
+    assert.deepEqual(lens(resumed), lens(expected));
+    assert.equal(resumed.visible, original.visible);
+    assert.equal(resumed.skateTime, original.skateTime);
+  }
+});
+
+test('wide lenses keep the swimming platform, bow and both train ends inside the frame', () => {
+  const camera = new PerspectiveCamera(), point = new Vector3(), rotation = new Euler();
+  for (const aspect of [0.36, 0.4, 390 / 844, 0.65, 1, 1.15, 1.25, 1.37, 1.6, 2.38]) {
+    for (let seed = 0; seed < 24; seed++) {
+      const direct = broadcast(sequence(seed));
+      for (const mode of ['ship', 'train']) {
+        const ship = mode === 'ship', t = seed * 14;
+        const s = direct(t, aspect, 0, t, water, mode);
+        const motion = shipMotion(t);
+        rotation.set(motion.pitch, Math.PI, motion.roll, 'YXZ');
+        camera.position.set(s.cameraX - (ship ? s.shipX : s.trainX),
+          s.eye - (ship ? water + motion.heave : 0), s.cameraZ - (ship ? lane : 0));
+        camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+        camera.fov = s.fov;
+        camera.setViewOffset(aspect, 1, 0, 0.5 - s.horizon, aspect, 1);
+        camera.updateMatrixWorld(true);
+        for (const x of ship ? [-40.6, 39.6] : [-141.75, 0]) {
+          for (const z of ship ? [-7.1, 7.1] : [-1.6, 1.6]) {
+            for (const y of [0, 7]) {
+              point.set(x, y, z);
+              if (ship) point.applyEuler(rotation);
+              point.project(camera);
+              assert(Math.abs(point.x) < 0.96 && Math.abs(point.y) < 0.64 && point.z < 1,
+                `${mode} edge at aspect ${aspect}, seed ${seed}`);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
 test('the moving face, live controls and responding floor stay framed in portrait and landscape', () => {
   const bones = () => Array.from({ length: 42 }, () => new Matrix4());
   const dj = performance(bones(), bones());

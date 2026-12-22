@@ -12,7 +12,7 @@ export const voyagePeriod = LAP + approach + departure;
 const opening = trackingTime(7.24);
 // Dolphin crossings use this same signed liner velocity to recover the
 // world position of a breach when opening the panorama mid-flight.
-const shipSpeed = 2.41;
+export const shipSpeed = 2.41;
 export const scooterCourse = createScooterCourse(voyagePeriod, shipSpeed, lane);
 
 export function shipMotion(t) {

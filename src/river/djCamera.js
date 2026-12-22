@@ -1,7 +1,7 @@
 import { Euler, MathUtils, Vector3 } from 'three';
 import { djMark } from './djSet.js';
-import { LAP } from './travelling.js';
-import { departure, lane, shipMotion, voyage, voyagePeriod } from './voyage.js';
+import { holdTrainShot, LAP, operator } from './travelling.js';
+import { departure, lane, shipMotion, shipSpeed, voyage, voyagePeriod } from './voyage.js';
 
 const { lerp, smoothstep } = MathUtils;
 const take = 4;
@@ -74,10 +74,62 @@ function boothCamera() {
   };
 }
 
+// Fixed marks in the clear aisles of the dance floor, measured in the
+// same stern-facing frame as the voyage. Eye XYZ, target XYZ and lens.
+const deckCuts = [
+  [16.68, 7.08, 0.15, 20.25, 5.7, 0.31, 54],
+  [22.35, 7.34, -7.87, 21.93, 5.8, -3.85, 54],
+  [28.23, 7.42, 0.06, 23.17, 5.64, 0.04, 53],
+  [21.6, 7.27, 7.94, 21.75, 5.81, 3.24, 55],
+];
+
+function holdShipShot(s, wide, step, elapsed, aspect, pan, ambient, water) {
+  const portrait = 1 - smoothstep(aspect, 0.4, 1.36);
+  const narrow = 1 - smoothstep(aspect, 0.38, 0.55);
+  const hand = operator(ambient);
+  const sway = shipMotion(ambient);
+  const index = MathUtils.euclideanModulo(step, deckCuts.length);
+  let [x, y, z, tx, ty, tz, fov] = deckCuts[index];
+  if (wide) {
+    // Sight along the hull on a phone and across it on a wide screen.
+    x = 43 + 54 * portrait;
+    y = 27 + 16 * portrait;
+    z = 62 - 27 * portrait;
+    // The aft swimming platform projects beyond the waterline on the right.
+    tx = 8.3 + 8.4 * portrait;
+    ty = 6;
+    tz = 0;
+    const square = smoothstep(aspect, 0.67, 1.1) * (1 - smoothstep(aspect, 1.1, 1.58));
+    fov = 43 + 12 * portrait + 9 * narrow + 5.5 * square;
+  } else {
+    y += 0.12 * portrait;
+    fov += 13 * portrait + 4 * narrow;
+  }
+  s.shipX -= shipSpeed * elapsed;
+  s.cameraSpeed = -shipSpeed;
+  s.cameraX = s.shipX + x + hand.x;
+  s.cameraZ = lane + z + hand.z;
+  s.eye = water + y + hand.y + (wide ? 0 : sway.heave - x * sway.roll + z * sway.pitch);
+  s.angle = Math.atan2(x - tx, z - tz) + hand.yaw + pan * aspect * 0.12;
+  s.pitch = Math.atan2(ty - y, Math.hypot(x - tx, z - tz)) + hand.tilt;
+  s.roll = hand.roll;
+  s.fov = fov;
+  s.horizon = wide ? 0.5 : 0.47;
+  s.near = wide ? 0.95 : 0.085;
+  s.focus = s.close = 0;
+  s.reveal = 1;
+  s.formLift = wide ? 0.04 : 0.105;
+  s.djView = undefined;
+  s.skateTime += elapsed;
+  s.voyageTime += elapsed;
+  // Both ends of the encounter sequence have everyone on their own marks.
+  s.partyTime = MathUtils.euclideanModulo(s.partyTime, 54);
+}
+
 export function broadcast(run) {
   const frame = boothCamera();
   let lastLap, cuts, previousView, pinnedAt, pause = 0;
-  return (t, aspect, pan, ambient, water, camera = 'auto') => {
+  return (t, aspect, pan, ambient, water, camera = 'auto', step = 0) => {
     const lap = Math.floor(t / broadcastPeriod);
     if (lap !== lastLap) {
       cuts = schedule(run, lap);
@@ -125,9 +177,16 @@ export function broadcast(run) {
       pinnedAt = undefined;
     } else {
       pinnedAt ??= ambient;
-      s.partyTime = a + (ambient - pinnedAt);
-      s.cameraSpeed = 0;
-      if (camera !== s.djView) frame(s, camera, 0.5, aspect, pan, ambient, water);
+      const elapsed = ambient - pinnedAt;
+      s.partyTime = a + elapsed;
+      if (camera === 'deck' || camera === 'ship') {
+        holdShipShot(s, camera === 'ship', step, elapsed, aspect, pan, ambient, water);
+      } else if (camera === 'roof' || camera === 'train') {
+        holdTrainShot(run, s, camera === 'train', step, elapsed, aspect, pan, ambient);
+      } else {
+        s.cameraSpeed = 0;
+        if (camera !== s.djView) frame(s, camera, 0.5, aspect, pan, ambient, water);
+      }
     }
     return s;
   };

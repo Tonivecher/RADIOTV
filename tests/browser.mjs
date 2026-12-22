@@ -242,7 +242,7 @@ try {
     await stage.locator('.drift-play').waitFor();
   });
 
-  await check('DJ camera selection, keyboard cuts and automatic playback share one panorama', async () => {
+  await check('manual shots, dancer controls and automatic playback share one panorama', async () => {
     const stage = pageA.locator('.drift-stage');
     const camera = stage.locator('.drift-camera-toggle');
     assert.equal(await stage.getAttribute('data-camera'), 'auto');
@@ -253,19 +253,27 @@ try {
     const canvas = await stage.locator('.drift-world').elementHandle();
     await camera.click();
     const choices = stage.locator('#drift-cameras button');
-    assert.equal(await choices.count(), 4);
+    const modes = ['auto', 'face', 'hands', 'floor', 'deck', 'roof', 'ship', 'train'];
+    assert.equal(await choices.count(), modes.length);
     await pageA.keyboard.press('Escape');
     assert(await camera.evaluate(el => document.activeElement === el));
-    for (const [index, mode] of ['auto', 'face', 'hands', 'floor'].entries()) {
+    for (const [index, mode] of modes.entries()) {
       await camera.click();
       await choices.nth(index).click();
       assert.equal(await stage.getAttribute('data-camera'), mode);
       assert.equal(await camera.getAttribute('aria-expanded'), 'false');
+      const cuts = stage.locator('.drift-camera-cuts button');
+      if (mode === 'deck' || mode === 'roof') {
+        assert.equal(await cuts.count(), 2);
+        await cuts.last().click();
+        await pageA.keyboard.press('ArrowLeft');
+        assert.equal(await stage.getAttribute('data-camera'), mode);
+      } else assert.equal(await cuts.count(), 0);
     }
     await stage.locator('.drift-camera-auto').click();
     assert.equal(await stage.getAttribute('data-camera'), 'auto');
-    for (const [key, mode] of [['1', 'face'], ['2', 'hands'], ['3', 'floor'], ['0', 'auto']]) {
-      await pageA.keyboard.press(key);
+    for (const mode of [...modes.slice(1), 'auto']) {
+      await pageA.keyboard.press(String(modes.indexOf(mode)));
       await pageA.locator(`.drift-stage[data-camera="${mode}"]`).waitFor();
     }
     assert(await canvas.evaluate(el => el.isConnected));

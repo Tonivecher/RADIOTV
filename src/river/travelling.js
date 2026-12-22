@@ -247,8 +247,8 @@ function panorama(i, shot, f, aspect, baseX, velocity, radius, dRadius) {
     reveal,
   };
 }
+const opening = trackingTime(7.24);
 export function sequence(firstTake = 0) {
-  const opening = trackingTime(7.24);
   let lastPass, plan;
   return (t, aspect, drag = 0, ambient = t) => {
     const clock = t + opening;
@@ -449,6 +449,33 @@ export function sequence(firstTake = 0) {
       overpass: top * (1 - reveal),
     };
   };
+}
+
+// Sample an established shot but keep the same cast and follow the moving
+// train. The editor's route clock may be on the liner or between trains.
+export function holdTrainShot(run, s, wide, step, elapsed, aspect, pan, ambient) {
+  const count = s.shots.length;
+  const index = ((s.soloist + step) % count + count) % count;
+  const shot = s.shots[index];
+  const onDancer = s.arcProgress >= 0 && s.focus === 1 && s.soloist === index;
+  const front = shot.start + shot.duration * (shot.sweep === 2 ? 0.045 : 0.5);
+  const sample = wide ? s.flyby : onDancer ? s.age : front;
+  const lens = run(s.number * LAP + sample - opening, aspect, pan, ambient);
+  // Keep the wheels, background and lights moving without reaching the
+  // seven-second gap or letting the next automatic edit take over.
+  const trainX = s.trainX + elapsed * s.speed;
+  lens.cameraX += trainX - lens.trainX;
+  lens.trainX = trainX;
+  lens.age = (s.age + elapsed) % LAP;
+  lens.visible = true;
+  lens.arrival = 1;
+  lens.cameraSpeed = s.speed;
+  if (!wide && !onDancer) {
+    const distance = Math.hypot(lens.cameraX - trainX + boothAt(index), lens.cameraZ);
+    const span = 4.65 + 0.65 * (1 - smooth((aspect - 0.45) / 0.85));
+    lens.fov = (360 / Math.PI) * Math.atan(span / (2 * distance));
+  }
+  Object.assign(s, lens, { near: 0.95, formLift: wide ? 0.04 : 0.1, djView: undefined });
 }
 
 // A coach can still be several metres off axis at the beginning of a shot.

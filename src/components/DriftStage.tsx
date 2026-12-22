@@ -36,6 +36,9 @@ const icons = {
   face: <path d="M3 14v-3a9 9 0 1 1 18 0v3M3 14a2 2 0 0 1 2-2h2v8H5a2 2 0 0 1-2-2zm18 0a2 2 0 0 0-2-2h-2v8h2a2 2 0 0 0 2-2z" />,
   floor: <path d="M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zM5 20a7 6 0 0 1 14 0M18 5a3.5 3.5 0 0 1 0 6.5m2 3a5 5 0 0 1 2.5 4M6 5a3.5 3.5 0 0 0 0 6.5m-2 3a5 5 0 0 0-2.5 4" />,
   check: <path d="m5 12 4.5 4.5L19 7" />,
+  deck: <path d="M7 6a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm10 1a2 2 0 1 1 0-4 2 2 0 0 1 0 4zM1 7l5 3 6-2m-6 2 2 5-4 6m4-6 4 5m2-10 4 1 4-5m-4 5-2 5-2 6m2-6 5 5" />,
+  roof: <path d="M10 4a2 2 0 1 1 4 0 2 2 0 0 1-4 0zM4 5l7 4 4-1 5-5m-9 6 2 5-5 5m5-5 3 5M3 22h18" />,
+  ship: <path d="M5 11V6h14v5M9 6V3h6v3m-9 11L3 12l9-3 9 3-3 5m-6-8v8M2 20q2.5 2 5 0t5 0 5 0 5 0" />,
   form: (
     <>
       <circle cx="12" cy="12" r="7.5" />
@@ -69,7 +72,7 @@ export function DriftIcon({ name, size = 21 }: { name: keyof typeof icons; size?
 }
 
 const stations: readonly string[] = CHANNEL_ORDER;
-const cameras: readonly CameraMode[] = ['auto', 'face', 'hands', 'floor'];
+const cameras: readonly CameraMode[] = ['auto', 'face', 'hands', 'floor', 'deck', 'roof', 'ship', 'train'];
 const cycles = [1, 2, 4, 8];
 const signatureForms = [
   [0, 1],
@@ -94,7 +97,12 @@ const labels = {
   ru: {
     scene: 'Панорама',
     camera: 'Камера',
-    views: { auto: 'Авто', face: 'DJ крупно', hands: 'Руки на пульте', floor: 'Из-за плеча' },
+    views: {
+      auto: 'Авто', face: 'DJ крупно', hands: 'Руки на пульте', floor: 'Из-за плеча',
+      deck: 'Танцы на палубе', roof: 'Танцы на вагонах', ship: 'Корабль целиком', train: 'Поезд целиком',
+    },
+    deckCuts: ['Предыдущий вид палубы', 'Следующий вид палубы'],
+    roofCuts: ['Предыдущая танцовщица', 'Следующая танцовщица'],
     resumeCamera: 'Вернуть автоматическую камеру',
     train: 'Остановить поезд',
     resume: 'Продолжить путь',
@@ -135,7 +143,12 @@ const labels = {
   en: {
     scene: 'Panorama',
     camera: 'Camera',
-    views: { auto: 'Auto', face: 'DJ close-up', hands: 'Hands on decks', floor: 'Over the shoulder' },
+    views: {
+      auto: 'Auto', face: 'DJ close-up', hands: 'Hands on decks', floor: 'Over the shoulder',
+      deck: 'Deck dancers', roof: 'Train dancers', ship: 'Full ship', train: 'Full train',
+    },
+    deckCuts: ['Previous deck view', 'Next deck view'],
+    roofCuts: ['Previous dancer', 'Next dancer'],
     resumeCamera: 'Resume automatic camera',
     train: 'Stop the train',
     resume: 'Resume train',
@@ -203,6 +216,7 @@ function initialOptions(): SceneOptions {
   const values: SceneOptions = {
     ...defaultShape,
     camera: 'auto',
+    cameraTake: 0,
     reduced: false,
     skyPaused: false,
     skyMinutes: cycles.includes(minutes) ? minutes : 2,
@@ -262,8 +276,16 @@ export function DriftStage(p: Props) {
   const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
   const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));
   const toggleForm = () => setPanel((v) => (v === 'form' ? null : 'form'));
+  const cuts = settings.camera === 'deck' ? l.deckCuts : settings.camera === 'roof' ? l.roofCuts : null;
+  const stepCamera = useCallback((step: number) => {
+    setSettings((s) => ({ ...s, cameraTake: s.cameraTake + step }));
+  }, []);
   const selectCamera = useCallback((camera: CameraMode) => {
-    setSettings((s) => ({ ...s, camera, stopped: camera === 'auto' ? false : s.stopped }));
+    setSettings((s) => ({
+      ...s, camera,
+      cameraTake: s.camera === camera ? s.cameraTake : 0,
+      stopped: camera === 'auto' ? false : s.stopped,
+    }));
     setPanel(null);
     if (root.current?.querySelector('.drift-camera :focus, .drift-camera-auto:focus'))
       cameraToggle.current?.focus({ preventScroll: true });
@@ -344,14 +366,20 @@ export function DriftStage(p: Props) {
         render === 'ready' && !p.preparing && (!panel || panel === 'camera') &&
         !event.defaultPrevented && !event.repeat && !event.isComposing &&
         !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-        /^[0-3]$/.test(event.key) &&
         !(event.target instanceof Element && event.target.closest(
           'input, textarea, select, [contenteditable], [role="textbox"], [role="dialog"]'
         ))
       ) {
-        event.preventDefault();
-        selectCamera(cameras[Number(event.key)]);
-        return;
+        if (/^[0-7]$/.test(event.key)) {
+          event.preventDefault();
+          selectCamera(cameras[Number(event.key)]);
+          return;
+        }
+        if (cuts && !panel && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          event.preventDefault();
+          stepCamera(event.key === 'ArrowLeft' ? -1 : 1);
+          return;
+        }
       }
       if (event.key !== 'Escape') return;
       if (panel) {
@@ -374,7 +402,7 @@ export function DriftStage(p: Props) {
       window.removeEventListener('keydown', keydown);
       window.removeEventListener('pointerdown', close);
     };
-  }, [panel, clean, p.visible, p.preparing, render, selectCamera]);
+  }, [panel, clean, p.visible, p.preparing, render, selectCamera, cuts, stepCamera]);
   useEffect(() => {
     if (!p.visible) return;
     if (clean || restoreFocus.current) {
@@ -661,6 +689,20 @@ export function DriftStage(p: Props) {
             </AnimatePresence>
           </div>
         </section>
+        {cuts && !panel && !fallback && (
+          <div className="drift-camera-cuts" role="group" aria-label={l.views[settings.camera]}>
+            {cuts.map((label, index) => (
+              <button
+                key={label}
+                {...title(label)}
+                aria-keyshortcuts={index ? 'ArrowRight' : 'ArrowLeft'}
+                onClick={() => stepCamera(index ? 1 : -1)}
+              >
+                <DriftIcon name={index ? 'right' : 'left'} />
+              </button>
+            ))}
+          </div>
+        )}
         {p.error && (
           <div className="drift-error" role="alert">
             {p.error}

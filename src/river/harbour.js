@@ -167,7 +167,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     if (!w || !h || !renderer || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const s = direct(t, aspect, pan, fx.time, u.waterY.value, ui.camera);
+    const s = direct(t, aspect, pan, fx.time, u.waterY.value, ui.camera, ui.cameraTake);
     // Rebase by whole bridge spans and texture periods, outside the camera math.
     const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
     const x = s.cameraX - origin,
@@ -219,7 +219,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     fx.area.y = pos.y / h;
     fx.area.rx *= scale;
     fx.area.ry *= scale;
-    ship.thought(s.djView ? -1 : s.voyageTime, s.number, camera, ui.showForm ? fx.area : null);
+    const dialogueTime = ui.camera === 'deck' ? s.partyTime : s.djView || ui.camera === 'ship' ? -1 : s.voyageTime;
+    ship.thought(dialogueTime, s.number, camera, ui.showForm ? fx.area : null);
     fx.animate(dt);
     // Keep the broadcast form in the foreground as the camera moves past the
     // liner or tilts over the water. Scale it by the same screen-space frustum.
