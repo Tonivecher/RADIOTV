@@ -89,8 +89,12 @@ function lamps(fleet) {
   };
 }
 export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
-  const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
-  renderer.info.autoReset = false;
+  function createRenderer() {
+    const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
+    renderer.info.autoReset = false;
+    return renderer;
+  }
+  let renderer = createRenderer();
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(38, 1, 0.95, 4500);
   const orb = new T.Group();
@@ -118,37 +122,49 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
   const ship = cruiseLiner(scene, u, watch('party'));
   const scooters = createScooters(scene, u);
   const river = createRiver(scene, u, [...traffic.wakes, ship.wake], scooters.water),
-    lights = lamps(fleet),
-    post = lens(renderer, u);
+    lights = lamps(fleet);
+  let post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
   const direct = broadcast(run);
   const track = new T.Vector3();
   let trackedCar = -1;
   let w = 0,
     h = 0,
+    reflectionWidth = 0,
+    reflectionHeight = 0,
     drag = 0,
     pan = 0;
   function resize(quality = 1) {
     const width = canvas.clientWidth,
       height = canvas.clientHeight;
-    if (!width || !height) return;
-    let dpr =
-      Math.min(
-        devicePixelRatio || 1,
-        1.8,
-        Math.sqrt(2220000 / (width * height)),
-        2220 / width,
-        1740 / height
-      ) * quality;
-    w = Math.round(width * dpr);
-    h = Math.round(height * dpr);
-    renderer.setSize(w, h, false);
-    post.resize(w, h);
-    fx.resize(w, h);
+    if (!width || !height || !renderer || context.isContextLost()) return;
+    const { reflection, samples, scale } = typeof quality === 'number'
+      ? { reflection: quality, samples: 4, scale: quality }
+      : quality;
+    const dpr = Math.min(
+      devicePixelRatio || 1,
+      1.8,
+      Math.sqrt(2220000 / (width * height)),
+      2220 / width,
+      1740 / height
+    );
+    // Both passes start from the original viewport. Changing the main
+    // resolution must not downsample the reflection a second time.
+    reflectionWidth = Math.round(width * dpr) * reflection;
+    reflectionHeight = Math.round(height * dpr) * reflection;
+    const nextW = Math.round(width * dpr * scale),
+      nextH = Math.round(height * dpr * scale);
+    if (w !== nextW || h !== nextH) {
+      w = nextW;
+      h = nextH;
+      renderer.setSize(w, h, false);
+      fx.resize(w, h);
+    }
+    post.resize(w, h, samples);
     invalidate();
   }
   function draw(t, dt) {
-    if (!w || !h || context.isContextLost()) return;
+    if (!w || !h || !renderer || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
     const s = direct(t, aspect, pan, fx.time, u.waterY.value);
@@ -220,14 +236,33 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     scooters.renderWake(renderer);
-    river.reflect(renderer, camera, w, h, s.skateTime);
+    river.reflect(renderer, camera, reflectionWidth, reflectionHeight, s.skateTime);
     post.render(scene, camera, s.focus);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
       firstFrame = true;
       onAsset?.('frame', true);
     }
   }
-  canvas.addEventListener('webglcontextrestored', invalidate);
+  function lost(event) {
+    event.preventDefault();
+    if (!renderer) return;
+    // Drop Three's old WebGL handles before a resize or an MSAA switch can
+    // dispose them in the restored context. Keep the CPU scene and clocks.
+    scene.traverse((object) => {
+      if (object.isInstancedMesh) object.dispose();
+    });
+    post.dispose();
+    renderer.dispose();
+    renderer = null;
+    w = h = 0;
+  }
+  function restored() {
+    renderer = createRenderer();
+    post = lens(renderer, u);
+    resize();
+  }
+  canvas.addEventListener('webglcontextlost', lost);
+  canvas.addEventListener('webglcontextrestored', restored);
   return {
     resize,
     draw,
@@ -235,7 +270,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
       drag = clamp(x / (canvas.clientWidth || 1), -0.4, 0.4);
     },
     destroy() {
-      canvas.removeEventListener('webglcontextrestored', invalidate);
+      canvas.removeEventListener('webglcontextlost', lost);
+      canvas.removeEventListener('webglcontextrestored', restored);
       disposeGulls();
       disposeSky();
       lights.dispose();
@@ -246,10 +282,12 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
       city.dispose();
       bridge.dispose();
       fleet.dispose();
-      post.dispose();
       scene.clear();
-      renderer.dispose();
-      renderer.forceContextLoss();
+      if (renderer) {
+        post.dispose();
+        renderer.dispose();
+        renderer.forceContextLoss();
+      }
     },
   };
 }
