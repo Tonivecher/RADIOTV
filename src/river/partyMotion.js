@@ -13,7 +13,15 @@ const phrase = (x, start, end, fade) =>
 // Four transfers make one out-and-back phrase. Leave both feet on the
 // deck for the sustained rolls. Step on the other phrases with only the
 // unloaded foot, and alternate the direction of the next touch.
-function floorStep(pose, spot, beat, energy) {
+function floorStep(pose, spot, beat, energy, mood) {
+  const activeMood = mood && mood.active !== false ? mood : null;
+  const bounceScale = activeMood ? activeMood.bounceScale ?? 1 : 1;
+  const swayScale = activeMood ? activeMood.swayScale ?? 1 : 1;
+  const jumpScale = activeMood ? activeMood.jumpScale ?? 1 : 1;
+  if (activeMood) {
+    pose.jump *= jumpScale;
+    pose.rebound *= jumpScale;
+  }
   const { index, style, phase } = spot;
   const lead = index % 2 ? 1 : -1;
   const halfTime = (index + Math.floor(index / 7)) % 3 !== 1;
@@ -49,17 +57,17 @@ function floorStep(pose, spot, beat, energy) {
   const wave = 0.5 + 0.5 * cos(phrase);
   // An accented hip rises on the planted side, while the other knee
   // releases. The upper body follows a fraction of a beat later.
-  pose.x = drive * ((male ? 0.054 : 0.079) * weight + 0.013 * sin(orbit));
+  pose.x = drive * ((male ? 0.054 : 0.079) * weight + 0.013 * sin(orbit)) * swayScale;
   pose.z = -0.013 + 0.024 * roll + 0.012 * sin(2 * orbit - 0.6);
   pose.tilt = (male ? 0.054 : 0.101) * weight + 0.018 * roll;
   pose.yaw = drive * (0.22 * roll + 0.13 * sin(phrase) + 0.24 * pose.yaw);
   pose.sink = 0.035 + pose.rebound + 0.013 * (1 - weight ** 2) + 0.012 * wave
-    + drive * (male ? 0.011 : 0.007) * cos(2 * PI * time - 0.67);
+    + drive * (male ? 0.011 : 0.007) * cos(2 * PI * time - 0.67) * bounceScale;
   pose.lean = 0.052 * weight - 0.039 * roll + 0.026 * sin(phrase - 0.7);
   pose.pitch = 0.042 + 0.068 * sin(orbit - 0.71) + 0.23 * pose.pitch;
   pose.turn = 0.49 * pose.turn - 0.095 * roll + 0.11 * sin(phrase + 0.44);
-  pose.shrug = 0.049 * sin(PI * time - 0.5 + phase);
-  pose.nod = 0.049 * sin(PI * time - 1.11 + phase) + 0.044 * cos(orbit);
+  pose.shrug = 0.049 * sin(PI * time - 0.5 + phase) * bounceScale;
+  pose.nod = (0.049 * sin(PI * time - 1.11 + phase) + 0.044 * cos(orbit)) * bounceScale;
   pose.capture = 0.23 + 0.09 * wave;
   pose.hipClearance = 0.29;
   pose.glance = 0;
@@ -96,18 +104,24 @@ function exchange(pose, spot, beat) {
 export function createFloorScore() {
   const score = createDanceScore();
   const before = createDanceScore(), after = createDanceScore();
-  return (beat, spot, energy, accent, hz) => {
+  return (beat, spot, energy, accent, hz, mood) => {
     const pose = score(beat, spot, energy, accent, hz);
-    floorStep(pose, spot, beat, energy);
+    floorStep(pose, spot, beat, energy, mood);
     // Let gestures flow through the beat without freezing at each key.
     // Sample on both sides so a seek gives exactly the same arm position.
     const previous = before(beat - 0.36, spot, energy, accent, hz);
     const next = after(beat + 0.36, spot, energy, accent, hz);
+    const activeMood = mood && mood.active !== false ? mood : null;
+    const armScale = activeMood ? activeMood.armScale ?? 1 : 1;
     for (let side = 0; side < 2; side++) {
       const hand = pose.arms[side];
       hand.wrist = pose.wrist;
       for (const key of armAngles)
         hand[key] = 0.44 * hand[key] + 0.28 * (previous.arms[side][key] + next.arms[side][key]);
+      if (activeMood && armScale !== 1) {
+        hand.lift = Math.min(2.92, Math.max(0.08, 0.36 + (hand.lift - 0.36) * armScale));
+        hand.sweep *= armScale;
+      }
     }
     exchange(pose, spot, beat);
     if (spot.rally) {
@@ -222,8 +236,8 @@ export function partyMotion(bind) {
 
   // The upper-body pass also accepts an unmodified take with captured
   // foot contacts. In the live ensemble, step first sets the new contacts.
-  function step(rig, spot, beat, energy, accent, hz) {
-    const pose = score(beat, spot, energy, accent, hz);
+  function step(rig, spot, beat, energy, accent, hz, mood) {
+    const pose = mood ? score(beat, spot, energy, accent, hz, mood) : score(beat, spot, energy, accent, hz);
     movement.step(rig, pose);
     return pose;
   }

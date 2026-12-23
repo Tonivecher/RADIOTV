@@ -2,6 +2,7 @@ import * as T from 'three';
 import { Batch } from './coach.js';
 import { performer } from './performer.js';
 import { dancer, loadCompany } from './company.js';
+import { musicalCue } from './roofDance.js';
 
 export const boothX = 11.2;
 export const floorHeight = 4.266,
@@ -28,7 +29,7 @@ const frame = `
   varying float type;
   varying vec2 sight;
   uniform vec3 warm,zenith,haze,sun;
-  uniform float arrival,night,energy,time,roomId,focus;
+  uniform float arrival,night,energy,time,roomId,focus,chamber,surge;
   uniform vec3 accent;
   uniform vec4 feet;
   void main(){
@@ -37,6 +38,8 @@ const frame = `
     float edge=pow(max(0.,1.-abs(dot(V,N))),3.);
     vec3 lit=c*(.35+.24*(1.+N.y)+max(0.,dot(N,sun))*.45*warm);
     vec3 col=lit+mix(haze,zenith,.52)*(.115+edge*.24)+.19*pow(max(0.,dot(R,sun)),28.)*warm;
+    vec3 warmChamber=mix(accent,vec3(1.,.72,.42),.46*chamber);
+    vec3 flareCol=mix(vec3(1.,.78,.42),accent,.52);
     if(type>.5&&type<1.5){
       vec2 uv=local.xz;
       float ring=length(uv);
@@ -50,8 +53,10 @@ const frame = `
       float fan=exp(-28.*abs(ring-1.09))*(.49+.39*spoke);
       float inlay=exp(-87.*abs(abs(uv.x)-1.701+.29*cos(uv.y*1.7)));
       float shadow=exp(-dot(uv,uv)*3.2);
+      vec3 floorAccent=mix(accent,warmChamber,chamber);
       col=lit*(.9+.08*rib)+accent*(.08+halo*.24+stripe*(.6+.23*energy));
-      col+=vec3(.69,.46,.23)*(brass+.52*inlay)+accent*fan*(.57+.32*energy);
+      col+=vec3(.69,.46,.23)*(brass*(1.+.48*surge)+.52*inlay)+floorAccent*fan*(.57+.32*energy+.42*surge-.14*chamber);
+      col+=flareCol*brass*.28*surge;
       col+=vec3(.061,.047,.046)*groove*(1.-smoothstep(.78,.97,ring));
       vec2 left=uv-feet.xy,right=uv-feet.zw;
       float shoe=min(dot(left,left),dot(right,right));
@@ -61,12 +66,12 @@ const frame = `
       col+=vec3(.11,.12,.16)*pow(1.-abs(dot(N,V)),6.);
       col+=accent*.12*exp(-abs(1.33-abs(uv.y))*8.);
     }
-    if(type>1.5&&type<2.5)col=accent*(1.04+.23*energy)+.17*warm;
-    if(type>2.5&&type<3.5)col=vec3(1.,.86,.64)*(1.+.18*energy);
+    if(type>1.5&&type<2.5)col=mix(accent,flareCol,.38*surge)*(1.04+.23*energy+.48*surge)+.17*warm;
+    if(type>2.5&&type<3.5)col=mix(vec3(1.,.86,.64),flareCol,.3*surge)*(1.+.18*energy+.42*surge);
     if(type>3.5&&type<4.5){
       float reflection=.23+.62*smoothstep(-.24,.45,R.y)+.11*sin(R.y*45.);
       float spec=pow(max(0.,cos(R.x*3.4+R.z*2.7+R.y)),16.);
-      col=c*reflection+edge*accent*.35+spec*vec3(.59,.51,.39);
+      col=c*reflection+edge*accent*.35+spec*vec3(.59,.51,.39)+flareCol*surge*(.22+.36*edge);
     }
     if(type>4.5&&type<5.5){
       // A recessed turntable over the floor, with concentric light diffusers.
@@ -76,14 +81,16 @@ const frame = `
       float louvers=.5+.5*cos(az*48.);
       float line=exp(-abs(r-.784-.049*wave)*49.);
       float rim=exp(-abs(r-1.009)*65.)+.51*exp(-abs(r-.605)*56.);
-      col=vec3(.045,.044,.058)+accent*(line*(.89+.31*energy)+rim);
-      col+=vec3(1.,.79,.54)*(.25+.75*louvers)*exp(-abs(r-.927)*17.);
-      col+=.61*vec3(1.,.86,.69)*(1.-smoothstep(.235,.278,r));
+      vec3 roofGlow=mix(accent,warmChamber,chamber);
+      col=vec3(.045,.044,.058)+roofGlow*(line*(.89+.31*energy+.38*surge)+rim*(1.+.32*surge));
+      col+=mix(vec3(1.,.79,.54),flareCol,.35*surge)*(.25+.75*louvers)*exp(-abs(r-.927)*17.)*(1.+.45*surge-.12*chamber);
+      col+=.61*vec3(1.,.86,.69)*(1.-smoothstep(.235,.278,r))*(1.+.18*chamber+.28*surge);
     }
     if(type>5.5){
       float r=local.y*1.36+time*.29+roomId;
       float bank=.72+.28*sin(r);
-      col=accent*bank*(.88+.23*energy)+vec3(.23,.129,.054);
+      vec3 bankGlow=mix(accent,warmChamber,chamber);
+      col=bankGlow*bank*(.88+.23*energy+.34*surge-.16*chamber)+vec3(.23,.129,.054)*(1.+.35*chamber);
     }
     col=mix(col,haze,1.-exp(-.0038*max(0.,length(world-cameraPosition)-29.)));
     // Let the near frame pass between the camera and the dancer without
@@ -271,6 +278,8 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
       accent: { value: new T.Vector3(...tones[i]) },
       energy: { value: 0 },
       focus: { value: 0 },
+      chamber: { value: 0 },
+      surge: { value: 0 },
       roomId: { value: i },
     };
     const frameMat = new T.ShaderMaterial({
@@ -297,7 +306,21 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
   const shoe = new T.Vector3(),
     subject = new T.Vector3();
   let cast = -1,
-    company = castAssets;
+    company = castAssets,
+    lastTime = null;
+  const mood = {
+    active: false,
+    phase: 'groove',
+    confidence: 0,
+    bounceScale: 1,
+    swayScale: 1,
+    armScale: 1,
+    jumpScale: 1,
+    buildProgress: 0,
+    dropImpact: 0,
+    chamber: 0,
+    surge: 0,
+  };
   const controller = new AbortController();
   if (!company && typeof window !== 'undefined') {
     // The light rig also covers offline, unsupported decoders and failed requests.
@@ -330,13 +353,50 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
     },
     update(s, beat, r) {
       // Change the pairing only in the seven-second interval between trains.
-      if (cast !== s.number) {
+      const switched = cast !== s.number;
+      if (switched) {
         cast = s.number;
         for (let i = 0; i < rooms.length; i++) {
           const guest = rooms[(i + cast) % rooms.length].actor;
           rooms[i].room.add(guest.mesh);
         }
       }
+      const target = musicalCue(r.music);
+      const now = light.time?.value ?? 0;
+      const dt = lastTime === null ? null : now - lastTime;
+      lastTime = now;
+      if (switched || dt === null || Math.abs(dt) > 1.2 || dt < 0) {
+        mood.bounceScale = target.bounceScale;
+        mood.swayScale = target.swayScale;
+        mood.armScale = target.armScale;
+        mood.jumpScale = target.jumpScale;
+        mood.buildProgress = target.buildProgress;
+        mood.dropImpact = target.dropImpact;
+        mood.chamber = target.chamber;
+        mood.surge = target.surge;
+      } else {
+        const k = 1 - Math.exp(-dt * 4.2);
+        mood.bounceScale += (target.bounceScale - mood.bounceScale) * k;
+        mood.swayScale += (target.swayScale - mood.swayScale) * k;
+        mood.armScale += (target.armScale - mood.armScale) * k;
+        mood.jumpScale += (target.jumpScale - mood.jumpScale) * k;
+        mood.buildProgress += (target.buildProgress - mood.buildProgress) * k;
+        mood.dropImpact += (target.dropImpact - mood.dropImpact) * k;
+        mood.chamber += (target.chamber - mood.chamber) * k;
+        mood.surge += (target.surge - mood.surge) * k;
+      }
+      mood.phase = target.phase;
+      mood.confidence = target.confidence;
+      mood.active =
+        target.active ||
+        mood.chamber > 1e-4 ||
+        mood.surge > 1e-4 ||
+        mood.buildProgress > 1e-4 ||
+        mood.dropImpact > 1e-4 ||
+        Math.abs(mood.bounceScale - 1) > 1e-4 ||
+        Math.abs(mood.swayScale - 1) > 1e-4 ||
+        Math.abs(mood.armScale - 1) > 1e-4 ||
+        Math.abs(mood.jumpScale - 1) > 1e-4;
       const energy = Math.min(1, 0.7 * (r.bass || 0) + 0.33 * (r.mid || 0));
       const accent = Math.max(0, Math.cos(beat * Math.PI * 2)) ** 3 * (0.16 + energy * 0.84);
       for (let i = 0; i < rooms.length; i++) {
@@ -345,6 +405,8 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
         const actor = rooms[id].actor;
         uniforms.accent.value.fromArray(tones[id]);
         uniforms.energy.value = energy * 0.56 + accent * 0.44;
+        uniforms.chamber.value = mood.chamber;
+        uniforms.surge.value = mood.surge;
         actor.mesh.material.transparent = s.arrival < 1;
         room.visible = s.arrival > 0.001;
         if (!room.visible) continue;
@@ -364,7 +426,8 @@ export function roofStudios(coaches, light, { castAssets, invalidate } = {}) {
           attention,
           distance,
           attention ? Math.atan2(relative, s.cameraZ) : look,
-          attention ? Math.atan2(s.eye - floorHeight - 1.62, distance) : 0
+          attention ? Math.atan2(s.eye - floorHeight - 1.62, distance) : 0,
+          mood
         );
         if (attention) {
           subject.copy(actor.centre);

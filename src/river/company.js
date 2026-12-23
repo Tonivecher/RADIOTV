@@ -316,12 +316,13 @@ export function dancer(id, company, light) {
     attention = 0,
     distance = 0,
     bearing = heading,
-    elevation = 0
+    elevation = 0,
+    mood = undefined
   ) {
     mesh.geometry = distance > 21 ? company.distant : company.mesh;
     const t = beat + offset - swing * Math.sin(Math.PI * beat) ** 2;
     sample(t);
-    const pose = score(beat, energy);
+    const pose = mood ? score(beat, energy, mood) : score(beat, energy);
     movement.step(rig, pose);
     const phase = t * Math.PI * 2;
     const breathe = Math.sin(t * 0.79 + id);

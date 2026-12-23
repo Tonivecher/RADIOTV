@@ -1,5 +1,79 @@
 const { sin, cos, PI } = Math;
 const tau = 2 * PI;
+const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
+const lerp = (a, b, t) => a + (b - a) * t;
+
+export function musicalCue(music) {
+  if (!music || !music.playing || !(music.confidence > 0)) {
+    return {
+      active: false,
+      phase: 'groove',
+      confidence: 0,
+      bounceScale: 1,
+      swayScale: 1,
+      armScale: 1,
+      jumpScale: 1,
+      buildProgress: 0,
+      dropImpact: 0,
+      chamber: 0,
+      surge: 0,
+    };
+  }
+  const conf = clamp(music.confidence, 0, 1);
+  const phase = music.phase ?? 'groove';
+  const buildProgress =
+    phase === 'build'
+      ? music.timeToDrop != null
+        ? clamp(1 - (music.timeToDrop - 0.2) / 1.8, 0, 1)
+        : clamp(0.35 + 0.55 * (music.energy || 0), 0, 1)
+      : 0;
+  const dropImpact = clamp(
+    music.dropPulse || (phase === 'drop' ? Math.exp(-(music.dropAge || 0) / 1.6) : 0),
+    0,
+    1
+  );
+  let bounceScale = 1;
+  let swayScale = 1;
+  let armScale = 1;
+  let jumpScale = 1;
+  let chamber = 0;
+  let surge = 0.22 * dropImpact * conf;
+  if (phase === 'breakdown') {
+    bounceScale = lerp(1, 0.42, conf);
+    armScale = lerp(1, 0.68, conf);
+    swayScale = lerp(1, 1.07, conf);
+    jumpScale = 1 - conf;
+    chamber = 0.88 * conf;
+    surge = 0;
+  } else if (phase === 'build') {
+    bounceScale = lerp(1, 0.62 + 0.36 * buildProgress, conf);
+    armScale = lerp(1, 0.82 + 0.24 * buildProgress, conf);
+    swayScale = lerp(1, 0.86 + 0.14 * buildProgress, conf);
+    jumpScale = 1 - conf;
+    chamber = 0.18 * (1 - buildProgress) * conf;
+    surge = 0.38 * buildProgress * conf;
+  } else if (phase === 'drop') {
+    bounceScale = 1 + 0.22 * dropImpact * conf;
+    armScale = 1 + 0.16 * dropImpact * conf;
+    swayScale = 1 + 0.08 * dropImpact * conf;
+    jumpScale = 1;
+    chamber = 0;
+    surge = clamp((0.55 + 0.45 * dropImpact) * conf, 0, 1);
+  }
+  return {
+    active: true,
+    phase,
+    confidence: conf,
+    bounceScale,
+    swayScale,
+    armScale,
+    jumpScale,
+    buildProgress,
+    dropImpact,
+    chamber,
+    surge,
+  };
+}
 
 // Shoulder lift, sweep, elbow flexion and humeral twist (radians).
 // Guide the elbow around the body on the way from the hip to the hair.
@@ -147,7 +221,13 @@ function step(foot, solo, time, side, heading, width) {
 export function roofDance(id, beats = 4 * (solos[id].turns.length - 1), width = 1) {
   const solo = solos[id];
   const pose = { feet: [{}, {}], arms: solo.arms.map(() => ({})), hipClearance: 0.3 };
-  return (beat, energy) => {
+  return (beat, energy, mood) => {
+    const activeMood = mood && mood.active !== false ? mood : null;
+    const bounceScale = activeMood ? activeMood.bounceScale ?? 1 : 1;
+    const swayScale = activeMood ? activeMood.swayScale ?? 1 : 1;
+    const armScale = activeMood ? activeMood.armScale ?? 1 : 1;
+    const buildLift = activeMood ? activeMood.buildProgress ?? 0 : 0;
+    const chamber = activeMood ? activeMood.chamber ?? 0 : 0;
     const t = beat - solo.lag;
     const count = t / solo.interval;
     const bar = PI * t / 2;
@@ -172,15 +252,15 @@ export function roofDance(id, beats = 4 * (solos[id].turns.length - 1), width = 
     const groove = 0.9 + 0.095 * drift + 0.055 * energy;
     const dip = cos(bass - 0.66);
     const arc = bar + id * 1.67 + 0.37 * drift;
-    const sway = solo.sway * groove * (1 - 0.38 * pivot);
+    const sway = solo.sway * groove * (1 - 0.38 * pivot) * swayScale;
     pose.x = sway * weight + 0.013 * sin(arc) * (1 - pivot);
     pose.tilt = (0.095 + 0.022 * drift) * weight + 0.018 * roll;
-    pose.sink = 0.036 + (0.009 + 0.003 * energy) * (1 - weight ** 2)
-      + (0.004 + 0.002 * energy) * dip;
+    pose.sink = 0.036 + ((0.009 + 0.003 * energy) * (1 - weight ** 2)
+      + (0.004 + 0.002 * energy) * dip) * bounceScale;
     for (let k = 0; k < solo.arms.length; k++) {
       const progress = cycle * solo.cycles + 0.053 * id + 0.033 * sin(tau * cycle + k * PI);
       const phase = 2 * bar - 0.71 + k * 2.68 + 0.44 * drift;
-      armAt(pose.arms[k], solo.arms[k], progress, solo.pulse * groove, phase);
+      armAt(pose.arms[k], solo.arms[k], progress, solo.pulse * groove * armScale, phase);
     }
 
     // The pelvis leads. Offset the ribcage, shoulders and head along the
@@ -205,7 +285,7 @@ export function roofDance(id, beats = 4 * (solos[id].turns.length - 1), width = 
         break;
       case 2:
         pose.z = 0.042 * sin(bar + 0.69);
-        pose.sink += 0.010 * (1 + cos(bar - 0.55));
+        pose.sink += 0.010 * (1 + cos(bar - 0.55)) * bounceScale;
         pose.yaw = 0.23 * roll - 0.25 * drift;
         pose.turn = -0.13 * follow - 0.21 * drift;
         pose.lean = 0.105 * follow;
@@ -221,7 +301,7 @@ export function roofDance(id, beats = 4 * (solos[id].turns.length - 1), width = 
         break;
       case 4:
         pose.z = -0.027 * weight - 0.007 * dip;
-        pose.sink += 0.009 + 0.004 * dip;
+        pose.sink += 0.009 + 0.004 * dip * bounceScale;
         pose.yaw = -0.22 * roll + 0.16 * drift;
         pose.turn = 0.19 * roll + 0.13 * drift;
         pose.lean = 0.104 * weight;
@@ -249,6 +329,14 @@ export function roofDance(id, beats = 4 * (solos[id].turns.length - 1), width = 
     pose.yaw = groove * (pose.yaw + 0.078 * cos(arc)) * (1 - 0.36 * pivot) - 0.25 * lead;
     pose.turn += 0.69 * lead;
     pose.lean = 0.63 * pose.lean + 0.022 * sin(arc - 0.74);
+    if (activeMood) {
+      if (chamber) {
+        const soften = 1 - 0.22 * chamber;
+        pose.nod *= soften;
+        pose.lean *= soften;
+      }
+      if (buildLift) pose.pitch += 0.028 * buildLift;
+    }
     pose.capture = 0.42 + 0.14 * cos(phrase + 0.63);
     return pose;
   };

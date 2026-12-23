@@ -13,6 +13,7 @@ import { floor } from './linerModel.js';
 import { armVolume } from './costume.js';
 import { guestThoughts } from './guestThoughts.js';
 import { deckEncounters } from './encounters.js';
+import { musicalCue } from './roofDance.js';
 
 function linkArmNeighbours(a, b) {
   if (a.neighbours && !a.neighbours.includes(b)) a.neighbours.push(b);
@@ -785,6 +786,21 @@ export function deckParty(parent, light, invalidate) {
     actors = [],
     fallback = false;
   const energy = { value: 0 };
+  const deckMood = {
+    active: false,
+    phase: 'groove',
+    confidence: 0,
+    bounceScale: 1,
+    swayScale: 1,
+    armScale: 1,
+    jumpScale: 1,
+    buildProgress: 0,
+    dropImpact: 0,
+    chamber: 0,
+    surge: 0,
+  };
+  let lastMoodTime = null;
+  let dialogueContext;
   if (typeof window !== 'undefined') {
     Promise.all([
       castFiles(new URL('./cast/deck.bin', import.meta.url),
@@ -891,7 +907,7 @@ export function deckParty(parent, light, invalidate) {
         actor = {
           mesh,
           rig,
-          update(groove, level, accent, heading, beat, distance, hz) {
+          update(groove, level, accent, heading, beat, distance, hz, mood) {
             if (spot.role === 'lounge') {
               const centre = motion.lounge(rig, mesh, spot, light.time.value, beat);
               effects.place(spot.drink, mesh, centre);
@@ -899,7 +915,7 @@ export function deckParty(parent, light, invalidate) {
             } else {
               sample(groove);
               mesh.rotation.y = heading;
-              const pose = motion.step(rig, spot, beat, level, accent, hz);
+              const pose = motion.step(rig, spot, beat, level, accent, hz, mood);
               motion.dance(rig, mesh, spot, beat, level, accent, pose);
             }
             if (dress) {
@@ -939,13 +955,56 @@ export function deckParty(parent, light, invalidate) {
   return {
     get wardrobe() { return wardrobe; },
     thought(t, lap, camera, form) {
-      if (group.visible) thoughts?.update(actors, t, lap, light.time.value, camera, form);
+      if (group.visible) thoughts?.update(actors, t, lap, light.time.value, camera, form, dialogueContext);
     },
     update(company, distance, radio, eyeX = -22, eyeZ = distance, voyageTime = light.time.value,
       eyeY = 7, boothTime = voyageTime) {
       group.visible = distance < 155;
       if (!group.visible) return;
       if (!actors.length || (fallback && shapes && company)) populate(company);
+      const target = musicalCue(radio?.music);
+      const now = light.time?.value ?? 0;
+      const dt = lastMoodTime === null ? null : now - lastMoodTime;
+      lastMoodTime = now;
+      if (dt === null || Math.abs(dt) > 1.2 || dt < 0) {
+        deckMood.bounceScale = target.bounceScale;
+        deckMood.swayScale = target.swayScale;
+        deckMood.armScale = target.armScale;
+        deckMood.jumpScale = target.jumpScale;
+        deckMood.buildProgress = target.buildProgress;
+        deckMood.dropImpact = target.dropImpact;
+        deckMood.chamber = target.chamber;
+        deckMood.surge = target.surge;
+      } else {
+        const k = 1 - Math.exp(-dt * 4.2);
+        deckMood.bounceScale += (target.bounceScale - deckMood.bounceScale) * k;
+        deckMood.swayScale += (target.swayScale - deckMood.swayScale) * k;
+        deckMood.armScale += (target.armScale - deckMood.armScale) * k;
+        deckMood.jumpScale += (target.jumpScale - deckMood.jumpScale) * k;
+        deckMood.buildProgress += (target.buildProgress - deckMood.buildProgress) * k;
+        deckMood.dropImpact += (target.dropImpact - deckMood.dropImpact) * k;
+        deckMood.chamber += (target.chamber - deckMood.chamber) * k;
+        deckMood.surge += (target.surge - deckMood.surge) * k;
+      }
+      deckMood.phase = target.phase;
+      deckMood.confidence = target.confidence;
+      deckMood.active =
+        target.active ||
+        deckMood.chamber > 1e-4 ||
+        deckMood.surge > 1e-4 ||
+        deckMood.buildProgress > 1e-4 ||
+        deckMood.dropImpact > 1e-4 ||
+        Math.abs(deckMood.bounceScale - 1) > 1e-4 ||
+        Math.abs(deckMood.swayScale - 1) > 1e-4 ||
+        Math.abs(deckMood.armScale - 1) > 1e-4 ||
+        Math.abs(deckMood.jumpScale - 1) > 1e-4;
+      dialogueContext = {
+        playing: Boolean(radio?.playing),
+        phase: radio?.music?.phase ?? 'groove',
+        confidence: radio?.music?.confidence ?? 0,
+        lowRatio: radio?.music?.lowRatio ?? 1,
+        bass: radio?.bass ?? 0,
+      };
       const beat = radio.beat ?? light.time.value * 2;
       energy.value = Math.min(1, (radio.bass || 0) * 0.71 + (radio.mid || 0) * 0.41);
       const pulse = Math.max(0, Math.cos(beat * 2 * Math.PI)) ** 3 * (0.19 + 0.81 * energy.value);
@@ -976,7 +1035,7 @@ export function deckParty(parent, light, invalidate) {
         const sway = Math.sin(0.14 * beat + i * 2.72);
         const groove = beat + phase + 0.083 * sway + 0.052 * Math.sin(Math.PI * beat + phase);
         const range = Math.hypot(eyeX - x, eyeZ - z);
-        who.update(groove, energy.value, pulse, meeting?.yaw ?? heading, beat, range, radio.beatHz);
+        who.update(groove, energy.value, pulse, meeting?.yaw ?? heading, beat, range, radio.beatHz, deckMood);
         shadows.cast(who, fallback ? null : company.bind, y);
       }
       effects.update(beat, !fallback, distance);
