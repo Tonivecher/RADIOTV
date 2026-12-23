@@ -1,7 +1,10 @@
-import { radioDsp } from './dspEngine';
+import { radioDsp } from './dspEngine.ts';
+import {
+  SPECTRUM_PART_SEC,
+  getSpectrumBlock,
+  sampleNativeSpectrum,
+} from './spectrumCache.ts';
 
-const PART = 60;
-const FPS = 25;
 const GAIN = [5.4, 8, 24];
 
 export interface VinylSource {
@@ -11,82 +14,53 @@ export interface VinylSource {
 }
 
 // Direct playback must stay on the native media path, including during iOS lock-screen handoff.
-// Fetch only the minute under the playhead (+ the following minute close to a boundary).
+// Block fetching and minute retention live in spectrumCache so every scene shares one request.
 export class GrooveEnvelope {
   private key = '';
-  private blocks = new Map<number, Uint8Array>();
-  private pending = new Map<number, AbortController>();
-  private retryAt = 0;
+  private channelId = '';
+  private setId = '';
   private raw = new Float32Array(3);
   private follower = new Float32Array(3);
   readonly bands = new Float32Array(3);
 
   // Share the existing analysis with the panoramic scene without starting a second fetch.
   rhythmData(time: number) {
-    return this.blocks.get(Math.floor(time / PART));
+    if (!this.channelId || !this.setId) return undefined;
+    return getSpectrumBlock(this.channelId, this.setId, Math.floor(time / SPECTRUM_PART_SEC));
   }
 
   get liveLevel() {
     return this.raw;
   }
 
-  private request(index: number) {
-    if (this.pending.has(index) || this.blocks.has(index) || performance.now() < this.retryAt)
-      return;
-    const controller = new AbortController();
-    this.pending.set(index, controller);
-    const timeout = setTimeout(() => controller.abort(), 9000);
-    fetch('/api/radio/spectrum/' + this.key + '/' + index, { signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok || !res.headers.get('content-type')?.startsWith('application/octet-stream')) {
-          throw new Error('Spectrum unavailable');
-        }
-        const data = new Uint8Array(await res.arrayBuffer());
-        if (!data.length || data.length > PART * FPS * 3 || data.length % 3) {
-          throw new Error('Invalid spectrum block');
-        }
-        if (!controller.signal.aborted) this.blocks.set(index, data);
-      })
-      .catch(() => {
-        if (this.pending.get(index) === controller) this.retryAt = performance.now() + 4000;
-      })
-      .finally(() => {
-        clearTimeout(timeout);
-        if (this.pending.get(index) === controller) this.pending.delete(index);
-      });
-  }
-
-  private readNative(audio: HTMLAudioElement) {
-    const time = audio.currentTime;
-    const index = Math.floor(time / PART);
-    for (const n of this.blocks.keys()) {
-      if (n !== index && n !== index + 1) this.blocks.delete(n);
-    }
-    this.request(index);
-    const end = (index + 1) * PART;
-    if (time > end - 6 && audio.duration > end) this.request(index + 1);
-    const data = this.blocks.get(index);
-    if (!data) return;
-    const frame = Math.max(0, (time - index * PART) * FPS - 0.5);
-    const i = Math.floor(frame);
-    for (let k = 0; k < 3; k++) {
-      const a = data[i * 3 + k] ?? 0;
-      const b = data[i * 3 + k + 3] ?? a;
-      this.raw[k] = ((a + (b - a) * (frame - i)) / 255) ** 2 * audio.volume;
-    }
-  }
-
   update(source: VinylSource, dt: number) {
-    const key = source.channelId + '/' + source.setId;
+    const setId = source.setId === undefined || source.setId === null ? '' : String(source.setId);
+    const key = source.channelId + '/' + setId;
     if (this.key !== key) {
       this.reset();
       this.key = key;
+      this.channelId = source.channelId;
+      this.setId = setId;
     }
     const audio = source.getActiveAudio();
     this.raw.fill(0);
     if (audio && !audio.paused && !audio.muted && !audio.seeking && audio.readyState >= 3) {
-      if (radioDsp.isAttachedTo(audio)) radioDsp.readVinylBands(this.raw);
-      else if (source.setId) this.readNative(audio);
+      if (radioDsp.isAttachedTo(audio)) {
+        radioDsp.readVinylBands(this.raw);
+      } else if (setId) {
+        const sampled = sampleNativeSpectrum(
+          source.channelId,
+          setId,
+          audio.currentTime,
+          audio.duration,
+          audio.volume
+        );
+        if (sampled) {
+          this.raw[0] = sampled.raw[0];
+          this.raw[1] = sampled.raw[1];
+          this.raw[2] = sampled.raw[2];
+        }
+      }
     }
     for (let i = 0; i < 3; i++) {
       const target = 1 - Math.exp(-this.raw[i] * GAIN[i]);
@@ -97,13 +71,13 @@ export class GrooveEnvelope {
     return this.bands;
   }
 
+  // Instance-only reset: never abort/clear spectrumCache when switching views on the same broadcast.
   reset() {
-    this.pending.forEach((op) => op.abort());
-    this.pending.clear();
-    this.blocks.clear();
     this.key = '';
-    this.retryAt = 0;
-    this.bands.fill(0);
+    this.channelId = '';
+    this.setId = '';
+    this.raw.fill(0);
     this.follower.fill(0);
+    this.bands.fill(0);
   }
 }

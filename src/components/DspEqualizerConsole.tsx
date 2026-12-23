@@ -217,11 +217,12 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
       ctx.fillStyle = accentColor;
       for (let i = 0; i < barCount; i++) {
         const val = bins[i] || 0;
-        const barHeight = Math.max(4, val * (h - 14));
+        const isSilent = val < 0.005;
+        const barHeight = isSilent ? 2 : Math.max(3, val * (h - 14));
         const x = i * (barWidth + gap) + gap / 2;
-        ctx.globalAlpha = 0.28 + val * 0.55;
+        ctx.globalAlpha = isSilent ? 0.16 : 0.28 + val * 0.55;
         ctx.beginPath();
-        ctx.roundRect(x, h - barHeight, barWidth, barHeight, 3);
+        ctx.roundRect(x, h - barHeight, barWidth, barHeight, isSilent ? 1 : 3);
         ctx.fill();
       }
 
@@ -293,7 +294,7 @@ export const DspEqualizerConsole: React.FC<DspEqualizerConsoleProps> = React.mem
 
   useEffect(() => {
     wakeRef.current();
-  }, [bands, isPlaying, canvasMetrics]);
+  }, [bands, isPlaying, isBypassed, canvasMetrics]);
 
   const handleSavePreset = (e: React.FormEvent) => {
     e.preventDefault();
