@@ -1,20 +1,27 @@
 import * as T from 'three';
-import { MARQUEE_TEXT, drawOrbitalText, measureOrbital } from './orbitalFont.js';
+import { MARQUEE_TEXT, STATION_MARQUEE_LABELS, drawOrbitalText, measureOrbital } from './orbitalFont.js';
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const ease = (a, b, k) => a + (b - a) * k;
 
 /**
- * Bake the bespoke TONI ORBITAL broadcast marquee into a single-period RGBA texture:
- *   R = razor-sharp wordmark mask (RADIO.TONIVECHER.ONLINE, slot u: 0.02..0.855)
- *   G = soft volumetric halo for subtle engraved/lit depth around strokes
+ * Bake the bespoke TONI ORBITAL broadcast marquee into a single 2048x1024
+ * 4-row power-of-two RGBA atlas once at init (zero per-frame uploads):
+ *   Row 0 (top, v=0.75..1.00): RADIO.TONIVECHER.ONLINE
+ *   Row 1 (     v=0.50..0.75): CH 01 · MAIN
+ *   Row 2 (     v=0.25..0.50): CH 02 · DEEP
+ *   Row 3 (bot, v=0.00..0.25): CH 03 · DEEPTECH
+ * Per-row channels:
+ *   R = razor-sharp wordmark mask (slot u: 0.02..0.855)
+ *   G = soft volumetric halo isolated inside that 2048x256 slice
  *   B = fine studio dial ticks flanking the marquee rails
- * The live ON AIR pulse dot and 4-bar audio meter occupy u: 0.87..0.985 in GLSL
- * so they animate smoothly at 60 fps with zero canvas re-uploads.
+ * The live ON AIR pulse dot and 4-bar audio meter occupy u: 0.87..0.985 in GLSL.
  */
 function createMarqueeTexture() {
   const width = 2048;
-  const height = 256;
+  const rowHeight = 256;
+  const rows = [MARQUEE_TEXT, ...STATION_MARQUEE_LABELS];
+  const height = rowHeight * rows.length;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -28,38 +35,23 @@ function createMarqueeTexture() {
   ctx.clearRect(0, 0, width, height);
 
   const tracking = 12.5;
-  const units = measureOrbital(MARQUEE_TEXT, tracking);
   const slotStart = width * 0.02;
   const slotWidth = width * 0.835;
-  const maxCapByWidth = (slotWidth / units) * 100;
-  // Keep glyph proportions strictly 1:1 with the marquee aspect ratio on curved surfaces.
-  const capHeight = Math.min(138, maxCapByWidth);
-  const drawnW = (units / 100) * capHeight;
-  const x = slotStart + (slotWidth - drawnW) * 0.5;
-  const y = (height - capHeight) * 0.5;
 
-  // Channel R: crisp glyph mask
+  // Reuse one isolated 2048x256 scratch trio per row so halo blur never bleeds across rows.
   const crisp = document.createElement('canvas');
   crisp.width = width;
-  crisp.height = height;
+  crisp.height = rowHeight;
   const cg = crisp.getContext('2d');
-  drawOrbitalText(cg, MARQUEE_TEXT, x, y, capHeight, { tracking, fill: '#fff' });
 
-  // Channel G: soft halo pass
   const halo = document.createElement('canvas');
   halo.width = width;
-  halo.height = height;
+  halo.height = rowHeight;
   const hg = halo.getContext('2d');
-  hg.filter = 'blur(7px)';
-  hg.drawImage(crisp, 0, 0);
-  hg.filter = 'blur(2.5px)';
-  hg.globalAlpha = 0.7;
-  hg.drawImage(crisp, 0, 0);
 
-  // Channel B: studio dial ticks flanking the glyph cap height
   const ticks = document.createElement('canvas');
   ticks.width = width;
-  ticks.height = height;
+  ticks.height = rowHeight;
   const tg = ticks.getContext('2d');
   tg.fillStyle = '#fff';
   const tickCount = 128;
@@ -70,24 +62,51 @@ function createMarqueeTexture() {
     const th = major ? 14 : mid ? 9 : 5;
     const tw = major ? 3 : 2;
     tg.fillRect(tx, 54, tw, th);
-    tg.fillRect(tx, height - 54 - th, tw, th);
+    tg.fillRect(tx, rowHeight - 54 - th, tw, th);
   }
-
-  const crispData = cg.getImageData(0, 0, width, height).data;
-  const haloData = hg.getImageData(0, 0, width, height).data;
-  const tickData = tg.getImageData(0, 0, width, height).data;
+  const tickData = tg.getImageData(0, 0, width, rowHeight).data;
   const out = ctx.createImageData(width, height);
   const od = out.data;
-  for (let i = 0; i < width * height; i++) {
-    const o = i * 4;
-    od[o] = crispData[o + 3];
-    od[o + 1] = haloData[o + 3];
-    od[o + 2] = tickData[o + 3];
-    od[o + 3] = 255;
+
+  for (let r = 0; r < rows.length; r++) {
+    const label = rows[r];
+    const units = measureOrbital(label, tracking);
+    const maxCapByWidth = (slotWidth / units) * 100;
+    // Keep uniform cap height matching the rail spacing (ticks end at y=68 and y=188).
+    const capHeight = Math.min(100, maxCapByWidth);
+    const drawnW = (units / 100) * capHeight;
+    const x = slotStart + (slotWidth - drawnW) * 0.5;
+    const y = (rowHeight - capHeight) * 0.5;
+
+    cg.clearRect(0, 0, width, rowHeight);
+    drawOrbitalText(cg, label, x, y, capHeight, { tracking, fill: '#fff' });
+
+    hg.clearRect(0, 0, width, rowHeight);
+    hg.save();
+    hg.filter = 'blur(7px)';
+    hg.globalAlpha = 1;
+    hg.drawImage(crisp, 0, 0);
+    hg.filter = 'blur(2.5px)';
+    hg.globalAlpha = 0.7;
+    hg.drawImage(crisp, 0, 0);
+    hg.restore();
+
+    const crispData = cg.getImageData(0, 0, width, rowHeight).data;
+    const haloData = hg.getImageData(0, 0, width, rowHeight).data;
+    const rowOffset = r * rowHeight * width * 4;
+    for (let i = 0; i < width * rowHeight; i++) {
+      const src = i * 4;
+      const dst = rowOffset + src;
+      od[dst] = crispData[src + 3];
+      od[dst + 1] = haloData[src + 3];
+      od[dst + 2] = tickData[src + 3];
+      od[dst + 3] = 255;
+    }
   }
   ctx.putImageData(out, 0, 0);
 
   const texture = new T.CanvasTexture(canvas);
+  texture.flipY = true;
   texture.wrapS = T.RepeatWrapping;
   texture.wrapT = T.ClampToEdgeWrapping;
   texture.minFilter = T.LinearMipmapLinearFilter;
@@ -187,6 +206,7 @@ const fragment = `
 uniform vec3 tint, lightTint;
 #ifdef DUSK
 uniform float t, bass, hi, grain, wave;
+uniform float stationFrom, stationTo, stationMix, tunePulse, tuneSlide, tuneDir;
 uniform vec2 orbDrag;
 uniform sampler2D orbMarquee;
 varying float vOrb;
@@ -241,11 +261,25 @@ vec2 broadcastIndicator(float u, float v){
  return vec2(clamp(solid,0.,1.),clamp(glow,0.,1.));
 }
 
+vec3 sampleAtlasRow(float rowIdx, float rawU, float localV){
+ float vBase=(3.0-rowIdx)*0.25;
+ float v=vBase+clamp(localV,0.04,0.96)*0.25;
+ return textureGrad(orbMarquee,vec2(rawU,v),dFdx(vec2(rawU,0.)),vec2(0.)).rgb;
+}
+vec3 sampleStation(float rawU, float localV){
+ if(stationMix>=0.999) return sampleAtlasRow(stationTo,rawU,localV);
+ float outU=rawU+tuneSlide-tuneDir*0.28;
+ vec3 prevTex=sampleAtlasRow(stationFrom,outU,localV);
+ vec3 nextTex=sampleAtlasRow(stationTo,rawU+tuneSlide,localV);
+ return mix(prevTex,nextTex,stationMix);
+}
+
 // Evaluate one wrapped marquee band on a tubular form with strict 1:1 aspect ratio.
-// Two opposing bands circle the cross-section (v period 0.5) so text stays readable
-// around twists and flips. Continuous U avoids mip-level seams at the wrap boundary.
+// Two opposing bands circle the cross-section (v period 0.5): one carries the active
+// station callsign and the companion carries RADIO.TONIVECHER.ONLINE, biasing toward
+// the station callsign while tuning.
 vec3 tubeMarqueeLayer(
-  float reps, float bandScale, float tubeS, float bandV,
+  float reps, float bandScale, float tubeS, float bandV, float bandIdx,
   vec3 baseBody, vec3 ink, vec3 gleam, vec3 lightTint, float contrast
 ){
  float speed=0.145/reps;
@@ -254,13 +288,22 @@ vec3 tubeMarqueeLayer(
  // Scale V around the band midline to match the real arc-length / circumference ratio.
  float v=(bandV-0.5)*bandScale+0.5;
  float inBand=smoothstep(-0.01,0.03,v)*smoothstep(1.01,0.97,v);
- vec3 samp=texture2D(orbMarquee,vec2(rawU,clamp(v,0.,1.))).rgb;
- vec2 ind=broadcastIndicator(wrapU,clamp(v,0.,1.));
+ float clampedV=clamp(v,0.,1.);
+ vec3 brandTex=sampleAtlasRow(0.0,rawU,clampedV);
+ vec3 callsignTex=sampleStation(rawU,clampedV);
+ float stationBias=max(step(0.5,bandIdx),smoothstep(0.05,0.35,tunePulse));
+ vec3 texVal=mix(brandTex,callsignTex,stationBias);
+ vec2 ind=broadcastIndicator(wrapU,clampedV);
 
  // Subtle framing rails matching the baked dial ticks (y=54/256 => v=0.21, 0.79)
  float rDist=min(abs(v-0.79),abs(v-0.21));
  float rails=1.-smoothstep(0.010,0.026,rDist);
- float ticks=samp.b*inBand*0.72;
+ float ticks=texVal.b*inBand*0.72;
+
+ // Noble travelling carrier gleam wave along rails & ticks during channel tuning
+ float carrierPos=fract((1.0-tunePulse)*1.35);
+ float gleamDist=abs(fract(wrapU-carrierPos+0.5)-0.5);
+ float carrierGleam=exp(-gleamDist*gleamDist*90.0)*tunePulse;
 
  // Soft glass bevel separating the two opposite tracks on each tube cross-section
  float edgeSep=1.-smoothstep(0.012,0.044,min(bandV,1.-bandV));
@@ -270,14 +313,15 @@ vec3 tubeMarqueeLayer(
  float onAirMask=step(0.87,wrapU)*step(wrapU,0.916)*inBand;
  vec3 indInk=mix(mix(gleam,vec3(1.,.88,.64),0.48),liveColor,onAirMask);
 
- float inkMask=clamp(samp.r*inBand*trackMask*(0.48+0.52*contrast),0.,1.);
+ float inkMask=clamp(texVal.r*inBand*trackMask*(0.48+0.52*contrast),0.,1.);
  float indMask=clamp(ind.x*inBand*trackMask*(0.50+0.50*contrast),0.,1.);
 
  vec3 col=baseBody;
  col+=gleam*(rails*0.26+ticks*0.24)*trackMask*contrast;
+ col+=mix(gleam,vec3(1.,.94,.84),0.45)*carrierGleam*(rails*0.36+ticks*0.38+inBand*0.10)*trackMask*contrast;
  col+=lightTint*(edgeSep*0.075);
- col+=gleam*(samp.g*inBand*trackMask*(0.24+0.28*bass))*contrast;
- col=mix(col,ink*(0.96+0.22*bass),inkMask);
+ col+=gleam*(texVal.g*inBand*trackMask*(0.24+0.28*bass+0.18*tunePulse))*contrast;
+ col=mix(col,ink*(0.96+0.22*bass+0.10*carrierGleam),inkMask);
  col+=indInk*(ind.y*inBand*trackMask*(0.40+0.44*bass));
  col=mix(col,indInk*(1.08+0.28*bass),indMask);
  return col;
@@ -325,6 +369,7 @@ void main(){
  float tubeW=max(0.,1.-vOrb);
  if(tubeW>0.001){
    float bandPos=vTubeUv.y*2.0;
+   float bandIdx=floor(bandPos);
    float bandV=fract(bandPos);
    float sumRep=max(vRepW.x+vRepW.y+vRepW.z,1e-4);
    vec3 rw=vRepW/sumRep;
@@ -346,7 +391,7 @@ void main(){
      reps=1.0;
      bandScale=1.12;
    }
-   vec3 litTube=tubeMarqueeLayer(reps,bandScale,vTubeUv.x,bandV,bodyBase,ink,gleam,lightTint,contrast);
+   vec3 litTube=tubeMarqueeLayer(reps,bandScale,vTubeUv.x,bandV,bandIdx,bodyBase,ink,gleam,lightTint,contrast);
    tubeColor=mix(bodyBase,litTube,clarity)+mix(lightTint,vec3(1.),0.35)*fr*0.28;
  }
 
@@ -360,16 +405,21 @@ void main(){
    float lon=atan(on.x,max(-1.,on.z));
    float tau=6.28318530718;
 
-   // Primary equatorial band carrying one full loop at exact 1:1 glyph aspect.
+   // Primary equatorial band alternates gently between brand domain and active station
+   // callsign, and snaps onto the station callsign while tuning.
    float mainBand=0.392;
    float rawMainU=(lon+3.14159265359)/tau + t*0.095 - orbDrag.y*0.18;
    float mainU=fract(rawMainU);
    float mainV=(lat/mainBand)*0.5+0.5;
    float inMain=smoothstep(-0.02,0.03,mainV)*smoothstep(1.02,0.97,mainV)*frontMask;
-   vec3 sampleMain=texture2D(orbMarquee,vec2(rawMainU,clamp(mainV,0.,1.))).rgb;
-   vec2 indMain=broadcastIndicator(mainU,clamp(mainV,0.,1.));
+   float clampedMainV=clamp(mainV,0.,1.);
+   vec3 brandMain=sampleAtlasRow(0.0,rawMainU,clampedMainV);
+   vec3 callsignMain=sampleStation(rawMainU,clampedMainV);
+   float mainStationBias=max(smoothstep(0.35,0.65,0.5+0.5*sin(t*0.22)),smoothstep(0.05,0.32,tunePulse));
+   vec3 texMain=mix(brandMain,callsignMain,mainStationBias);
+   vec2 indMain=broadcastIndicator(mainU,clampedMainV);
 
-   // Counter-scrolling secondary bands above & below at matching aspect for depth
+   // Counter-scrolling secondary bands above & below carry the active station callsign
    float secBand=0.25;
    float secOffset=0.58;
    float rawSecU=(lon+3.14159265359)/tau - t*0.042 - orbDrag.y*0.12 + 0.37;
@@ -377,26 +427,31 @@ void main(){
    float botV=((lat+secOffset)/secBand)*0.5+0.5;
    float inTop=smoothstep(-0.02,0.04,topV)*smoothstep(1.02,0.96,topV)*frontMask;
    float inBot=smoothstep(-0.02,0.04,botV)*smoothstep(1.02,0.96,botV)*frontMask;
-   vec3 sampleTop=texture2D(orbMarquee,vec2(rawSecU,clamp(topV,0.,1.))).rgb;
-   vec3 sampleBot=texture2D(orbMarquee,vec2(rawSecU,clamp(botV,0.,1.))).rgb;
+   vec3 texTop=sampleStation(rawSecU,clamp(topV,0.,1.));
+   vec3 texBot=sampleStation(rawSecU,clamp(botV,0.,1.));
 
    // Tight framing dial rails flanking the glyph cap height
    float railTop=1.-smoothstep(0.004,0.013,abs(lat-0.252));
    float railBot=1.-smoothstep(0.004,0.013,abs(lat+0.252));
    float rails=(railTop+railBot)*frontMask;
-   float ticks=(sampleMain.b*inMain)*0.68;
+   float ticks=(texMain.b*inMain)*0.68;
+
+   // Travelling carrier gleam wave sweeping across rails & ticks during tuning
+   float orbCarrierPos=fract((1.0-tunePulse)*1.35);
+   float orbGleamDist=abs(fract(mainU-orbCarrierPos+0.5)-0.5);
+   float orbCarrierGleam=exp(-orbGleamDist*orbGleamDist*90.0)*tunePulse*frontMask;
 
    // Fine latitude hairlines in polar caps so the sphere stays sculpted
    float polarFade=smoothstep(0.80,0.95,abs(lat));
    float poleLines=(0.5+0.5*cos(lat*46.))*polarFade*0.09;
 
    vec3 orbBase=bodyBase+lightTint*(0.06*poleLines);
-   float mainText=sampleMain.r*inMain;
-   float mainGlow=sampleMain.g*inMain;
+   float mainText=texMain.r*inMain;
+   float mainGlow=texMain.g*inMain;
    float indSolid=indMain.x*inMain;
    float indGlow=indMain.y*inMain;
-   float secText=sampleTop.r*inTop+sampleBot.r*inBot;
-   float secGlow=sampleTop.g*inTop+sampleBot.g*inBot;
+   float secText=texTop.r*inTop+texBot.r*inBot;
+   float secGlow=texTop.g*inTop+texBot.g*inBot;
 
    vec3 secInk=mix(lightTint,gleam,0.45);
    vec3 liveColor=mix(vec3(1.,.28,.12),vec3(1.,.58,.24),clamp(bass,0.,1.));
@@ -405,9 +460,10 @@ void main(){
 
    orbColor=orbBase;
    orbColor+=gleam*(rails*0.26+ticks*0.24)*contrast;
-   orbColor+=secInk*(secGlow*0.08+secText*0.20)*contrast;
-   orbColor+=gleam*(mainGlow*(0.24+0.28*bass))*contrast;
-   orbColor=mix(orbColor,ink*(0.96+0.22*bass),clamp(mainText*(0.46+0.54*contrast),0.,1.));
+   orbColor+=mix(gleam,vec3(1.,.94,.84),0.45)*orbCarrierGleam*(rails*0.36+ticks*0.38+inMain*0.10)*contrast;
+   orbColor+=secInk*(secGlow*(0.08+0.12*tunePulse)+secText*(0.20+0.18*tunePulse))*contrast;
+   orbColor+=gleam*(mainGlow*(0.24+0.28*bass+0.18*tunePulse))*contrast;
+   orbColor=mix(orbColor,ink*(0.96+0.22*bass+0.10*orbCarrierGleam),clamp(mainText*(0.46+0.54*contrast),0.,1.));
    orbColor+=indInk*(indGlow*(0.42+0.44*bass));
    orbColor=mix(orbColor,indInk*(1.08+0.28*bass),clamp(indSolid*(0.48+0.52*contrast),0.,1.));
    orbColor+=mix(lightTint,vec3(1.),0.35)*fr*0.28;
@@ -444,6 +500,12 @@ function object(ui, r) {
     second: new T.Vector3(),
     orbDrag: new T.Vector2(),
     orbMarquee: marqueeTexture,
+    stationFrom: r.ch + 1,
+    stationTo: r.ch + 1,
+    stationMix: 1,
+    tunePulse: 0,
+    tuneSlide: 0,
+    tuneDir: 1,
     t: 0,
     bass: 0,
     hi: 0,
@@ -468,13 +530,64 @@ function object(ui, r) {
   mesh.frustumCulled = false;
   const k = new T.Vector3();
   let initial = true;
+  let lastCh = r.ch;
+  let tuning = false;
+  let mixAge = 0;
+  let pulseAge = 0;
   return {
     mesh,
+    get tunePulse() {
+      return ui.reduced ? 0 : u.tunePulse.value;
+    },
     draw(t, dt, x, y, knot, zoom, weights) {
       const ch = r.ch;
       u.first.value.fromArray(weights);
       u.second.value.fromArray(weights, 3);
       u.orbDrag.value.set(x, y);
+      if (initial) {
+        lastCh = ch;
+        u.stationFrom.value = u.stationTo.value = ch + 1;
+        u.stationMix.value = 1;
+        u.tunePulse.value = 0;
+        u.tuneSlide.value = 0;
+        u.tuneDir.value = 1;
+        tuning = false;
+      } else if (ui.reduced) {
+        lastCh = ch;
+        u.stationFrom.value = u.stationTo.value = ch + 1;
+        u.stationMix.value = 1;
+        u.tunePulse.value = 0;
+        u.tuneSlide.value = 0;
+        tuning = false;
+      } else if (ch !== lastCh) {
+        const dir = ((ch - lastCh + 3) % 3) === 1 ? 1 : -1;
+        u.stationFrom.value = lastCh + 1;
+        u.stationTo.value = ch + 1;
+        u.stationMix.value = 0;
+        u.tunePulse.value = 1;
+        u.tuneDir.value = dir;
+        u.tuneSlide.value = dir * 0.28;
+        mixAge = 0;
+        pulseAge = 0;
+        tuning = true;
+        lastCh = ch;
+      } else if (tuning) {
+        const stepDt = Math.max(0, dt);
+        mixAge += stepDt;
+        pulseAge += stepDt;
+        const mu = clamp(mixAge / 0.62);
+        u.stationMix.value = mu * mu * (3 - 2 * mu);
+        const pu = clamp(pulseAge / 0.78);
+        u.tunePulse.value = (1 - pu) * (1 - pu);
+        u.tuneSlide.value *= Math.exp(-stepDt * 6.5);
+        if (mu >= 1 && pu >= 1 && Math.abs(u.tuneSlide.value) < 1e-4) {
+          u.stationFrom.value = u.stationTo.value;
+          u.stationMix.value = 1;
+          u.tunePulse.value = 0;
+          u.tuneSlide.value = 0;
+          tuning = false;
+        }
+      }
       const ease = ui.reduced || initial ? 1 : 1 - Math.exp(-dt * 1.54);
       initial = false;
       u.weights.value.lerp(k.set(ch === 0 ? 1 : 0, ch === 1 ? 1 : 0, ch === 2 ? 1 : 0), ease);
@@ -535,6 +648,9 @@ export function sculpture(canvas, ui, r, update) {
     },
     get energy() {
       return tempo;
+    },
+    get tunePulse() {
+      return art.tunePulse;
     },
     time: 0,
     skyTime: 0,

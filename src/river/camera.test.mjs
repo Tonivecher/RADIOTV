@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Box3, Group, MathUtils, PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { boothX, floorHeight } from './booth.js';
+import { createCameraDirector } from './djCamera.js';
 import { illumination } from './illumination.js';
+import { MARQUEE_TEXT, ORBITAL_GLYPHS, STATION_MARQUEE_LABELS, measureOrbital } from './orbitalFont.js';
 import { passengers } from './passengers.js';
 import { skatepark } from './skatepark.js';
 import { cues, runStart } from './skateRuns.js';
@@ -305,5 +307,88 @@ test('the bow dolly, pan and lens stay smooth through the approach and exit', ()
       previousFov = s.fov;
       previousFovSpeed = fovSpeed;
     }
+  }
+});
+
+test('settled manual roof and wide ship/train framing remain clean at 390×844 and 1440×900', () => {
+  const camera = new PerspectiveCamera();
+  const point = new Vector3();
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    const aspect = width / height;
+    const direct = createCameraDirector(sequence(14));
+    const trainT = 180;
+    let ambient = trainT;
+    const settle = (mode, step = 0) => {
+      let s;
+      for (let i = 0; i < 65; i++) {
+        ambient += 1 / fps;
+        s = direct(trainT, aspect, 0, ambient, water, mode, step, 1 / fps, false);
+      }
+      return s;
+    };
+    for (let step = 0; step < 7; step++) {
+      const s = settle('roof', step);
+      assert.equal(s.visible, true);
+      assert.equal(s.focus, 1);
+      assert.equal(s.cutPulse, 0);
+      const booth = -(s.soloist === 6 ? 7 * 20.25 - boothX : boothX + 20.25 * s.soloist);
+      camera.position.set(s.cameraX - s.trainX, s.eye, s.cameraZ);
+      camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+      camera.fov = s.fov;
+      camera.setViewOffset(width, height, 0, height * (0.5 - s.horizon), width, height);
+      camera.updateMatrixWorld(true);
+      const head = point.set(booth, floorHeight + 1.82, 0).project(camera).y;
+      const heels = point.set(booth, floorHeight, 0).project(camera).y;
+      assert(head < 0.85 && heels > -0.72 && head > heels,
+        `roof:${step} framing at ${width}×${height}: head=${head.toFixed(3)} heels=${heels.toFixed(3)}`);
+    }
+    for (const mode of ['train', 'ship']) {
+      const s = settle(mode, 0);
+      const onShip = mode === 'ship';
+      camera.position.set(
+        s.cameraX - (onShip ? s.shipX : s.trainX),
+        s.eye - (onShip ? water + shipMotion(ambient).heave : 0),
+        s.cameraZ - (onShip ? lane : 0),
+      );
+      camera.rotation.set(s.pitch, s.angle, s.roll, 'YXZ');
+      camera.fov = s.fov;
+      camera.setViewOffset(width, height, 0, height * (0.5 - s.horizon), width, height);
+      camera.updateMatrixWorld(true);
+      for (const x of onShip ? [-40.6, 39.6] : [-141.75, 0]) {
+        for (const z of onShip ? [-7.1, 7.1] : [-1.6, 1.6]) {
+          point.set(x, 4, z).project(camera);
+          assert(Math.abs(point.x) < 0.96 && Math.abs(point.y) < 0.72 && point.z < 1,
+            `${mode} settled framing at ${width}×${height}: ${point.toArray()}`);
+        }
+      }
+    }
+  }
+});
+
+test('orbitalFont glyphs and metrics cover all station marquee labels with valid SVG outlines', () => {
+  assert.deepEqual(STATION_MARQUEE_LABELS, ['CH 01 · MAIN', 'CH 02 · DEEP', 'CH 03 · DEEPTECH']);
+  assert.equal(ORBITAL_GLYPHS[' '].w, 36);
+  const cmdRegex = /^[MLHVCAZ](?:\s*-?\d+(?:\.\d+)?)*$/i;
+  for (const label of [MARQUEE_TEXT, ...STATION_MARQUEE_LABELS]) {
+    for (const ch of [...label]) {
+      const glyph = ORBITAL_GLYPHS[ch];
+      assert(glyph, `missing glyph for '${ch}' in "${label}"`);
+      assert(Number.isFinite(glyph.w) && glyph.w > 0, `invalid width for '${ch}'`);
+      if (ch !== ' ') {
+        assert(Array.isArray(glyph.paths) && glyph.paths.length > 0, `empty outline for '${ch}'`);
+        for (const d of glyph.paths) {
+          assert(d.trim().startsWith('M') && d.trim().endsWith('Z'), `unclosed path for '${ch}': ${d}`);
+          const segments = d.match(/[MLHVCAZ][^MLHVCAZ]*/gi) ?? [];
+          assert(segments.length >= 2, `incomplete path for '${ch}'`);
+          for (const seg of segments) {
+            assert(cmdRegex.test(seg.trim()), `invalid SVG command '${seg}' in '${ch}'`);
+          }
+        }
+      }
+    }
+    const widthUnits = measureOrbital(label, 12.5);
+    assert(Number.isFinite(widthUnits) && widthUnits > 0, `invalid measureOrbital for "${label}"`);
+    const cap = Math.min(100, ((2048 * 0.835) / widthUnits) * 100);
+    assert((widthUnits / 100) * cap <= 2048 * 0.835 + 1e-6, `label overflows atlas slot: "${label}"`);
   }
 });

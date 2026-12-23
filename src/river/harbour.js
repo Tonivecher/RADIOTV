@@ -6,7 +6,7 @@ import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence, followBooth } from './travelling.js';
-import { broadcast } from './djCamera.js';
+import { createCameraDirector } from './djCamera.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
 import { createScooters } from './scooters.js';
@@ -125,7 +125,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     lights = lamps(fleet);
   let post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
-  const direct = broadcast(run);
+  const direct = createCameraDirector(run);
   const track = new T.Vector3();
   let trackedCar = -1;
   let w = 0,
@@ -169,7 +169,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     if (!w || !h || !renderer || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const s = direct(t, aspect, pan, fx.time, u.waterY.value, ui.camera, ui.cameraTake);
+    const s = direct(t, aspect, pan, fx.time, u.waterY.value, ui.camera, ui.cameraTake, dt, ui.reduced);
     // Rebase by whole bridge spans and texture periods, outside the camera math.
     const origin = 3200 * Math.floor((s.cameraX + 1600) / 3200);
     const x = s.cameraX - origin,
@@ -240,7 +240,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset) {
     renderer.info.reset();
     scooters.renderWake(renderer);
     river.reflect(renderer, camera, reflectionWidth, reflectionHeight, s.skateTime, reflectionStride);
-    post.render(scene, camera, s.focus);
+    post.render(scene, camera, s.focus, s.cutPulse || 0, ui.reduced ? 0 : fx.tunePulse || 0);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
       firstFrame = true;
       onAsset?.('frame', true);
