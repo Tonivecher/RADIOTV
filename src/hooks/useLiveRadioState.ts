@@ -3,6 +3,7 @@ import { LiveClock } from '../audio/liveSync';
 import { EMPTY_STATE } from '../constants/radio';
 import { UI_STRINGS, getCurrentLocale } from '../i18n/translations';
 import { ChatMessageItem, RadioStatePayload, WaveformMoment } from '../types/radio';
+import type { PresenceSnapshot } from '../river/scene';
 import {
   applyMessageToRadioState,
   applyMomentToRadioState,
@@ -33,11 +34,28 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
   const loadedStateChannelRef = useRef<string>('');
   const lastRolloverFetchRef = useRef<number>(0);
   const durationRef = useRef<number>(EMPTY_STATE.broadcast.durationSec);
+  const presenceRef = useRef<PresenceSnapshot>({
+    channelKey: 'ch-main',
+    heatmap: [],
+    durationSec: 0,
+    positionSec: 0,
+    impulseSeq: 0,
+    impulseKind: 'moment',
+    impulseWeight: 0,
+  });
+
+  const getPresence = useCallback(() => presenceRef.current, []);
 
   const onBroadcastSyncedRef = useRef(onBroadcastSynced);
   onBroadcastSyncedRef.current = onBroadcastSynced;
 
   const applyMoment = useCallback((data: { moment: WaveformMoment; heatmap?: number[] }) => {
+    if (
+      Array.isArray(data.heatmap) &&
+      (!currentSetIdRef.current || String(data.moment?.setId) === currentSetIdRef.current)
+    ) {
+      presenceRef.current.heatmap = data.heatmap;
+    }
     setRadioState((prev) => applyMomentToRadioState(prev, data));
   }, []);
 
@@ -125,7 +143,15 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
             anchorChannelRef.current = targetChannel;
             currentSetIdRef.current = setKey;
             durationRef.current = durationSec;
-            setLivePositionSec(liveClock.getTargetSec());
+            const livePos = liveClock.getTargetSec();
+            presenceRef.current = {
+              ...presenceRef.current,
+              channelKey: `${targetChannel}:${setKey}`,
+              heatmap: parsed.state.heatmap,
+              durationSec,
+              positionSec: livePos,
+            };
+            setLivePositionSec(livePos);
             loadedStateChannelRef.current = targetChannel;
             setIsStateLoaded(true);
             setStateError('');
@@ -200,6 +226,15 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
     currentSetIdRef.current = '';
     durationRef.current = 0;
     lastRolloverFetchRef.current = 0;
+    presenceRef.current = {
+      channelKey: next,
+      heatmap: [],
+      durationSec: 0,
+      positionSec: 0,
+      impulseSeq: presenceRef.current.impulseSeq,
+      impulseKind: 'moment',
+      impulseWeight: 0,
+    };
     liveClock.reset();
     loadedStateChannelRef.current = '';
     setIsStateLoaded(false);
@@ -279,6 +314,10 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           if (!current()) return;
           try {
             applyMoment(JSON.parse(ev.data));
+            const p = presenceRef.current;
+            p.impulseSeq += 1;
+            p.impulseKind = event === 'moment:created' ? 'moment' : 'like';
+            p.impulseWeight = event === 'moment:created' ? 1.0 : 0.7;
           } catch {
             // malformed event
           }
@@ -289,6 +328,12 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           if (!current()) return;
           try {
             applyMessage(JSON.parse(ev.data).message);
+            if (event === 'chat:reaction') {
+              const p = presenceRef.current;
+              p.impulseSeq += 1;
+              p.impulseKind = 'reaction';
+              p.impulseWeight = 0.6;
+            }
           } catch {
             // malformed event
           }
@@ -376,9 +421,11 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
           lastRolloverFetchRef.current = now;
           void fetchRadioState(channelIdRef.current);
         }
+        presenceRef.current.positionSec = dur;
         setLivePositionSec(dur);
         return;
       }
+      presenceRef.current.positionSec = pos;
       setLivePositionSec(pos);
     }, 1000);
 
@@ -414,5 +461,6 @@ export function useLiveRadioState({ onBroadcastSynced }: UseLiveRadioStateParams
     switchChannelState,
     applyMoment,
     applyMessage,
+    getPresence,
   };
 }

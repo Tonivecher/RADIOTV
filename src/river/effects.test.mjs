@@ -175,3 +175,62 @@ test('spark bursts have a low descent and leave time to cool on the track bed', 
   }
   effect.dispose();
 });
+
+test('liner stage lights respond gently to listener presence and shut off past range limit', () => {
+  const scene = new Group();
+  const { u, advance } = illumination(0);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ fillText() {} }) }) };
+  let liner;
+  try {
+    liner = cruiseLiner(scene, u);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+  const boat = scene.getObjectByName('RADIOTV liner');
+  const beams = boat.children.find((child) => child.isInstancedMesh && child.count === 6);
+  const floor = boat.children[0];
+  const { stagePower, stageSources } = floor.material.uniforms;
+  const pose = { shipX: 26, cameraX: 18, cameraZ: -14, angle: 0, eye: 3 };
+  const audio = { bass: 0.4, mid: 0.25, top: 0.15 };
+
+  try {
+    advance(1 / 60, 17, 0, 0, 32);
+    liner.update(pose, null, audio, 900);
+    const basePower = stagePower.value;
+    const baseCool = stageSources.value[0].clone();
+    const baseRose = stageSources.value[1].clone();
+
+    liner.update(pose, null, {
+      ...audio,
+      presence: { lightBoost: 0.9, kind: 'moment', reduced: false },
+    }, 900);
+    const momentPower = stagePower.value;
+    const momentCool = stageSources.value[0].clone();
+    assert(momentPower > basePower);
+    assert(momentCool.x > baseCool.x, 'cool beam should warm toward amber');
+    assert(momentCool.z < baseCool.z);
+    assert.equal(momentCool.w, baseCool.w, 'irradiance must remain unchanged');
+    assert(stageSources.value[1].w === baseRose.w);
+
+    liner.update(pose, null, {
+      ...audio,
+      presence: { lightBoost: 0.5, kind: 'reaction', reduced: true },
+    }, 900);
+    const reducedPower = stagePower.value;
+    assert(reducedPower > basePower && reducedPower < momentPower);
+    assert(stageSources.value[0].x > baseCool.x && stageSources.value[0].x < momentCool.x);
+    assert.equal(stageSources.value[0].w, baseCool.w);
+
+    liner.update({ ...pose, cameraX: -180 }, null, {
+      ...audio,
+      presence: { lightBoost: 1, kind: 'moment', reduced: false },
+    }, 900);
+    assert.equal(beams.visible, false);
+    assert.equal(stagePower.value, 0);
+  } finally {
+    liner.dispose();
+  }
+  assert.equal(scene.children.length, 0);
+});

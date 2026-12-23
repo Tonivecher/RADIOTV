@@ -4,6 +4,7 @@ import { castData, castFiles, costume, danceTrack } from './company.js';
 import { performer } from './performer.js';
 import { resident, residentAssets } from './resident.js';
 import { crowdResponse, djMark, setTime } from './djSet.js';
+import { presenceCrowdWave } from './presence.js';
 import { smokingGesture } from './gesture.js';
 import { partyMotion } from './partyMotion.js';
 import { partyEffects } from './partyEffects.js';
@@ -961,7 +962,13 @@ export function deckParty(parent, light, invalidate) {
           shadows.cast(who, null, y);
           continue;
         }
-        spots[i].rally = crowdResponse(cue, spots[i], radio.music);
+        spots[i].rally = Math.min(
+          1,
+          Math.max(
+            crowdResponse(cue, spots[i], radio.music),
+            presenceCrowdWave(spots[i], radio.presence)
+          )
+        );
         if (meeting) {
           who.mesh.position.x = x;
           who.mesh.position.z = z;

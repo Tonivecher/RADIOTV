@@ -1,6 +1,17 @@
 import type { VinylSource } from '../audio/grooveEnvelope';
 
 export type CameraMode = 'auto' | 'face' | 'hands' | 'floor' | 'deck' | 'roof' | 'ship' | 'train';
+export type PresenceImpulseKind = 'moment' | 'like' | 'reaction';
+
+export interface PresenceSnapshot {
+  channelKey: string;
+  heatmap: number[];
+  durationSec: number;
+  positionSec: number;
+  impulseSeq: number;
+  impulseKind: PresenceImpulseKind;
+  impulseWeight: number;
+}
 
 export interface SceneOptions {
   camera: CameraMode;
@@ -21,6 +32,7 @@ export interface SceneInput extends SceneOptions, VinylSource {
   preparing?: boolean;
   playing: boolean;
   ch: number;
+  getPresence?: () => PresenceSnapshot;
 }
 export interface SceneHandle {
   update(input: SceneInput): void;

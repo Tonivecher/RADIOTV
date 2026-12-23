@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CHANNEL_ORDER } from '../constants/radio';
 import { useI18n } from '../i18n/I18nContext';
-import type { CameraMode, SceneHandle, SceneInput, SceneOptions } from '../river/scene';
+import type { CameraMode, PresenceSnapshot, SceneHandle, SceneInput, SceneOptions } from '../river/scene';
 import type { VinylSource } from '../audio/grooveEnvelope';
 import { localizeSetCode } from '../i18n/translations';
 import { formatTimecode } from '../utils/pow';
@@ -206,6 +206,7 @@ interface Props extends VinylSource {
   onSync: () => void;
   onStudio: (target: StudioTarget) => void;
   onIntro: () => void;
+  getPresence?: () => PresenceSnapshot;
 }
 const defaultShape = { zoom: 1, texture: 0.8, auto: true, form: 0, showForm: true };
 const switches = ['auto', 'showForm', 'spectrum', 'skyPaused', 'stopped', 'reduced'] as const;
@@ -267,11 +268,12 @@ export function DriftStage(p: Props) {
       reduced: p.reducedMotion || settings.reduced,
       ch,
       getActiveAudio: p.getActiveAudio,
+      getPresence: p.getPresence,
       channelId: p.channelId,
       setId: p.setId,
       playing: p.playing,
     }),
-    [settings, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
+    [settings, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.getPresence, p.channelId, p.setId, p.playing]
   );
   const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
   const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));

@@ -693,6 +693,7 @@ export const App: React.FC = () => {
               reducedMotion={reducedMotion}
               channelId={radioLive.channelId}
               getActiveAudio={transport.getActiveAudio}
+              getPresence={radioLive.getPresence}
               setId={radioLive.radioState.channelId === radioLive.channelId ? radioLive.radioState.broadcast.setId : ''}
               code={radioLive.radioState.channelId === radioLive.channelId ? radioLive.radioState.broadcast.code : ''}
               position={radioLive.livePositionSec}
