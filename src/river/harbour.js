@@ -6,7 +6,7 @@ import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence, followBooth, cabinCamera } from './travelling.js';
-import { voyage } from './voyage.js';
+import { broadcast } from './djCamera.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
 import { createScooters } from './scooters.js';
@@ -88,12 +88,18 @@ function lamps(fleet) {
     },
   };
 }
-export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloist) {
-  const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
-  renderer.info.autoReset = false;
+export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloist, onCabinProjection) {
+  function createRenderer() {
+    const renderer = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: false });
+    renderer.info.autoReset = false;
+    return renderer;
+  }
+  let renderer = createRenderer();
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(38, 1, 0.95, 4500);
   const orb = new T.Group();
+  orb.name = 'Broadcast form';
+  orb.userData.skipReflection = true;
   orb.add(fx.mesh);
   scene.add(orb);
   const { u, advance } = illumination(radio.ch);
@@ -116,18 +122,21 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
   const ship = cruiseLiner(scene, u, watch('party'));
   const scooters = createScooters(scene, u);
   const river = createRiver(scene, u, [...traffic.wakes, ship.wake], scooters.water),
-    lights = lamps(fleet),
-    post = lens(renderer, u);
+    lights = lamps(fleet);
+  let post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
+  const direct = broadcast(run);
   const frameCabin = cabinCamera();
   const raycaster = new T.Raycaster(), point = new T.Vector2();
   let pickable = false, active = null, pointer = null, hovered = null;
   function hitCabin(e) {
-    if (!pickable || ui.clean || ui.lockedCabin != null) return null;
+    if (!pickable || ui.clean || typeof ui.lockedCabin === 'number') return null;
     const bounds = canvas.getBoundingClientRect();
     point.set((e.clientX - bounds.left) * 2 / bounds.width - 1, 1 - (e.clientY - bounds.top) * 2 / bounds.height);
     raycaster.setFromCamera(point, camera);
-    return fleet.hitCabin(raycaster.ray, camera, point);
+    const hit = fleet.hitCabin(raycaster.ray);
+    // Only Cabin 01 (index 0) is active while perfecting the flagship prototype.
+    return hit === 0 ? 0 : null;
   }
   function hover(e) {
     pointer = e;
@@ -143,32 +152,44 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
   let trackedCar = -1;
   let w = 0,
     h = 0,
+    reflectionWidth = 0,
+    reflectionHeight = 0,
     drag = 0,
     pan = 0;
   function resize(quality = 1) {
     const width = canvas.clientWidth,
       height = canvas.clientHeight;
-    if (!width || !height) return;
-    let dpr =
-      Math.min(
-        devicePixelRatio || 1,
-        1.8,
-        Math.sqrt(2220000 / (width * height)),
-        2220 / width,
-        1740 / height
-      ) * quality;
-    w = Math.round(width * dpr);
-    h = Math.round(height * dpr);
-    renderer.setSize(w, h, false);
-    post.resize(w, h);
-    fx.resize(w, h);
+    if (!width || !height || !renderer || context.isContextLost()) return;
+    const { reflection, samples, scale } = typeof quality === 'number'
+      ? { reflection: quality, samples: 4, scale: quality }
+      : quality;
+    const dpr = Math.min(
+      devicePixelRatio || 1,
+      1.8,
+      Math.sqrt(2220000 / (width * height)),
+      2220 / width,
+      1740 / height
+    );
+    // Both passes start from the original viewport. Changing the main
+    // resolution must not downsample the reflection a second time.
+    reflectionWidth = Math.round(width * dpr) * reflection;
+    reflectionHeight = Math.round(height * dpr) * reflection;
+    const nextW = Math.round(width * dpr * scale),
+      nextH = Math.round(height * dpr * scale);
+    if (w !== nextW || h !== nextH) {
+      w = nextW;
+      h = nextH;
+      renderer.setSize(w, h, false);
+      fx.resize(w, h);
+    }
+    post.resize(w, h, samples);
     invalidate();
   }
   function draw(t, dt) {
-    if (!w || !h || context.isContextLost()) return;
+    if (!w || !h || !renderer || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const route = voyage(run, t, aspect, pan, fx.time, u.waterY.value);
+    const route = direct(t, aspect, pan, fx.time, u.waterY.value, ui.lockedCabin == null ? ui.camera : 'auto', ui.cameraTake);
     const s = frameCabin(route, ui.lockedCabin ?? null, dt, fx.time, canvas.clientWidth, canvas.clientHeight, ui.reduced);
     const displacement = clocks.railOffset ?? 0;
     s.trainX += displacement;
@@ -177,8 +198,6 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     pickable = s.visible && s.arrival > 0.2;
     const portrait = 1 - T.MathUtils.smoothstep(aspect, 0.5, 1.06);
     s.hovered = hovered;
-    s.signSpread = portrait * s.reveal;
-    s.minSignHeight = (50 - 10 * s.signSpread) / canvas.clientHeight;
     const soloist = ui.lockedCabin == null && pickable && s.focus > 0.45 && s.reveal < 0.35 ? s.soloist : null;
     if (active !== soloist) {
       active = soloist;
@@ -195,24 +214,34 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     u.carSpeed.value = fx.rate * (s.speed - s.cameraSpeed);
     advance(ui.reduced ? 10 : dt, fx.time, radio.ch, portrait, fx.skyTime);
     u.arrival.value = s.arrival;
-    camera.position.set(x, s.eye, s.cameraZ);
     fleet.group.visible = s.visible;
     fleet.group.position.set(front, 0, 0);
     if (s.visible) {
       fleet.update(s, fx.rate, radio);
       lights.update(s);
     }
+    let rigY = 0, rigZ = 0, rigRoll = 0;
+    if ((s.glassProjection ?? 0) > 0.001 && typeof s.projectedCabin === 'number') {
+      const car = fleet.coaches[s.projectedCabin];
+      if (car) {
+        const w = s.glassProjection;
+        rigY = car.position.y * w;
+        rigZ = car.position.z * w;
+        rigRoll = -car.rotation.z * w;
+      }
+    }
+    camera.position.set(x, s.eye + rigY, s.cameraZ + rigZ);
     // Hold the frame relative to the carriage floor. The shoulders can
     // follow the dance without panning down on every dip or cropping heels.
     let yaw = s.angle,
       pitch = s.pitch;
-    if (s.focus > 0) {
+    if (s.focus > 0 && !(s.glassProjection > 0.01)) {
       if (trackedCar !== s.soloist) track.copy(fleet.subject);
       trackedCar = s.soloist;
       track.lerp(fleet.subject, 1 - Math.exp(-dt * 3.2));
       ({ yaw, pitch } = followBooth(s, track, aspect, portrait, pan));
     } else trackedCar = -1;
-    camera.rotation.set(pitch, yaw, s.roll, 'YXZ');
+    camera.rotation.set(pitch, yaw, s.roll + rigRoll, 'YXZ');
     camera.near = s.near ?? 0.95;
     camera.fov = s.fov;
     const offsetX = s.offsetX ?? 0, offsetY = s.offsetY ?? 0;
@@ -223,15 +252,17 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     traffic.update(s);
     ship.update(s, fleet.company, radio, h);
     scooters.update(s, camera, h);
-    orb.visible = ui.showForm;
+    orb.visible = ui.showForm && ui.lockedCabin == null && !(s.cabinOverview > 0.08) && !(s.glassProjection > 0.08);
     const pos = fx.position(fx.time, w, h);
     // Give the skyline room on a wide shot. Keep the pointer target
     // registered to the projected sculpture as the camera pulls away.
-    const scale = 1 - (0.32 + 0.1 * portrait) * s.reveal;
-    pos.y -= h * 0.06 * portrait * s.reveal;
+    const scale = 0.58 * (1 - (0.32 + 0.1 * portrait) * s.reveal) * (s.djView ? 0.72 : 1);
+    pos.y -= h * (0.06 * portrait * s.reveal + (s.formLift ?? 0));
     fx.area.y = pos.y / h;
     fx.area.rx *= scale;
     fx.area.ry *= scale;
+    const dialogueTime = ui.lockedCabin == null && ui.camera === 'deck' ? s.partyTime : s.djView || ui.camera === 'ship' ? -1 : s.voyageTime;
+    ship.thought(dialogueTime, s.number, camera, ui.showForm ? fx.area : null);
     fx.animate(dt);
     // Pull the sculpture nearer as the camera tilts down. Keep its silhouette
     // above the water plane without changing its apparent size or hit area.
@@ -248,15 +279,48 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     scooters.renderWake(renderer);
-    river.reflect(renderer, camera, w, h, t);
+    river.reflect(renderer, camera, reflectionWidth, reflectionHeight, s.skateTime);
     post.render(scene, camera, s.focus);
+    if (onCabinProjection) {
+      if (ui.lockedCabin != null || (s.cabinOverview ?? 0) > 0.01 || (s.glassProjection ?? 0) > 0.01) {
+        const focused = typeof ui.lockedCabin === 'number' ? ui.lockedCabin : s.projectedCabin ?? null;
+        const projected = fleet.projectCabins(camera, canvas.clientWidth, canvas.clientHeight, focused);
+        onCabinProjection({
+          overviewAlpha: s.cabinOverview ?? 0,
+          glassAlpha: s.glassProjection ?? 0,
+          markers: projected.markers,
+          glass: projected.glass,
+        });
+      } else {
+        onCabinProjection(null);
+      }
+    }
     if (pointer) hover(pointer);
     if (!firstFrame && !pending.size && !context.isContextLost()) {
       firstFrame = true;
       onAsset?.('frame', true);
     }
   }
-  canvas.addEventListener('webglcontextrestored', invalidate);
+  function lost(event) {
+    event.preventDefault();
+    if (!renderer) return;
+    // Drop Three's old WebGL handles before a resize or an MSAA switch can
+    // dispose them in the restored context. Keep the CPU scene and clocks.
+    scene.traverse((object) => {
+      if (object.isInstancedMesh) object.dispose();
+    });
+    post.dispose();
+    renderer.dispose();
+    renderer = null;
+    w = h = 0;
+  }
+  function restored() {
+    renderer = createRenderer();
+    post = lens(renderer, u);
+    resize();
+  }
+  canvas.addEventListener('webglcontextlost', lost);
+  canvas.addEventListener('webglcontextrestored', restored);
   return {
     resize,
     draw,
@@ -266,7 +330,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
       drag = clamp(x / (canvas.clientWidth || 1), -0.4, 0.4);
     },
     destroy() {
-      canvas.removeEventListener('webglcontextrestored', invalidate);
+      canvas.removeEventListener('webglcontextlost', lost);
+      canvas.removeEventListener('webglcontextrestored', restored);
       disposeGulls();
       disposeSky();
       lights.dispose();
@@ -277,10 +342,12 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
       city.dispose();
       bridge.dispose();
       fleet.dispose();
-      post.dispose();
       scene.clear();
-      renderer.dispose();
-      renderer.forceContextLoss();
+      if (renderer) {
+        post.dispose();
+        renderer.dispose();
+        renderer.forceContextLoss();
+      }
     },
   };
 }

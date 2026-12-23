@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { Group, Matrix4, Quaternion, Vector3 } from 'three';
 import { danceTrack, readCompany } from './company.js';
-import { guestList, readDeck } from './deck.js';
+import { deckCostumes, guestList, readDeck } from './deck.js';
+import { passengerFit } from './passengerCostume.js';
+import { soleY } from './passengerSole.js';
 import { partyMotion } from './partyMotion.js';
 import { performer } from './performer.js';
 import { createDanceScore } from '../utils/danceScore.ts';
@@ -47,6 +49,67 @@ test('the seven takes wrap in both directions with attached wrists and digits', 
         }
       }
     }
+  }
+});
+
+test('passengers uncurl the gesturing hand while both sets of knuckles remain attached', () => {
+  const fit = passengerFit(company.bind);
+  const source = Array.from({ length: 16 }, () => new Matrix4());
+  const rig = rest.map(() => new Matrix4());
+  for (const opening of [-1, -0.5, 0, 0.5, 1]) {
+    fit(source, rig, opening);
+    for (const [wrist, tip, side] of [[13, 32, 1], [26, 37, -1]]) {
+      for (let i = 0; i < 5; i++) {
+        const root = wrist + 1 + i;
+        attachment(rig, wrist, root);
+        attachment(rig, root, tip + i);
+        assert.equal(rig[wrist].equals(rig[root]), opening === side);
+        assert.equal(rig[root].equals(rig[tip + i]), opening === side);
+      }
+    }
+  }
+});
+
+test('promenade and dance floor share one body with two lighter triangle sets', () => {
+  const source = company.mesh;
+  const [mid, far] = deckCostumes(source, cast('floor'));
+  assert(mid.index.count < source.index.count && far.index.count < mid.index.count);
+  for (const mesh of [mid, far]) {
+    for (const key of Object.keys(source.attributes))
+      assert.equal(mesh.attributes[key], source.attributes[key]);
+    mesh.dispose();
+  }
+  assert.deepEqual(deckCostumes(source, null), [source, source]);
+  const damaged = cast('floor');
+  new Uint16Array(damaged, 16)[0] = 65535;
+  assert.throws(() => deckCostumes(source, damaged), /vertex/);
+  const rig = rest.map(() => new Matrix4().makeScale(NaN, NaN, NaN));
+  passengerFit(company.bind)(Array.from({ length: 16 }, () => new Matrix4()), rig);
+  assert(rig.every(m => m.elements.every(Number.isFinite)));
+  for (const ankle of [8, 21]) {
+    const point = rest[ankle].clone();
+    point.y = 0;
+    assert(Math.abs(point.applyMatrix4(rig[ankle]).y - soleY) < 1e-8);
+  }
+});
+
+test('neighbours exchange looks with a delay', () => {
+  const spots = guestList(), motion = partyMotion(company.bind);
+  const guests = spots.filter(p => p.friend !== undefined);
+  assert.equal(guests.length, 22);
+  for (const p of guests) {
+    const other = spots[p.friend];
+    assert.equal(other.friend, p.index);
+    assert(Math.hypot(p.x - other.x, p.z - other.z) < 2.05);
+    if (p.index > other.index) continue;
+    const look = (who, t) => {
+      const a = danceTrack(company, who.take);
+      a.sample(t);
+      return motion.step(a.rig, who, t - p.index * 5.37, 0.7, 0, 2).glance;
+    };
+    assert(look(p, 1) * p.glance > 0.4 && look(other, 1) === 0);
+    assert(look(other, 3) * other.glance > 0.35);
+    assert.equal(look(p, 8), 0);
   }
 });
 
@@ -105,7 +168,7 @@ test('all deck dancers keep planted feet and attached limbs at 60 fps', () => {
         }
       }
     }
-    assert(highStep > 0.12, 'missing high steps');
+    assert(highStep > 0.004 && highStep < 0.016, 'keep steps low and separate from jumps');
     if (spot.role === 'balcony') assert(highestJump < 1e-8);
     else assert(highestJump > 0.04);
   }
@@ -147,6 +210,14 @@ test('jumps follow gravity at different tempos and stay grounded in the cabins',
     assert(Math.abs((y(-dt) - 2 * y(0) + y(dt)) / dt ** 2 + 9.81) < 1e-8);
     assert.equal(y(-0.2), 0);
     assert.equal(y(0.2), 0);
+    const hip = t => {
+      const pose = score(6.5 + t * hz, { index: 0 }, 1, 0, hz);
+      return pose.jump - pose.rebound;
+    };
+    for (const t of [-0.255 / hz, 0.255 / hz]) {
+      const h = 1e-5;
+      assert(Math.abs(hip(t - h) - 2 * hip(t) + hip(t + h)) / h < 0.001);
+    }
   }
   for (const [index, track] of company.tracks.entries()) {
     const part = { index, soloBars: track.size / company.rate / 4 };
@@ -194,6 +265,26 @@ test('upper-arm fairing preserves UV seams and normalizes skin weights', () => {
     cursor += 22 * count + 2 * indexCount;
     geometry.dispose();
   }
+});
+
+test('lightweight dancers follow the same low steps while assets load', () => {
+  const spot = guestList()[2];
+  const actor = performer(0, {}, { spot, role: 'dance' });
+  const motion = partyMotion(company.bind), { rig, sample } = danceTrack(company, spot.take);
+  const ankle = new Vector3();
+  for (let frame = 0; frame < 360; frame++) {
+    const beat = frame / 30;
+    actor.update(beat, 0.6, 0.1, 0, beat, 4, 2);
+    sample(beat);
+    const pose = motion.step(rig, spot, beat, 0.6, 0.1, 2);
+    for (const [k, foot] of pose.feet.entries()) {
+      ankle.setFromMatrixPosition(actor.rig[k ? 9 : 15]);
+      assert(Math.abs(foot.x - ankle.x) < 1e-8 && Math.abs(foot.z - ankle.z) < 1e-8);
+      const heel = ankle.y - 0.211 * Math.sin(foot.pitch);
+      assert(Math.abs(heel - 0.084 - foot.y) < 1e-8 && foot.y < 0.016);
+    }
+  }
+  actor.dispose();
 });
 
 test('fallback skins an uninterrupted arm from sleeve to palm', () => {

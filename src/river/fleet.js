@@ -317,6 +317,10 @@ export function createFleet(scene, light, invalidate) {
     group,
     subject: studios.subject,
     hitCabin: studios.hitCabin,
+    projectCabins(camera, width, height, focusedIndex) {
+      group.updateMatrixWorld(true);
+      return studios.projectCabins(camera, width, height, focusedIndex);
+    },
     get company() {
       return studios.company;
     },
@@ -324,6 +328,7 @@ export function createFleet(scene, light, invalidate) {
     headlights,
     headCab: coaches[0],
     tailCab: coaches[count - 1],
+    coaches,
     taillights: headlights.map(([x, y, z]) => [-length - x, y, z]),
     update(state, rate, radio = {}) {
       const { index, speed, trainX: distance } = state;

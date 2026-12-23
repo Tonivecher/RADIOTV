@@ -2,6 +2,7 @@ import { GrooveEnvelope } from '../audio/grooveEnvelope';
 import { radioDsp } from '../audio/dspEngine';
 import { beatClock } from './beat.js';
 import { harbour, contextFor } from './harbour.js';
+import { renderQuality } from './quality.js';
 import { speed as trainSpeed } from './travelling.js';
 import { DAY_SECONDS } from './illumination.js';
 import { sculpture } from './sculpture.js';
@@ -216,7 +217,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   const fx = sculpture(c, ui, radio, actions.update);
   let rail;
   try {
-    rail = harbour(c, gl, fx, ui, radio, clocks, actions.asset, actions.activeSoloist);
+    rail = harbour(c, gl, fx, ui, radio, clocks, actions.asset, actions.activeSoloist, actions.cabinProjection);
   } catch (error) {
     fx.destroy();
     c.remove();
@@ -227,24 +228,24 @@ export function startScene(host, bars, initial, clocks, actions) {
     last = 0,
     closed = false,
     running = ui.stopped ? 0 : 1,
-    quality = 1;
-  let budget = 0,
-    samples = 0,
-    settle = 1.5;
+    quality = renderQuality(gl);
   const invalidate = () => {
     if (!frame && !closed && !document.hidden && !gl.isContextLost())
       frame = requestAnimationFrame(render);
   };
   fx.invalidate = invalidate;
   const resize = () => {
-    rail.resize(quality);
+    if (closed || gl.isContextLost()) return;
+    quality.reset();
+    rail.resize(quality.current);
     signal.resize();
     invalidate();
   };
   const observer = new ResizeObserver(resize);
   observer.observe(host);
   function draw(now) {
-    const delta = last ? Math.min(0.12, (now - last) / 1000) : 1 / 60;
+    const interval = last ? (now - last) / 1000 : 1 / 60;
+    const delta = Math.min(0.12, interval);
     const dt = Math.min(0.06, delta);
     last = now;
     if (!ui.reduced && !ui.preparing) {
@@ -252,8 +253,8 @@ export function startScene(host, bars, initial, clocks, actions) {
       running = clamp(running + ((ui.stopped ? -1 : 1) * dt) / 0.44);
       const f = (running + was) * 0.5;
       const advance = delta * f * f * (3 - 2 * f);
-      if (ui.lockedCabin == null) clocks.train += advance;
-      else clocks.railOffset = (clocks.railOffset ?? 0) + advance * trainSpeed;
+      if (ui.lockedCabin == null && (!ui.camera || ui.camera === 'auto')) clocks.train += advance;
+      else if (ui.lockedCabin != null) clocks.railOffset = (clocks.railOffset ?? 0) + advance * trainSpeed;
       clocks.elapsed += delta;
       // Integrate only the new interval so speed changes never skip a sunrise.
       if (!ui.skyPaused) clocks.sky += delta * (DAY_SECONDS / (60 * ui.skyMinutes));
@@ -266,21 +267,7 @@ export function startScene(host, bars, initial, clocks, actions) {
       const previousBeat = radio.beat ?? 0;
       radio.beat = danceClock(delta, envelope, radio.playing ? radio.getActiveAudio() : null);
       if (delta > 0) radio.beatHz = (radio.beat - previousBeat) / delta;
-      // Avoid rescaling for isolated stalls such as first-time shader compilation.
-      if (settle > 0) settle -= dt;
-      else {
-        samples++;
-        budget += delta;
-        if (budget >= 2) {
-          const fps = samples / budget;
-          budget = samples = 0;
-          if (fps < 34 && quality > 0.64) {
-            quality = Math.max(0.64, quality - 0.12);
-            resize();
-            settle = 2;
-          }
-        }
-      }
+      if (!ui.stopped && quality.sample(interval)) rail.resize(quality.current);
     }
     fx.rate = ui.reduced ? 0 : running * running * (3 - 2 * running);
     fx.time = clocks.elapsed;
@@ -304,6 +291,7 @@ export function startScene(host, bars, initial, clocks, actions) {
     cancelAnimationFrame(frame);
     frame = 0;
     last = 0;
+    quality.reset();
     envelope.reset();
   }
   function visibility() {
@@ -318,6 +306,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   }
   function restored() {
     c.hidden = false;
+    quality = renderQuality(gl);
     actions.lost(false);
     resize();
   }
@@ -343,6 +332,7 @@ export function startScene(host, bars, initial, clocks, actions) {
   return {
     update(next) {
       if (closed) return;
+      if (ui.stopped !== next.stopped) quality.reset();
       if (ui.preparing !== next.preparing || ui.reduced !== next.reduced || ui.playing !== next.playing || ui.setId !== next.setId)
         suspend();
       if (ui.setId !== next.setId || ui.ch !== next.ch) signal.clear();

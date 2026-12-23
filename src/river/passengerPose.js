@@ -77,9 +77,9 @@ function foot(walk, person, state, time, side, out) {
   let { x, y, z, yaw } = left;
   let pitch;
   if (planted) {
-    const heel = 1 - glide(portion / 0.145);
-    const toe = glide((portion - 0.28) / (stance - 0.28));
-    pitch = stride * (-0.23 * heel + 0.45 * toe);
+    const heel = 1 - glide(portion / 0.14);
+    const toe = glide((portion - 0.30) / (stance - 0.30));
+    pitch = stride * (-0.21 * heel + 0.43 * toe);
   } else {
     const u = (portion - stance) / (1 - stance);
     const rise = right.y - left.y;
@@ -95,10 +95,13 @@ function foot(walk, person, state, time, side, out) {
     yaw = lerp(yaw, right.yaw, travel);
     const lift = (4 * u * (1 - u)) ** 2;
     const elevation = glide(ascent / 0.85);
+    // The rolling shoe already raises the ankle at push-off. Only the toe
+    // needs clearance as it passes the stance foot. Keep the high arc on steps.
+    const clearance = stair ? 0.127 : 0.045 + 0.115 * (1 - u) ** 1.55;
     y = stepped
       ? lerp(left.y, right.y, rise > 0 ? elevation : 1 - elevation) + 0.139 * lift
-      : lerp(y, right.y, travel) + scale * 0.127 * lift * stride;
-    pitch = stride * (0.45 * (1 - glide(u / 0.52)) - 0.23 * glide((u - 0.57) / 0.43));
+      : lerp(y, right.y, travel) + scale * clearance * lift * stride;
+    pitch = stride * (0.43 * (1 - glide(u / 0.57)) - 0.21 * glide((u - 0.54) / 0.46));
   }
   if (stair) pitch = 0;
   const c = Math.cos(state.yaw), s = Math.sin(state.yaw);
@@ -294,12 +297,12 @@ export function passengerPoser() {
     const stairBlend = person.route.stairs ? glide((state.x + 40.2) / 0.82) *
       glide((-35.16 - state.x) / 0.64) : 0;
     const ascent = stairBlend * Math.max(0, Math.sin(state.yaw));
-    const bias = Math.sin(phase);
+    const bias = Math.sin(phase - 0.18);
     const breath = Math.sin(time * 2.1 + person.id) * 0.006;
     const transfer = state.socialFeet ? socialWeight(state) : 0;
     const character = person.gait ?? 0.5;
     const brake = state.brake || 0;
-    const pelvisRoll = state.socialFeet ? socialRoll * transfer : bias * (0.025 + 0.019 * character) * motion;
+    const pelvisRoll = state.socialFeet ? socialRoll * transfer : bias * (0.018 + 0.014 * character) * motion;
     const aftRail = narrow ? glide((state.x + 7.3) / 1.1) * glide((-4.65 - state.x) / 0.8) : 0;
     const partition = narrow ? glide((state.x + 4.7) / 2.0) * glide((20.8 - state.x) / 1.5) : 0;
     const bowPinch = narrow ? glide((state.x - 19.0) / 1.15) * glide((22.35 - state.x) / 1.28) : 0;
@@ -313,11 +316,13 @@ export function passengerPoser() {
     const setback = state.socialFeet ? socialPelvisDepth(state, motion)
       : (state.hipZ || 0) - 0.037 * brake - 0.064 * ascent + galleryShift * Math.cos(state.yaw) - gateShift * Math.sin(state.yaw);
     const bend = (state.lean || 0) - 0.060 * brake + 0.065 * stairBlend * Math.sin(state.yaw);
-    const stepHeight = 0.925 - 0.045 * motion - 0.123 * stairBlend + 0.057 * ascent - 0.026 * brake;
-    const reachBlend = lerp(lerp(0.042, 0.095, Math.max(motion, stairBlend)) + 0.068 * stairBlend, 0.028, state.seat || 0);
+    const level = person.route.stairs || state.socialFeet || state.footBlend !== undefined ? 0 : motion;
+    const stepHeight = 0.925 - 0.045 * motion + 0.074 * level - 0.123 * stairBlend + 0.057 * ascent - 0.026 * brake;
+    const reachBlend = lerp(lerp(0.042, 0.095, Math.max(motion, stairBlend)) + 0.068 * stairBlend,
+      0.028 + 0.052 * level, Math.max(level, state.seat || 0));
     let h = (state.socialFeet ? socialPelvisHeight(person, state, motion) - pelvisOffset(person, state)
-      : state.hipY ?? (stepHeight - 0.009 * Math.cos(phase * 2 - 0.3) * motion)) +
-      breath * (1 - (state.seat || 0));
+      : state.hipY ?? (stepHeight - 0.009 * Math.cos(phase * 2 - 0.42) * motion)) +
+      breath * (1 - (state.seat || 0)) * (1 - 0.74 * level);
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1;
       if (state.socialFeet) {
@@ -328,8 +333,10 @@ export function passengerPoser() {
       const target = feet[i].ankle;
       const dx = target.x - side * 0.102 - sway;
       const span = dx * dx + (target.z - setback) ** 2;
-      const limit = target.y + Math.sqrt(Math.max(0.16, 0.866 ** 2 - span));
-      h = softMinimum(h, limit, reachBlend);
+      const limit = target.y + Math.sqrt(Math.max(0.16, (0.866 + 0.008 * level) ** 2 - span));
+      // Gradually lower the pelvis ahead of a long step, before either
+      // leg reaches full extension. Avoid snapping the knee on toe-off.
+      h = softMinimum(h, limit, reachBlend + 0.031 * level * ease(span / 0.27));
     }
     // Positive lead places the left ankle forward. Derive the arm phase
     // from the solved stride so it also follows the uneven stair contacts.
@@ -360,11 +367,16 @@ export function passengerPoser() {
     const swingArc = narrow ? 0.305 + 0.155 * ease((Math.abs(state.look) - 0.25) / 0.48)
       : person.route.stairs ? 0.34 : 0.295 + 0.052 * character;
     const elbowRest = narrow ? 0.43 + 0.28 * armEffort : 0.17 + 0.105 * armEffort + 0.24 * gate;
+    const free = level * (1 - ease(Math.abs(state.turn || 0) / 0.28)) * (narrow ? 0.34 : 1);
+    const pendulum = lerp(lead, 0.73 * Math.cos(phase - 0.18), 0.06 * free);
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, j = 4 + 6 * i, f = feet[i];
       leg(rig[j + 3], rig[j + 4], f.ankle, rig[0], side, state.socialFeet ? 0.20 * f.shoeYaw : 0);
       rig[j + 5].makeRotationFromQuaternion(f.rotation).setPosition(f.ankle);
-      const swing = -side * lead * armEffort;
+      // The wrist trails the elbow through each reversal. Use the actual
+      // foot lead on stairs and turns, where a periodic swing gets ahead.
+      const swing = -side * pendulum * armEffort;
+      const lag = -side * Math.sin(phase - 0.30) * free;
       const sign = state.hand * side;
       const gesture = Math.max(0, sign || 0);
       const release = state.socialFeet ? Math.max(0, side * state.wristRelease) : gesture;
@@ -375,14 +387,16 @@ export function passengerPoser() {
       const space = state.gestureRoom ?? 0.42;
       const settle = state.seat || 0;
       const shoulderWidth = narrow ? (femme ? 0.152 : 0.155) : (femme ? 0.172 : 0.206) - 0.043 * gate;
-      rotate(rig[j], rig[1], side * shoulderWidth, 0.465, 0.008,
+      const follow = (1 - Math.max(gesture, greeting, settle)) * (1 - (state.phoneReady || 0));
+      rotate(rig[j], rig[1], side * shoulderWidth, 0.465 - 0.006 * lag * follow, 0.008,
         upperPitch + swingArc * swing - 1.29 * gesture - 0.19 * greeting - 0.22 * settle,
         side * (0.055 + 0.13 * gesture), side * space * 0.25 * gesture);
       rotate(rig[j + 1], rig[j], 0, -0.32, 0,
-        -elbowRest + 0.085 * swing - 1.25 * elbowGesture - 0.41 * settle - tuck, -side * 0.08,
+        -elbowRest + 0.085 * swing + 0.036 * lag * follow - 1.25 * elbowGesture - 0.41 * settle - tuck, -side * 0.08,
         0.35 * wave);
-      rotate(rig[j + 2], rig[j + 1], 0, -0.264, 0, 0.026 + 0.06 * swing + 0.29 * release,
-        side * (0.055 + 0.42 * release), side * (0.017 + 0.35 * release) + 0.52 * wave);
+      rotate(rig[j + 2], rig[j + 1], 0, -0.264, 0,
+        0.026 + 0.06 * swing + 0.086 * lag * follow + 0.29 * release,
+        side * (0.055 + 0.42 * release - 0.09 * lag * follow), side * (0.017 + 0.35 * release) + 0.52 * wave);
       const carryRoom = side > 0 && state.phoneReady !== undefined ? 0.047 : 0;
       keepHandClear(rig, j, side * (handWidth + carryRoom + space * 0.093 * gesture + 0.10 * wave) / person.scale,
         Math.max(gesture, release));

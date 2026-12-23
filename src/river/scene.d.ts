@@ -1,6 +1,10 @@
 import type { VinylSource } from '../audio/grooveEnvelope';
 
+export type CameraMode = 'auto' | 'face' | 'hands' | 'floor' | 'deck' | 'roof' | 'ship' | 'train';
+
 export interface SceneOptions {
+  camera: CameraMode;
+  cameraTake: number;
   zoom: number;
   texture: number;
   auto: boolean;
@@ -13,9 +17,28 @@ export interface SceneOptions {
   stopped: boolean;
   reduced: boolean;
 }
+export type LockedCabinTarget = 'train' | number | null;
+export interface CabinScreenMarker {
+  index: number;
+  x: number;
+  roofY: number;
+  visible: boolean;
+}
+export interface CabinGlassRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+export interface CabinProjectionFrame {
+  overviewAlpha: number;
+  glassAlpha: number;
+  markers: CabinScreenMarker[];
+  glass: CabinGlassRect | null;
+}
 export interface SceneInput extends SceneOptions, VinylSource {
   preparing?: boolean;
-  lockedCabin: number | null;
+  lockedCabin: LockedCabinTarget;
   clean: boolean;
   playing: boolean;
   ch: number;
@@ -34,6 +57,7 @@ export function startScene(
     channel: (index: number) => void;
     cabin: (index: number) => void;
     activeSoloist: (index: number | null) => void;
+    cabinProjection?: (frame: CabinProjectionFrame | null) => void;
     reset: () => void;
     dismiss: () => void;
     editor: () => void;

@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 import { performer } from './performer.js';
+import { passengerCostume, passengerFit } from './passengerCostume.js';
 import { passengerWalk } from './passengerNavigation.js';
 import { passengerPoser } from './passengerPose.js';
 import { passengerPhone } from './passengerPhone.js';
@@ -46,13 +47,17 @@ export function passengers(parent, light) {
   const grip = passengerGrip();
   const wardrobe = new Map(), camera = new T.Vector3();
   const lighting = { ...light, energy: { value: 0 }, arrival: { value: 1 } };
-  let closed = false;
+  let closed = false, fit;
   const walkers = [...walk.agents];
   walkers.splice(foredeckGuest.id, 0, foredeckGuest);
   const people = [...walkers, ...socialGuests];
   const figures = people.map((person) => {
     const shared = wardrobe.get(person.style);
-    const actor = performer(person.style, lighting, { sharedGeometry: shared?.near });
+    const feminine = [1, 3, 4, 6].includes(person.style);
+    const actor = performer(person.style, lighting, {
+      sharedGeometry: shared?.near, look: feminine ? undefined : 3 + person.id % 2,
+      activity: person === foredeckGuest ? 'photographer' : 'passenger',
+    });
     const costume = shared ?? { near: actor.mesh.geometry, far: null };
     if (!shared) wardrobe.set(person.style, costume);
     actor.update(0, 0, 0, 0);
@@ -64,7 +69,7 @@ export function passengers(parent, light) {
     (social ? socialGroup : root).add(actor.mesh);
     const phone = person === foredeckGuest ? passengerPhone() : null;
     if (phone) actor.mesh.add(phone.mesh);
-    return { actor, digits, curl, costume, person, social, phone, state: {} };
+    return { actor, digits, curl, costume, person, social, phone, feminine, state: {} };
   });
   if (MeshoptSimplifier.supported) MeshoptSimplifier.ready.then(() => {
     if (closed) return;
@@ -76,8 +81,23 @@ export function passengers(parent, light) {
   const finger = new T.Matrix4(), open = new T.Quaternion(), closedFinger = new T.Quaternion();
   const relaxed = new T.Vector3(), relaxedScale = new T.Vector3(1, 1, 1);
 
+  function poseHand(digits, curl, first, wrist, amount) {
+    for (let i = first; i < first + 10; i++) {
+      let shape = curl[i];
+      if (amount > 0) {
+        // Recover the finger's hinge translation while opening the
+        // joint, then parent it back onto the animated wrist.
+        closedFinger.setFromRotationMatrix(shape);
+        open.identity().slerp(closedFinger, 1 - amount);
+        relaxed.setFromMatrixPosition(shape).multiplyScalar(1 - amount);
+        shape = finger.compose(relaxed, open, relaxedScale);
+      }
+      digits[i].multiplyMatrices(wrist, shape);
+    }
+  }
+
   return {
-    update(time, cameraX, cameraY, cameraZ, inView, radio) {
+    update(time, cameraX, cameraY, cameraZ, inView, radio, outfits) {
       if (closed) return;
       root.visible = socialGroup.visible = inView;
       shadows.begin();
@@ -90,7 +110,12 @@ export function passengers(parent, light) {
       const localTime = walk.at(time);
       const beat = radio?.beat ?? time * 2;
       const energy = Math.min(1, 0.71 * (radio?.bass || 0) + 0.41 * (radio?.mid || 0));
-      for (const { actor, digits, curl, costume, person, social, phone, state } of figures) {
+      if (outfits && !fit) {
+        fit = passengerFit(outfits.company.bind, outfits.company.mesh);
+        for (const f of figures)
+          if (f.feminine) f.dress = passengerCostume(f.actor, f.person, lighting, outfits, fit);
+      }
+      for (const { actor, digits, curl, costume, person, social, phone, state, dress } of figures) {
         let contact = walk;
         if (phone) {
           reactions.visit(time, state);
@@ -114,25 +139,19 @@ export function passengers(parent, light) {
         const near = mesh.geometry === costume.near ? detailed : distance < 50;
         mesh.geometry = near || !costume.far ? costume.near : costume.far;
         pose(actor.rig, contact, person, state, social || phone ? time : localTime);
+        const hand = social && Math.abs(state.wristRelease) > Math.abs(state.hand)
+          ? state.wristRelease : state.hand;
+        dress?.update(time, beat, energy, distance, Math.sign(hand || 0) * (state.open || 0));
         if (phone) {
           const wrist = actor.rig[12];
           phone.update(wrist);
           grip(digits, wrist, state.phonePressure);
         }
-        for (let i = 0; i < (phone ? 10 : digits.length); i++) {
-          const side = i < 10 ? -1 : 1;
-          const amount = (social && Math.abs(state.wristRelease) > Math.abs(state.hand)
-            ? state.wristRelease : state.hand) * side > 0 ? state.open : 0;
-          let shape = curl[i];
-          if (amount > 0) {
-            // Recover the finger's hinge translation while opening the
-            // joint, then parent it back onto the animated wrist.
-            closedFinger.setFromRotationMatrix(shape);
-            open.identity().slerp(closedFinger, 1 - amount);
-            relaxed.setFromMatrixPosition(shape).multiplyScalar(1 - amount);
-            shape = finger.compose(relaxed, open, relaxedScale);
-          }
-          digits[i].multiplyMatrices(actor.rig[6 + 6 * Math.floor(i / 10)], shape);
+        // The costume skins its own fingers from the wrists. Only the
+        // procedural material reads digitRig, including while assets load.
+        if (mesh.material.visible) {
+          poseHand(digits, curl, 0, actor.rig[6], hand < 0 ? state.open : 0);
+          if (!phone) poseHand(digits, curl, 10, actor.rig[12], hand > 0 ? state.open : 0);
         }
         shadows.cast(actor, person, distance);
       }
@@ -143,7 +162,8 @@ export function passengers(parent, light) {
       closed = true;
       root.removeFromParent();
       socialGroup.removeFromParent();
-      for (const { actor, phone } of figures) {
+      for (const { actor, phone, dress } of figures) {
+        dress?.dispose();
         phone?.dispose();
         actor.mesh.material.dispose();
       }

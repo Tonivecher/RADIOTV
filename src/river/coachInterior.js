@@ -30,7 +30,8 @@ function ink(rgb, light, alpha = 1) {
   return `rgba(${values.join(',')},${alpha})`;
 }
 
-export function paintCoachInterior(g, rounded, roundedPath) {
+export function paintCoachInterior(g, rounded, roundedPath, portraits) {
+  let frame = 0;
   function linear(x0, y0, x1, y1, stops) {
     const grad = g.createLinearGradient(x0, y0, x1, y1);
     for (const [at, color] of stops) grad.addColorStop(at, color);
@@ -195,6 +196,16 @@ export function paintCoachInterior(g, rounded, roundedPath) {
     g.save();
     g.translate(256 + x * px, 128 - ((standing ? 1.19 : cushion) - 2.826) * py);
     g.scale(facing * px * scale / 200, py * scale / 200);
+    if (portraits) {
+      // The sitting poses put the hip at .724 m. Match it to the cushion
+      // before applying the same scale and facing as the drawn fallback.
+      const pivot = standing ? 1.19 - floor : 0.724 - 0.105;
+      g.drawImage(portraits, (frame % 4) * 384, Math.floor(frame / 4) * 512, 384, 512,
+        -150, (pivot - 2) * 200, 300, 400);
+      frame++;
+      g.restore();
+      return;
+    }
     g.translate(standing ? 0 : 11, standing ? -176 : -22);
     g.rotate(lean * .64);
     fill(vertical(-52, 124, ink(cloth, 1), ink(cloth, .65), ink(cloth, .4)), 'M-30 -48 Q-12 -54 12 -44 Q27 -26 30 3 L29 40 Q23 65 54 65 L77 84 L70 102 L12 85 Q-8 85 -23 61 L-38 44 Q-47 10 -30 -48Z');

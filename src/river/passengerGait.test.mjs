@@ -80,6 +80,37 @@ function checkGait(render, start, duration, budget) {
 
 const deckBudget = { p95: 0.11, peaks: [0.58, 1.35, 0.97] };
 
+test('a level stride straightens the supporting leg and brings the toe down before heel strike', () => {
+  const walk = passengerWalk(voyagePeriod), pose = passengerPoser(), state = {};
+  const rig = Array.from({ length: 16 }, () => new Matrix4());
+  const thigh = new Vector3(), shin = new Vector3();
+  let samples = 0, flexion = 0, peak = 0, late = 0;
+  for (let frame = 0; frame < 24 * 20; frame++) {
+    const time = walk.at(frame / 24);
+    for (const person of walk.agents) {
+      if (person.route.stairs || person.route === galleryRoute) continue;
+      walk.sample(person, time, state);
+      if (state.wait || state.speed < 0.8 || Math.abs(state.turn) > 0.03) continue;
+      const feet = pose(rig, walk, person, state, time);
+      for (let i = 0; i < 2; i++) {
+        const phase = ((state.pace - i + 2) % 2) / 2;
+        if (phase > 0.19 && phase < 0.31) {
+          thigh.setFromMatrixColumn(rig[7 + i * 6], 1);
+          shin.setFromMatrixColumn(rig[8 + i * 6], 1);
+          flexion += thigh.angleTo(shin);
+          samples++;
+        }
+        peak = Math.max(peak, feet[i].sole.y);
+        if (phase > 0.9) late = Math.max(late, feet[i].sole.y);
+      }
+    }
+  }
+  assert(samples > 200);
+  assert(flexion / samples < 32 * Math.PI / 180);
+  assert(peak > 0.075 && peak < 0.10);
+  assert(late < 0.03);
+});
+
 // m/s of change between adjacent speed vectors, with separate budgets for
 // the trunk, hands and knees.
 test('the 60 Hz world-space speed changes stay below the gait and gesture budgets', () => {

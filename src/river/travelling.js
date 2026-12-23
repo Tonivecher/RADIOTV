@@ -1,4 +1,4 @@
-import { floorHeight, boothX } from './booth.js';
+import { floorHeight, boothX, GLASS_BOUNDS } from './booth.js';
 
 // Metres, seconds and radians. Each lap advances a whole number of spans,
 // keeping the low crossing midway between the piers even after a resize.
@@ -247,8 +247,8 @@ function panorama(i, shot, f, aspect, baseX, velocity, radius, dRadius) {
     reveal,
   };
 }
+const opening = trackingTime(7.24);
 export function sequence(firstTake = 0) {
-  const opening = trackingTime(7.24);
   let lastPass, plan;
   return (t, aspect, drag = 0, ambient = t) => {
     const clock = t + opening;
@@ -451,6 +451,33 @@ export function sequence(firstTake = 0) {
   };
 }
 
+// Sample an established shot but keep the same cast and follow the moving
+// train. The editor's route clock may be on the liner or between trains.
+export function holdTrainShot(run, s, wide, step, elapsed, aspect, pan, ambient) {
+  const count = s.shots.length;
+  const index = ((s.soloist + step) % count + count) % count;
+  const shot = s.shots[index];
+  const onDancer = s.arcProgress >= 0 && s.focus === 1 && s.soloist === index;
+  const front = shot.start + shot.duration * (shot.sweep === 2 ? 0.045 : 0.5);
+  const sample = wide ? s.flyby : onDancer ? s.age : front;
+  const lens = run(s.number * LAP + sample - opening, aspect, pan, ambient);
+  // Keep the wheels, background and lights moving without reaching the
+  // seven-second gap or letting the next automatic edit take over.
+  const trainX = s.trainX + elapsed * s.speed;
+  lens.cameraX += trainX - lens.trainX;
+  lens.trainX = trainX;
+  lens.age = (s.age + elapsed) % LAP;
+  lens.visible = true;
+  lens.arrival = 1;
+  lens.cameraSpeed = s.speed;
+  if (!wide && !onDancer) {
+    const distance = Math.hypot(lens.cameraX - trainX + boothAt(index), lens.cameraZ);
+    const span = 4.65 + 0.65 * (1 - smooth((aspect - 0.45) / 0.85));
+    lens.fov = (360 / Math.PI) * Math.atan(span / (2 * distance));
+  }
+  Object.assign(s, lens, { near: 0.95, formLift: wide ? 0.04 : 0.1, djView: undefined });
+}
+
 // A coach can still be several metres off axis at the beginning of a shot.
 // Limit that correction so picking up its dancer never reverses the pan.
 export function followBooth(s, track, aspect, portrait, pan) {
@@ -471,75 +498,254 @@ export function followBooth(s, track, aspect, portrait, pan) {
   return { yaw: s.angle + s.focus * correction, pitch: blend(s.pitch, rise, s.focus) };
 }
 
-// Hold the director's shot while the train keeps rolling. Work in the same
-// moving frame on both ends of a cut, including an interrupted return flight.
+// Hold the director's shot while the train keeps rolling:
+// - target === 'train': wide tracking view framing all seven cars and their roof markers;
+// - typeof target === 'number': perpendicular close-up facing that cabin's glass touchscreen;
+// - target === null: smooth return to the live voyage route.
+// Preserves C1 velocity across mid-flight interruptions and scales duration by remaining distance.
 export function cabinCamera() {
-  let selected = null, from, last, progress = 1, duration = 1, anchorX, turn = 0;
-  return (route, index, dt, elapsed, width, height, reduced) => {
-    const mobile = width <= 760 && height > 520;
-    const aspect = width / height;
-    if (selected !== index) {
-      from = last ?? route;
-      if (selected === null && progress === 1 && index !== null) {
-        // The scheduled train is a few hundred metres away during the liner shot.
-        anchorX = route.arrival > 0 ? route.trainX : route.cameraX + boothAt(index);
+  let selected = null,
+    from = null,
+    fromTrainLag = 0,
+    fromVel = null,
+    last = null,
+    liveVel = {},
+    progress = 1,
+    duration = 1,
+    anchorX = 0,
+    turn = 0;
+  const glassMidY = floorHeight + (GLASS_BOUNDS.yMin + GLASS_BOUNDS.yMax) * 0.5;
+  const blendedKeys = [
+    'cameraX',
+    'cameraZ',
+    'cameraSpeed',
+    'eye',
+    'pitch',
+    'roll',
+    'fov',
+    'horizon',
+    'offsetX',
+    'offsetY',
+    'arrival',
+    'reveal',
+    'overpass',
+    'close',
+    'glassProjection',
+    'cabinOverview',
+  ];
+  const velocityCaps = {
+    cameraX: 34,
+    cameraZ: 34,
+    eye: 14,
+    pitch: 0.34,
+    roll: 0.25,
+    fov: 16,
+  };
+
+  function computeDestination(route, target, aspect, currentFrom) {
+    const s = {
+      ...route,
+      projectedCabin: null,
+      glassProjection: 0,
+      cabinOverview: 0,
+    };
+    if (target === 'train') {
+      const portrait = smooth(clamp((1.12 - aspect) / 0.66));
+      const camX = blend(anchorX - width * 0.5, anchorX + 34, portrait);
+      const camZ = blend(-96, -18.5, portrait);
+      const eye = blend(16.4, 24.8, portrait);
+      const aimX = blend(anchorX - width * 0.5, anchorX - 68, portrait);
+      const aimY = blend(5.85, 5.2, portrait);
+      const aimZ = blend(0, -1.6, portrait);
+      const dx = camX - aimX,
+        dz = camZ - aimZ;
+      const dist = Math.hypot(dx, dz);
+      const wideHalfY = 166 / aspect / (2 * Math.hypot(96, 16.4 - 5.85));
+      const wideFov = (360 / Math.PI) * Math.atan(wideHalfY);
+      Object.assign(s, {
+        trainX: anchorX,
+        cameraX: camX,
+        cameraZ: camZ,
+        cameraSpeed: route.speed,
+        eye,
+        angle: Math.atan2(dx, dz),
+        pitch: Math.atan2(aimY - eye, dist),
+        roll: 0,
+        fov: blend(wideFov, 62, portrait),
+        horizon: 0.5,
+        offsetX: 0,
+        offsetY: 0,
+        near: 0.95,
+        focus: 0,
+        close: 0,
+        soloist: 0,
+        projectedCabin: null,
+        glassProjection: 0,
+        cabinOverview: 1,
+        lateral: 0,
+        visible: true,
+        arrival: 1,
+        reveal: 0,
+        overpass: 1,
+      });
+    } else if (typeof target === 'number') {
+      const fov = 40;
+      const halfTan = Math.tan((fov * Math.PI) / 360);
+      const desiredSpanX = blend(2.42, 4.92, smooth(clamp((aspect - 0.52) / 0.78)));
+      const requiredHalfY = Math.max(1.52, (desiredSpanX * 0.5) / aspect);
+      const distFromGlass = requiredHalfY / halfTan;
+      Object.assign(s, {
+        trainX: anchorX,
+        cameraX: anchorX - boothAt(target),
+        cameraZ: -1.365 - distFromGlass,
+        cameraSpeed: route.speed,
+        eye: glassMidY,
+        angle: Math.PI,
+        pitch: 0,
+        roll: 0,
+        fov,
+        horizon: 0.5,
+        offsetX: 0,
+        offsetY: 0,
+        near: 0.65,
+        focus: 1,
+        close: 1,
+        soloist: target,
+        projectedCabin: target,
+        glassProjection: 1,
+        cabinOverview: 0,
+        lateral: 0,
+        visible: true,
+        arrival: 1,
+        reveal: 0,
+        overpass: 1,
+      });
+    } else if (!route.arrival && currentFrom) {
+      s.trainX = currentFrom.trainX;
+    }
+    return s;
+  }
+
+  return (route, target, dt, elapsed, widthPx, heightPx, reduced) => {
+    const aspect = Math.max(0.32, widthPx / Math.max(1, heightPx));
+    if (selected !== target) {
+      const prevSelected = selected;
+      from = last ?? {
+        ...route,
+        projectedCabin: null,
+        glassProjection: 0,
+        cabinOverview: 0,
+      };
+      fromTrainLag = (from.trainX ?? route.trainX) - route.trainX;
+      fromVel = last && !reduced ? { ...liveVel } : {};
+      if (prevSelected === null && target !== null) {
+        anchorX = last
+          ? last.trainX
+          : route.visible && route.arrival > 0.001
+            ? route.trainX
+            : route.cameraX + width * 0.5;
       }
-      duration = selected === null || index === null ? 1.65 : 1.12;
-      selected = index;
+      const destPreview = computeDestination(route, target, aspect, from);
+      const baseDur = prevSelected === null || target === null ? 1.48 : 1.12;
+      const dPos = Math.hypot(
+        destPreview.cameraX - (from.cameraX ?? 0),
+        destPreview.cameraZ - (from.cameraZ ?? 0),
+        (destPreview.eye ?? 0) - (from.eye ?? 0)
+      );
+      const dYaw = Math.abs(
+        Math.atan2(
+          Math.sin(destPreview.angle - (from.angle ?? 0)),
+          Math.cos(destPreview.angle - (from.angle ?? 0))
+        )
+      );
+      const refDist = prevSelected === null || target === null ? 78 : 88;
+      const scale = clamp(Math.max(dPos / refDist, dYaw / 1.15), 0.28, 1);
+      duration = baseDur * scale;
+      selected = target;
       progress = 0;
       turn = 0;
     }
-    progress = reduced ? 1 : clamp(progress + dt / duration);
-    const k = ease(progress);
-    if (index === null && k === 1) {
+
+    const safeDt = Math.max(0, dt);
+    progress = reduced ? 1 : clamp(progress + safeDt / Math.max(0.18, duration));
+    const u = progress;
+    const k = ease(u);
+    if (target === null && k === 1) {
       last = null;
+      fromVel = null;
+      liveVel = {};
       return route;
     }
-    const s = { ...route };
-    if (index !== null) {
-      const yaw = route.shots[index].heading + 0.53 * Math.sin(elapsed * 0.21);
-      const radius = mobile ? 10.2 : 8.6;
-      const offsetX = mobile ? 0 : (Math.min(468, width * 0.45) + 24) / (2 * width);
-      const span = Math.max(mobile ? 12 : 6.7, 6.6 / (aspect * (1 - 2 * offsetX)));
-      Object.assign(s, {
-        trainX: anchorX,
-        cameraX: anchorX - boothAt(index) + Math.sin(yaw) * radius,
-        cameraZ: Math.cos(yaw) * radius,
-        cameraSpeed: route.speed,
-        eye: 5.67 + 0.13 * Math.sin(elapsed * 0.49),
-        angle: yaw, pitch: -0.02, roll: 0,
-        fov: (360 / Math.PI) * Math.atan(span / (2 * radius)),
-        horizon: 0.5, offsetX, offsetY: mobile ? 0.31 : 0,
-        near: 0.95, focus: 1, close: 1, soloist: index, lateral: 0,
-        visible: true, arrival: 1, reveal: 0, overpass: 1,
-      });
-    } else if (!route.arrival) {
-      s.trainX = from.trainX;
-    }
-    if (k < 1) {
+
+    const prevFrame = last;
+    const s = computeDestination(route, target, aspect, from);
+
+    if (k < 1 && from) {
+      // Cubic Hermite basis: h00(u)*p0 + h01(u)*p1 + h10(u)*(v0*duration)
+      const h10 = u * (1 - u) * (1 - u);
       const arc = 4 * k * (1 - k);
       const distance = Math.hypot(s.cameraX - from.cameraX, s.cameraZ - from.cameraZ);
-      // Cross the roof above the wire, and turn through the short arc even
-      // when the voyage's accumulated yaw spans several full revolutions.
       const delta = s.angle - from.angle - turn;
       turn += Math.atan2(Math.sin(delta), Math.cos(delta));
-      s.angle = from.angle + k * turn;
-      if (from.arrival > 0) s.trainX = blend(from.trainX, s.trainX, k);
-      for (const key of ['cameraX', 'cameraZ', 'cameraSpeed', 'eye', 'pitch', 'roll', 'fov',
-        'horizon', 'offsetX', 'offsetY', 'arrival', 'reveal', 'overpass', 'close']) {
-        s[key] = blend(from[key] ?? 0, s[key] ?? 0, k);
+      const vYawTerm = clamp((fromVel?.angle ?? 0) * duration, -0.75, 0.75);
+      s.angle = from.angle + k * turn + h10 * vYawTerm;
+
+      if (from.arrival > 0) {
+        s.trainX =
+          target === null && route.arrival > 0
+            ? route.trainX + fromTrainLag * (1 - k)
+            : blend(from.trainX, s.trainX, k);
       }
+      for (const key of blendedKeys) {
+        const p0 = from[key] ?? 0;
+        const p1 = s[key] ?? 0;
+        const cap = velocityCaps[key] ?? 0;
+        const vTerm = cap > 0 ? clamp((fromVel?.[key] ?? 0) * duration, -cap, cap) : 0;
+        s[key] = blend(p0, p1, k) + h10 * vTerm;
+      }
+      // Keep normalized weights strictly bounded in [0, 1]
+      for (const wKey of ['arrival', 'reveal', 'overpass', 'close', 'glassProjection', 'cabinOverview']) {
+        s[wKey] = clamp(s[wKey]);
+      }
+
+      s.projectedCabin = typeof target === 'number' ? target : from.projectedCabin ?? null;
       s.visible = true;
       s.near = blend(from.near ?? 0.95, s.near ?? 0.95, k);
-      s.eye += arc * Math.min(23, distance * 0.43);
-      s.pitch -= arc * Math.min(0.54, distance * 0.035);
-      // Fade the tracking correction to zero before changing dance marks.
+
+      // Ceiling-bounded clearance arc: clears bridge catenary when crossing Z=0,
+      // never double-stacks altitude when reversed mid-flight.
+      const crossesDeck = (from.cameraZ ?? 0) * (s.cameraZ ?? 0) < -4;
+      const maxEndEye = Math.max(from.eye ?? 0, computeDestination(route, target, aspect, from).eye ?? 0);
+      const desiredApex = crossesDeck
+        ? Math.max(maxEndEye, 17.5) + Math.min(4.5, distance * 0.08)
+        : maxEndEye + Math.min(1.8, distance * 0.024);
+      const lift = Math.max(0, desiredApex - s.eye) * arc;
+      s.eye += lift;
+      s.pitch -= lift * 0.017;
+
       if (k < 0.5) {
         s.soloist = from.soloist;
         s.lateral = from.lateral;
-        s.focus = from.focus * (1 - smooth(2 * k));
-      } else s.focus *= smooth(2 * k - 1);
+        s.focus = (from.focus ?? 0) * (1 - smooth(2 * k));
+      } else {
+        s.focus = (s.focus ?? 0) * smooth(2 * k - 1);
+      }
     }
+
+    if (prevFrame && safeDt > 1e-4 && !reduced) {
+      const nextVel = {
+        angle:
+          Math.atan2(Math.sin(s.angle - prevFrame.angle), Math.cos(s.angle - prevFrame.angle)) /
+          safeDt,
+      };
+      for (const key of Object.keys(velocityCaps)) {
+        nextVel[key] = ((s[key] ?? 0) - (prevFrame[key] ?? 0)) / safeDt;
+      }
+      liveVel = nextVel;
+    } else {
+      liveVel = {};
+    }
+
     last = { ...s };
     return s;
   };

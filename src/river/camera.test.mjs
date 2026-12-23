@@ -85,7 +85,7 @@ test('the dolly has no acceleration step as it leaves the liner and catches the 
 const water = -9.6;
 const scooterViewports = [[1280, 720], [390, 844], [360, 900]];
 
-test('both scooter passes keep the rider and hull inside the frame through the turns', () => {
+test('both scooter passes give the rider, hull and wake room through the turns', () => {
   const run = sequence(21);
   const craft = new Group();
   const points = [
@@ -116,12 +116,20 @@ test('both scooter passes keep the rider and hull inside the frame through the t
           craft.position.set(p.x, water + p.height, p.z);
           craft.rotation.set(-p.pitch, p.yaw, p.roll, 'YXZ');
           craft.updateMatrixWorld(true);
+          let top = -Infinity, bottom = Infinity;
           for (const local of points) {
             craft.localToWorld(point.copy(local)).project(camera);
+            top = Math.max(top, point.y);
+            bottom = Math.min(bottom, point.y);
             assert(
               Math.abs(point.x) < .94 && point.y > -.73 && point.y < .74 && point.z > 0 && point.z < 1,
               `craft ${id} at ${a}s, ${width}×${height}, lap ${lap}: ${point.toArray()}`
             );
+          }
+          const jump = id === 0 ? 82 : 113;
+          if (Math.abs(a - jump) <= .6) {
+            assert(camera.position.distanceTo(craft.position) > 20 && (top - bottom) / 2 < .105,
+              `wide scooter shot at ${a}s, ${width}×${height}, lap ${lap}`);
           }
         }
       }
@@ -255,7 +263,12 @@ test('the bow close-up fits the rider, board and filmer from takeoff to landing'
               check(mesh, .045);
             }
           }
-          assert(riderTop - riderBottom > .18, `readable rider at ${a}s, ${width}×${height}`);
+          assert(camera.position.distanceTo(rider.getWorldPosition(point)) > 32,
+            `wide dolly clearance at ${a}s, ${width}×${height}`);
+          const heightShare = (riderTop - riderBottom) / 2;
+          const maxHeightShare = aspect < 1 ? .055 : .062;
+          assert(heightShare > .029 && heightShare < maxHeightShare,
+            `wide but readable rider at ${a}s, ${width}×${height}: ${heightShare}`);
         }
       }
     }

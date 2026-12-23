@@ -85,10 +85,13 @@ const final = `
 export function lens(renderer, light) {
   const camera = new T.Camera(),
     geometry = new T.PlaneGeometry(2, 2);
-  const image = new T.WebGLRenderTarget(1, 1, {
-    depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType),
-    samples: 4,
-  });
+  function imageTarget(w, h, samples) {
+    return new T.WebGLRenderTarget(w, h, {
+      depthTexture: new T.DepthTexture(w, h, T.UnsignedIntType),
+      samples,
+    });
+  }
+  let image = imageTarget(1, 1, 4);
   const glow = new T.WebGLRenderTarget(1, 1, {
     depthBuffer: false,
     generateMipmaps: true,
@@ -119,8 +122,15 @@ export function lens(renderer, light) {
   const bright = pass(prefilter),
     grade = pass(final);
   return {
-    resize(w, h) {
-      image.setSize(w, h);
+    resize(w, h, samples = 4) {
+      if (samples !== image.samples) {
+        image.dispose();
+        image = imageTarget(w, h, samples);
+        u.plate.value = image.texture;
+        u.depthMap.value = image.depthTexture;
+      } else {
+        image.setSize(w, h);
+      }
       glow.setSize(Math.ceil(w / 4), Math.ceil(h / 4));
       pitch.value.set(1 / w, 1 / h);
     },

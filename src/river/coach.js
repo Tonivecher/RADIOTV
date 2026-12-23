@@ -62,6 +62,16 @@ export function makeAtlas() {
   g.fillText('II', 1792, 180);
   g.restore();
   const tex = new T.CanvasTexture(canvas);
+  if (typeof Image !== 'undefined') {
+    const portraits = new Image();
+    tex.addEventListener('dispose', () => { portraits.onload = null; });
+    portraits.onload = () => {
+      g.clearRect(0, 0, canvas.width, 768);
+      paintCoachInterior(g, rounded, roundedPath, portraits);
+      tex.needsUpdate = true;
+    };
+    portraits.src = new URL('./cast/commuters.webp', import.meta.url).href;
+  }
   tex.premultiplyAlpha = true;
   tex.anisotropy = 4;
   return tex;

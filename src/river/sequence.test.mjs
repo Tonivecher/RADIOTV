@@ -807,7 +807,8 @@ const buffer = deckBytes.buffer.slice(
 );
 assert.throws(() => readDeck(buffer.slice(0, 40)), /Bad guest/);
 const guests = readDeck(buffer);
-assert.equal(places.length, 58);
+assert.equal(places.length, 66);
+assert.equal(places.filter((p) => p.style >= 4).length, 33);
 assert.equal(places.filter((p) => p.seat).length, 8);
 assert.equal(places.filter((p) => p.role === 'lounge').length, 16);
 assert.equal(new Set(places.map((p) => p.style)).size, 7);
@@ -819,7 +820,7 @@ for (const [i, p] of places.entries()) {
 }
 assert.equal(places.filter((p) => p.smoking).length, 1);
 assert.equal(places.filter((p) => p.partner).length, 16);
-assert.equal(places.filter((p) => p.role === 'dance').length, 35);
+assert.equal(places.filter((p) => p.role === 'dance').length, 43);
 const movement = partyMotion(company.bind);
 const positionAt = (rig, i) =>
   new Vector3()
@@ -923,4 +924,4 @@ party.update(null, 320, { beat: 3.51 });
 assert(!crowdGroup.visible);
 party.dispose();
 assert.equal(port.children.length, 0);
-console.log('Liner: orbit, handoff, hull, 58 people, fallback and disposal');
+console.log('Liner: orbit, handoff, hull, 66 people, fallback and disposal');

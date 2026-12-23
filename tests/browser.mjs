@@ -240,6 +240,44 @@ try {
     await stage.locator('.drift-play').waitFor();
   });
 
+  await check('manual shots, dancer controls and automatic playback share one panorama', async () => {
+    const stage = pageA.locator('.drift-stage');
+    const camera = stage.locator('.drift-camera-toggle');
+    assert.equal(await stage.getAttribute('data-camera'), 'auto');
+    if (await stage.getAttribute('data-render') === 'fallback') {
+      assert(await camera.isDisabled());
+      return;
+    }
+    const canvas = await stage.locator('.drift-world').elementHandle();
+    await camera.click();
+    const choices = stage.locator('#drift-cameras button');
+    const modes = ['auto', 'face', 'hands', 'floor', 'deck', 'roof', 'ship', 'train'];
+    assert.equal(await choices.count(), modes.length);
+    await pageA.keyboard.press('Escape');
+    assert(await camera.evaluate(el => document.activeElement === el));
+    for (const [index, mode] of modes.entries()) {
+      await camera.click();
+      await choices.nth(index).click();
+      assert.equal(await stage.getAttribute('data-camera'), mode);
+      assert.equal(await camera.getAttribute('aria-expanded'), 'false');
+      const cuts = stage.locator('.drift-camera-cuts button');
+      if (mode === 'deck' || mode === 'roof') {
+        assert.equal(await cuts.count(), 2);
+        await cuts.last().click();
+        await pageA.keyboard.press('ArrowLeft');
+        assert.equal(await stage.getAttribute('data-camera'), mode);
+      } else assert.equal(await cuts.count(), 0);
+    }
+    await stage.locator('.drift-camera-auto').click();
+    assert.equal(await stage.getAttribute('data-camera'), 'auto');
+    for (const mode of [...modes.slice(1), 'auto']) {
+      await pageA.keyboard.press(String(modes.indexOf(mode)));
+      await pageA.locator(`.drift-stage[data-camera="${mode}"]`).waitFor();
+    }
+    assert(await canvas.evaluate(el => el.isConnected));
+    assert(await pageA.evaluate(() => [...document.querySelectorAll('audio')].every(a => a.paused)));
+  });
+
   await check('view controls are independent of tuning and Waves can open in silence', async () => {
     const nav = pageA.locator('.player-views');
     const active = nav.locator('button[aria-pressed="true"]');

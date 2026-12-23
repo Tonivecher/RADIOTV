@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { FFPROBE_BIN } from '../server/media.mjs';
 import {
   getEvidenceFilePath,
+  interactiveCabinSelector,
   loadPlaywright,
   writeEvidenceJson,
 } from './helpers.mjs';
@@ -28,6 +29,13 @@ for (const file of blockedPaths) {
   assert.equal(response.status, 404, file);
 }
 checks.push('private-static-paths-blocked');
+
+for (const path of ['/api/cabins/promos', '/api/cabins/stats', '/go/tonivpn?cabin=1']) {
+  const response = await fetch(origin + path, { redirect: 'manual' });
+  assert.equal(response.status, 404, path);
+  assert.equal(response.headers.get('location'), null, path);
+}
+checks.push('interactive-cabin-routes-unavailable');
 
 const state = await (await fetch(`${origin}/api/radio/state`)).json();
 assert.equal(state.demoMode, false);
@@ -129,6 +137,15 @@ try {
   await enterQuietBtn.click();
   await page.locator('.moscow-intro').waitFor({ state: 'detached', timeout: 15000 });
   await page.locator('.drift-stage .drift-play').waitFor();
+  const stage = page.locator('.drift-stage[data-render="ready"]');
+  await stage.locator('canvas.drift-world').waitFor();
+  const train = stage.locator('.drift-train');
+  for (const pressed of ['true', 'false']) {
+    await train.click();
+    assert.equal(await train.getAttribute('aria-pressed'), pressed);
+  }
+  assert.equal(await page.locator(interactiveCabinSelector).count(), 0);
+  checks.push('panorama-train-pause-and-resume');
   await openStudio(page);
   await page.locator('.player-views button[data-view="panorama"]').click();
   await page.locator('.drift-stage .drift-play').waitFor();

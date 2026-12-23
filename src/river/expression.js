@@ -46,6 +46,33 @@ const portraits = [
   ],
 ];
 
+function blink(t) {
+  return smooth(t, 0, 0.076) * (1 - smooth(t, 0.096, 0.247));
+}
+
+// Use the ambient clock, so a held camera still sees the guests blink. The
+// name is stable across LOD changes, resource reloads and seeks.
+export function guestGaze(name) {
+  let seed = 0;
+  for (let i = 0; i < name.length; i++) seed = (31 * seed + name.charCodeAt(i)) | 0;
+  const interval = 3.2 + 1.4 * rand(seed);
+  const offset = interval * rand(seed + 1);
+  return (time, distanceSq, eyes) => {
+    if (distanceSq >= 64) return eyes.set(0, 0, 0, 0);
+    const detail = 1 - smooth(distanceSq, 16, 64);
+    const t = time + offset;
+    const event = Math.floor(t / interval);
+    const closed = blink(t - event * interval - .6 - rand(event + seed + 2) * 1.9);
+    const look = t * .63;
+    const step = Math.floor(look);
+    const f = smooth(look - step, 0, .084);
+    const i = seed + step;
+    const x = lerp(rand(i - 1), rand(i), f) - .5;
+    const y = lerp(rand(i + 10), rand(i + 11), f) - .5;
+    return eyes.set(closed * detail, .54 * x * detail, .26 * y * detail, detail);
+  };
+}
+
 // A glance holds on a target between two short saccades. Sample the clock directly
 // so a paused or backgrounded player never needs to catch up on blinks.
 export function expression(id) {
@@ -58,9 +85,6 @@ export function expression(id) {
   const seed = 19 * id + 1;
   const interval = 3.36 + 1.21 * rand(seed);
   const tilt = 0.63 + rand(seed + 1) * 0.52;
-  function blink(t) {
-    return smooth(t, 0, 0.076) * (1 - smooth(t, 0.096, 0.247));
-  }
   function update(time, energy, attention, yaw, pitch) {
     const cycle = time + id * 1.735;
     const event = Math.floor(cycle / interval);

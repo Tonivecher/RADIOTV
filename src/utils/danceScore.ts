@@ -129,7 +129,7 @@ function arm() {
 export function createDanceScore() {
   const pose = {
     feet: [leg(), leg()], arms: [arm(), arm()],
-    x: 0, z: 0, sink: 0, jump: 0, yaw: 0, tilt: 0,
+    x: 0, z: 0, sink: 0, jump: 0, rebound: 0, yaw: 0, tilt: 0,
     turn: 0, lean: 0, pitch: 0, nod: 0, shrug: 0, wrist: 0,
   };
 
@@ -175,6 +175,10 @@ export function createDanceScore() {
     const duration = span / Math.max(1.45, hz);
     pose.jump = jumping ? 4.905 * duration ** 2 * flight * (1 - flight) : 0;
     const distance = Math.abs(j) - 0.5 * span;
+    // At ground contact, match the vertical speed of the flight parabola.
+    // Finish the recovery with zero speed and acceleration.
+    const bend = jumping ? clamp(distance / 0.46) : 0;
+    pose.rebound = 4.905 * duration * (0.46 / Math.max(1.45, hz)) * bend * (1 - bend) ** 3;
     const load = jumping ? sin(PI * clamp(distance / 0.73)) ** 2 : 0;
     const stance = shift * (1 - jump);
     const wavePhase = count * PI;

@@ -233,18 +233,6 @@ const fragment = `
       c+=sky*(.06+.29*fresnel)*wet.x;
       c+=haze*wet.y*.114*(1.-.52*night)+warm*sunspot*(.43+.58*wet.y);
       c+=strake*(.054+.11*fresnel)*sky;
-    }else if(type>11.5){
-      // Gain scales and a ten-segment level meter beside each channel fader.
-      float x=local.x+16.51;
-      float bus=floor((abs(local.z)-.008)/.136);
-      float z=abs(local.z)-.076-bus*.136;
-      float tick=rule(fract(x*28.)-.5,.064)*rule(z+.029,.009);
-      float panel=rule(x-.11,.182)*step(.9,n.y);
-      float h=clamp((x+.07)/.36,0.,1.);
-      float level=.19+dot(bands,vec3(.39,.25,.16))+.11*sin(bus*2.7+time*3.+local.z);
-      float meter=panel*rule(z-.045,.007)*(.2+.8*smoothstep(h-.05,h+.05,level));
-      c+=panel*tick*.44+.15*rule(z+.067,.0015);
-      c+=mix(blue,brass,smoothstep(.55,.78,h))*meter*(1.-seam(h*10.));
     }else if(type>10.5){
       float glow=.5+.5*clamp(n.z,-1.,1.);
       float rim=pow(1.-abs(n.x),2.);
@@ -253,17 +241,6 @@ const fragment = `
       c*=.81+.19*smoothstep(0.,.03,mod(local.y-5.876,.61));
       c+=brass*(.14+.27*lamps)*pow(max(0.,dot(n,normalize(vec3(.8,0.,.6)))),28.);
       c+=vec3(.31,.41,.53)*pow(max(0.,dot(n,normalize(vec3(.88,0.,-.48)))),52.);
-    }else if(type>9.5){
-      vec2 uv=vec2(local.x+16.51,abs(local.z)-1.25);
-      float radius=length(uv);
-      vec2 dir=uv/max(.0001,radius);
-      float glint=pow(abs(dot(dir,normalize(v.xz+vec2(.31,.1)))),6.);
-      float groove=cos(radius*720.)*(1.-smoothstep(.002,.009,fwidth(radius)));
-      c=vec3(.022,.031,.046)+vec3(.21,.246,.32)*glint*(.81+.19*groove);
-      float phase=time*3.49*sign(local.z);
-      float marker=step(.49,dot(dir,vec2(cos(phase),sin(phase))));
-      vec3 label=mix(local.z>0.?brass:blue,vec3(.97,.92,.82),marker*.75);
-      c=mix(c,label,1.-smoothstep(.096,.099,radius))+.13*rule(radius-.298,.002);
     }else{
       vec2 uv=local.xz+vec2(31.69,0.);
       float a=sin(dot(uv,vec2(6.14,11.23))+time*.95)+sin(uv.x*10.4-uv.y*8.62-time*.7);
@@ -468,6 +445,7 @@ export function cruiseLiner(scene, light, invalidate) {
     walkers = passengers(group, uniforms);
   return {
     wake,
+    thought: party.thought,
     update(s, company, radio, height) {
       const x = s.shipX - light.origin.value,
         t = light.time.value,
@@ -485,8 +463,13 @@ export function cruiseLiner(scene, light, invalidate) {
       uniforms.bands.value.set(radio.bass || 0, radio.mid || 0, radio.top || 0);
       uniforms.resolution.value = height;
       deck.visible = name.visible = dist < 167;
-      party.update(company, dist, radio);
-      walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ, dist < 155, radio);
+      // Stopping the travelling camera holds the encounters in frame, while
+      // the DJ and crowd keep playing through the set on the ambient clock.
+      const boothTime = s.boothTime ?? (s.skateTime == null ? t : s.voyageTime + (t - s.skateTime));
+      party.update(company, dist, radio, s.shipX - s.cameraX, lane - s.cameraZ, s.partyTime ?? s.voyageTime,
+        s.eye - group.position.y, boothTime);
+      walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ,
+        dist < 155, radio, party.wardrobe);
       lights.update(t, dist);
       const dx = s.shipX - park.center - s.cameraX, dz = lane - s.cameraZ;
       const bowDistance = Math.hypot(dx, dz);
