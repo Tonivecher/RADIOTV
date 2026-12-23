@@ -1,7 +1,7 @@
 import { Euler, MathUtils, Matrix4, Quaternion, Vector3 } from 'three';
 
 const { sin, cos, PI } = Math;
-const { lerp, smootherstep, euclideanModulo } = MathUtils;
+const { lerp, smootherstep, euclideanModulo, clamp } = MathUtils;
 export const surface = 1.069;
 export const channel = 0.041;
 export const wheel = 0.413;
@@ -131,6 +131,7 @@ export const fingers = [
   [0.036, 0.029, 0.021],
 ];
 export const armStart = (side) => (side < 0 ? 4 : 22);
+const upperArm = 0.321, lowerArm = 0.281;
 export function knuckle(side, digit, out) {
   if (digit === 4) return out.set(-side * 0.036, -0.014, 0.036);
   return out.set(
@@ -162,6 +163,7 @@ const fingerType = (type) =>
 
 const thumbTurn = (k) => (k === 'turn' ? -0.53 : k === 'open' ? -0.93 : -0.65);
 const thumbBend = [0.19, 0.19, 0.16],
+  flatThumb = [0.014, 0.078, 0.053],
   foldedThumb = [0.44, 0.3, 0.44],
   restBend = [0.44, 0.83, 0.47];
 function handPlan(side, track, controls, pose) {
@@ -212,7 +214,7 @@ function handPlan(side, track, controls, pose) {
   const thumbEnd = new Quaternion().setFromUnitVectors(direction, pinch.sub(mid).normalize());
   const thumbPose = new Quaternion();
   function digits(kind, d, i) {
-    if (d === 4) return (kind === 'turn' ? foldedThumb : thumbBend)[i];
+    if (d === 4) return (kind === 'turn' ? foldedThumb : kind === 'flat' ? flatThumb : thumbBend)[i];
     if (d === 0 || kind === 'flat' || kind === 'open') return bend[kind][i];
     const curl = kind === 'point' ? 1 : kind === 'press' ? -0.13 : 0.26;
     return restBend[i] * (curl + 0.39 + 0.05 * d);
@@ -248,7 +250,7 @@ function handPlan(side, track, controls, pose) {
       kind = fingerType(c?.type ?? id);
     out.kind = kind;
     if (id === 'ear') {
-      out.q.copy(monitor).multiply(q.setFromEuler(euler.set(0, -side * 0.99, 0)));
+      out.q.copy(monitor).multiply(q.setFromEuler(euler.set(0, -side * 1.16, 0)));
       out.p.set(side * 0.12, -0.028, 0.047).applyMatrix4(head);
       out.q.premultiply(q.setFromRotationMatrix(head));
       out.p.sub(temp.set(0, -0.021, 0.067).applyQuaternion(out.q));
@@ -260,12 +262,17 @@ function handPlan(side, track, controls, pose) {
         (high ? 1.937 : 1.75) + 0.047 * cos(PI * beat),
         0.185 + 0.055 * wave
       );
-      out.q.setFromEuler(euler.set(high ? -1.31 : -0.62, side * (0.35 + 0.32 * wave), side * 0.23, 'YXZ'));
+      out.q.setFromEuler(euler.set(high ? -1.29 : -0.82, side * (-0.12 + 0.17 * wave), side * 0.23, 'YXZ'));
     } else {
       const turn = kind === 'turn',
         jog = kind === 'flat';
-      const yaw = turn ? 0.63 * c.angle : jog ? -0.4 * side : -side * 0.27;
-      out.q.setFromEuler(euler.set(turn ? 0.22 : jog ? 0.14 : 0.29, yaw, turn ? 0 : 0.075 * side, 'YXZ'));
+      // Start on the near side of each control. Split a long filter turn
+      // between the pinch and a small roll of the pads against the knurl.
+      const yaw = turn ? -side * 0.54 + 0.31 * c.angle
+        : jog ? side * 0.08 : kind === 'hold' ? -side * (id === 14 ? 0.82 : 0.68)
+        : id === 13 ? 0.07 * side : -side * 0.27;
+      out.q.setFromEuler(euler.set(turn ? 0.22 : jog ? 0.21 : kind === 'hold' ? 0.19 : 0.29,
+        yaw, turn ? 0 : 0.055 * side, 'YXZ'));
       approach.set(0, 0, 0);
       fingersAt(kind, kind, 0, approach, out.q, false);
       out.p.copy(c.position);
@@ -298,19 +305,26 @@ function handPlan(side, track, controls, pose) {
     }
     wrist.lerpVectors(a.p, b.p, blend);
     const arch = 4 * blend * (1 - blend);
-    wrist.y += arch * 0.087;
-    wrist.x += arch * side * (a.kind === 'flat' || b.kind === 'flat' ? 0.124 : 0.06);
-    wrist.z += arch * 0.087;
+    const salute = a.kind === 'point' || b.kind === 'point' || a.kind === 'open' || b.kind === 'open';
+    wrist.y += arch * (salute ? 0.053 : 0.078);
+    wrist.x += arch * side * (salute ? 0.107 : a.kind === 'flat' || b.kind === 'flat' ? 0.097 : 0.044);
+    wrist.z += arch * (salute ? 0.132 : 0.068);
+    // Let the clavicle follow the reach. The cueing side hikes as the
+    // elbow rises, the working shoulder glides forward over the deck.
+    const lift = sweep(wrist.y, 1.26, 1.96);
+    root.y += 0.047 * lift;
+    root.z += 0.043 * sweep(wrist.z, 0.12, 0.51) + 0.013 * lift;
+    root.x += side * (0.01 * lift - 0.018 * sweep(0.20 - wrist.x * side, 0, 0.26));
     palm.copy(root);
     axis.subVectors(wrist, palm);
-    const r = axis.length(),
-      upper = 0.321,
-      fore = 0.281;
+    const upper = upperArm, fore = lowerArm;
+    const r = clamp(axis.length(), upper - fore + 0.001, upper + fore - 0.001);
     axis.normalize();
+    wrist.copy(palm).addScaledVector(axis, r);
     const along = (r * r + upper * upper - fore * fore) / (2 * r);
     const cue =
       (a.kind === 'flat' && a.p.y > 1.4 ? 1 - blend : 0) + (b.kind === 'flat' && b.p.y > 1.4 ? blend : 0);
-    pole.set(side * (1.16 + 0.38 * cue), -1.08 + 0.39 * cue, -0.48 + 2.01 * cue);
+    pole.set(side * (0.96 + 0.58 * cue), -1.08 + 0.39 * cue, -0.68 + 2.21 * cue);
     pole.addScaledVector(axis, -pole.dot(axis)).normalize();
     elbow
       .copy(palm)
@@ -319,6 +333,14 @@ function handPlan(side, track, controls, pose) {
     span(start, palm, elbow);
     span(start + 1, elbow, wrist);
     b.q.slerp(a.q, 1 - blend);
+    // During a transfer let the relaxed palm follow the forearm. Keep the
+    // authored orientation at contact, including the opposing thumb.
+    if (arch > 0) {
+      forward.subVectors(wrist, elbow).normalize();
+      lateral.copy(direction).applyQuaternion(b.q);
+      q.setFromUnitVectors(lateral, forward);
+      b.q.premultiply(bone.identity().slerp(q, 0.56 * arch));
+    }
     pose[start + 2].makeRotationFromQuaternion(b.q).setPosition(wrist);
     fingersAt(a.kind, b.kind, blend, wrist, b.q, true);
     arm.action = blend === 1 ? next[2] : null;
@@ -343,14 +365,23 @@ export function performance(poses, desk) {
     const listen = pulse(t, 0.05, 2.08, 0.38);
     const look = pulse(t, 1.58, 3.42, 0.58) + pulse(t, 6.48, 7.59, 0.48) + hype;
     const drive = 0.64 + 0.36 * energy;
-    hips.set(0.035 * swing, 0.969 + 0.011 * nod * drive + 0.008 * hype, -0.011);
-    const lean = 0.119 + 0.04 * sin(0.5 * PI * beat) - 0.14 * look;
-    const twist = 0.122 * swing + 0.105 * listen - 0.115 * hype;
-    rotation.setFromEuler(angles.set(lean, twist, 0.044 * cos(PI * 0.5 * beat + 0.75), 'YXZ'));
+    const weight = sin(PI * beat * 0.5 + 0.32);
+    const breath = sin(clock * 1.71 + 0.3 * sin(clock * 0.57));
+    const wheelReach = pulse(t, 5.13, 7.77, 0.59);
+    const load = 0.5 + 0.5 * cos(2 * PI * beat + 0.24);
+    hips.set(0.029 * weight - 0.024 * wheelReach,
+      0.969 - drive * (0.017 * load + 0.009 * (1 - weight * weight)) + 0.008 * hype,
+      -0.011 - 0.009 * load * drive);
+    rotation.setFromEuler(angles.set(0.018, -0.059 * weight, -0.031 * weight, 'YXZ'));
+    poses[3].makeRotationFromQuaternion(rotation).setPosition(hips);
+    const lean = 0.129 + 0.028 * swing - 0.139 * look + 0.011 * breath + 0.024 * wheelReach;
+    const twist = 0.105 * swing + 0.105 * listen - 0.115 * hype - 0.089 * wheelReach;
+    rotation.setFromEuler(angles.set(lean, twist, 0.034 * cos(PI * 0.5 * beat + 0.75), 'YXZ'));
     poses[1].makeRotationFromQuaternion(rotation).setPosition(hips);
     head.set(0, 0.714, 0.032).applyMatrix4(poses[1]);
-    const pitch = 0.366 - 0.365 * look + 0.066 * drive * cos(PI * beat - 0.37) + 0.031 * nod;
-    const yaw = 0.24 * sin(PI * t * 0.5) + 0.41 * pulse(t, 1.49, 3.9, 0.86) - 0.24 * hype;
+    const pitch = 0.354 - 0.365 * look + 0.058 * drive * cos(PI * beat - 0.37) + 0.029 * nod + 0.01 * breath;
+    const yaw = 0.125 * sin(PI * t * 0.5) + 0.39 * pulse(t, 1.49, 3.9, 0.86) - 0.24 * hype
+      - 0.29 * pulse(t, 4.93, 7.47, 0.56) + 0.23 * pulse(t, 7.12, 8.32, 0.44);
     rotation.setFromEuler(angles.set(pitch, yaw, 0.055 * swing - 0.13 * listen, 'YXZ'));
     poses[2].makeRotationFromQuaternion(rotation).setPosition(head);
     for (const hand of hands) {

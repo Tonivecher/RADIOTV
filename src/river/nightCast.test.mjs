@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { Vector3, Vector4 } from 'three';
+import { Matrix4, Vector3, Vector4 } from 'three';
 import { guestGaze } from './expression.js';
 import { readCompany } from './company.js';
 import { fitNightCast, readNightCast } from './nightCast.js';
+import { passengerFit } from './passengerCostume.js';
+import { shoeHeel, shoeToe, soleY } from './passengerSole.js';
 
 function unpack(name) {
   const file = readFileSync(new URL('./cast/' + name + '.bin', import.meta.url));
@@ -13,7 +15,67 @@ function unpack(name) {
 }
 
 const cast = readNightCast(unpack('night'));
-const { bind } = readCompany(unpack('company'));
+const company = readCompany(unpack('company'));
+const { bind } = company;
+
+test('free palms hang beside the legs without rotating the phone out of its grip', () => {
+  for (const model of [cast[3], cast[4]]) {
+    const walking = fitNightCast(model, null, 'passenger');
+    const photo = fitNightCast(model, null, 'photographer');
+    assert(photo[9].fit.equals(fitNightCast(model, null, 'rider')[9].fit));
+    assert(photo[16].fit.equals(walking[16].fit));
+    const { position, joints, weights } = model.levels[0].attributes;
+    for (const wrist of [9, 16]) {
+      const point = new Vector3();
+      let inward = 0, drop = 0;
+      for (let i = 0; i < position.count; i++) {
+        let weight = 0;
+        for (let k = 0; k < 4; k++)
+          if (joints.getComponent(i, k) === wrist) weight += weights.getComponent(i, k);
+        if (weight < 0.95) continue;
+        point.fromBufferAttribute(position, i).multiplyScalar(1 / 16000).applyMatrix4(walking[wrist].fit);
+        inward = Math.max(inward, wrist === 9 ? -point.x : point.x);
+        drop = Math.max(drop, -point.y);
+      }
+      assert(inward < 0.06 && drop > 0.14);
+    }
+  }
+});
+
+test('the actual shoes of both passenger rigs follow the floor through heel and toe roll', () => {
+  const source = Array.from({ length: 16 }, () => new Matrix4());
+  const rig = Array.from({ length: 42 }, () => new Matrix4());
+  const p = new Vector3(), q = new Vector3();
+  for (const model of [company, cast[3], cast[4]]) {
+    const heels = model === company;
+    const geometry = heels ? company.mesh : model.levels[0];
+    const fit = heels ? passengerFit(bind, geometry) : fitNightCast(model, null, 'passenger');
+    const { position, joints, weights } = geometry.attributes;
+    const scale = heels ? 0.0001 : 1 / 16000;
+    for (const side of [-1, 1]) {
+      for (const pitch of [-0.21, -0.1, 0, 0.06, 0.19, 0.32, 0.43]) {
+        const ankle = source[side > 0 ? 15 : 9].makeRotationX(pitch);
+        const pivot = pitch < 0 ? shoeHeel : shoeToe;
+        ankle.elements[13] = pivot * Math.sin(pitch) - soleY * Math.cos(pitch);
+        if (heels) fit(source, rig);
+        else fit.forEach(({ joint, fit, support }, i) => {
+          rig[i].multiplyMatrices(source[joint], fit);
+          if (support) rig[i].elements[13] += support(source[joint]);
+        });
+        let floor = Infinity;
+        for (let i = 0; i < position.count; i++) {
+          if (position.getX(i) * side <= 0 || position.getY(i) * scale > 0.045) continue;
+          p.fromBufferAttribute(position, i).multiplyScalar(scale);
+          let y = 0;
+          for (let j = 0; j < 4; j++)
+            y += q.copy(p).applyMatrix4(rig[joints.getComponent(i, j)]).y * weights.getComponent(i, j);
+          floor = Math.min(floor, y);
+        }
+        assert(Math.abs(floor) < 0.001, `sole gap ${floor} at pitch ${pitch}`);
+      }
+    }
+  }
+});
 
 test('deck guests glance and blink independently on the ambient clock, including after a seek', () => {
   const bar = guestGaze('Bar guest'), dancer = guestGaze('Deck guest 7');

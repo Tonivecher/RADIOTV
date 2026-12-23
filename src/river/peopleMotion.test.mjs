@@ -52,6 +52,24 @@ test('the seven takes wrap in both directions with attached wrists and digits', 
   }
 });
 
+test('passengers uncurl the gesturing hand while both sets of knuckles remain attached', () => {
+  const fit = passengerFit(company.bind);
+  const source = Array.from({ length: 16 }, () => new Matrix4());
+  const rig = rest.map(() => new Matrix4());
+  for (const opening of [-1, -0.5, 0, 0.5, 1]) {
+    fit(source, rig, opening);
+    for (const [wrist, tip, side] of [[13, 32, 1], [26, 37, -1]]) {
+      for (let i = 0; i < 5; i++) {
+        const root = wrist + 1 + i;
+        attachment(rig, wrist, root);
+        attachment(rig, root, tip + i);
+        assert.equal(rig[wrist].equals(rig[root]), opening === side);
+        assert.equal(rig[root].equals(rig[tip + i]), opening === side);
+      }
+    }
+  }
+});
+
 test('promenade and dance floor share one body with two lighter triangle sets', () => {
   const source = company.mesh;
   const [mid, far] = deckCostumes(source, cast('floor'));

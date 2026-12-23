@@ -3,6 +3,7 @@ import { BufferAttribute, BufferGeometry, DoubleSide, LOD, Matrix4, Mesh, Quater
 import { guestGaze } from './expression.js';
 import { castFiles } from './company.js';
 import { nightVertex, nightFragment } from './nightMaterial.js';
+import { shoeProfile } from './passengerSole.js';
 
 // Eight MakeHuman outfits, one atlas, two index buffers per body. Both
 // resolutions share the same vertices, skin weights and joint transforms.
@@ -97,11 +98,21 @@ export function fitNightCast(model, bind, role) {
     const forward = bind ? rest(wrist + 3).sub(rest(wrist)).normalize() : down;
     const hand = bones[start + 2];
     const q = new Quaternion().setFromUnitVectors(hand.clone().sub(bones[start + 1]).normalize(), forward);
+    // Both menswear meshes were posed with curled fingers reaching across
+    // the body. Roll the free palm back below the wrist, clear of the thigh.
+    // The right hand carrying the phone keeps its fitted grip.
+    if (!bind && (role === 'passenger' || (role === 'photographer' && side === 1))) {
+      q.premultiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), side ? -0.5 : 0.5));
+    }
     bone(start + 2, wrist, bind ? rest(wrist) : centre, hand, new Vector3().setScalar(sy), q);
     const ankle = leg + 2;
     const foot = bones[start + 5];
     const heel = bind ? rest(ankle) : centre;
     bone(start + 5, ankle, heel, foot, new Vector3(sy, (bind ? heel.y : 0.084) / (foot.y - sole), sy));
+    if (!bind && (role === 'passenger' || role === 'photographer')) {
+      const shoe = targets[start + 5], geometry = model.levels[0];
+      shoe.support = shoeProfile(geometry, shoe.fit, side ? -1 : 1, 1 / 16000, geometry.attributes.panel, 5);
+    }
   }
   return targets;
 }
@@ -150,7 +161,7 @@ export function dressGuest(mesh, rig, look, role, bind, variation = 0) {
     const target = fitNightCast(model, bind, role);
     const bones = target.map(() => new Matrix4());
     const eyes = new Vector4(0, 0, 0, 0);
-    const onDeck = !!bind || role === 'passenger';
+    const onDeck = !!bind || role === 'passenger' || role === 'photographer';
     const gaze = onDeck && (look === 3 || look === 4) ? guestGaze(mesh.name) : null;
     fabric = new ShaderMaterial({
       vertexShader: nightVertex, fragmentShader: nightFragment, side: DoubleSide,
@@ -166,8 +177,11 @@ export function dressGuest(mesh, rig, look, role, bind, variation = 0) {
     lod.name = 'Night cast ' + look;
     const head = new Vector3(), eye = new Vector3();
     const update = (renderer, scene, camera) => {
-      for (let i = 0; i < target.length; i++)
-        bones[i].multiplyMatrices(rig[target[i].joint], target[i].fit);
+      for (let i = 0; i < target.length; i++) {
+        const { joint, fit, support } = target[i];
+        bones[i].multiplyMatrices(rig[joint], fit);
+        if (support) bones[i].elements[13] += support(rig[joint]);
+      }
       if (gaze) {
         head.copy(model.eye).applyMatrix4(bones[5]).applyMatrix4(mesh.matrixWorld);
         eye.setFromMatrixPosition(camera.matrixWorld);

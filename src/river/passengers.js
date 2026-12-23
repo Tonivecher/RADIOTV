@@ -55,7 +55,8 @@ export function passengers(parent, light) {
     const shared = wardrobe.get(person.style);
     const feminine = [1, 3, 4, 6].includes(person.style);
     const actor = performer(person.style, lighting, {
-      sharedGeometry: shared?.near, look: feminine ? undefined : 3 + person.id % 2, activity: 'passenger',
+      sharedGeometry: shared?.near, look: feminine ? undefined : 3 + person.id % 2,
+      activity: person === foredeckGuest ? 'photographer' : 'passenger',
     });
     const costume = shared ?? { near: actor.mesh.geometry, far: null };
     if (!shared) wardrobe.set(person.style, costume);
@@ -110,7 +111,7 @@ export function passengers(parent, light) {
       const beat = radio?.beat ?? time * 2;
       const energy = Math.min(1, 0.71 * (radio?.bass || 0) + 0.41 * (radio?.mid || 0));
       if (outfits && !fit) {
-        fit = passengerFit(outfits.company.bind);
+        fit = passengerFit(outfits.company.bind, outfits.company.mesh);
         for (const f of figures)
           if (f.feminine) f.dress = passengerCostume(f.actor, f.person, lighting, outfits, fit);
       }
@@ -138,7 +139,9 @@ export function passengers(parent, light) {
         const near = mesh.geometry === costume.near ? detailed : distance < 50;
         mesh.geometry = near || !costume.far ? costume.near : costume.far;
         pose(actor.rig, contact, person, state, social || phone ? time : localTime);
-        dress?.update(time, beat, energy, distance);
+        const hand = social && Math.abs(state.wristRelease) > Math.abs(state.hand)
+          ? state.wristRelease : state.hand;
+        dress?.update(time, beat, energy, distance, Math.sign(hand || 0) * (state.open || 0));
         if (phone) {
           const wrist = actor.rig[12];
           phone.update(wrist);
@@ -147,8 +150,6 @@ export function passengers(parent, light) {
         // The costume skins its own fingers from the wrists. Only the
         // procedural material reads digitRig, including while assets load.
         if (mesh.material.visible) {
-          const hand = social && Math.abs(state.wristRelease) > Math.abs(state.hand)
-            ? state.wristRelease : state.hand;
           poseHand(digits, curl, 0, actor.rig[6], hand < 0 ? state.open : 0);
           if (!phone) poseHand(digits, curl, 10, actor.rig[12], hand > 0 ? state.open : 0);
         }

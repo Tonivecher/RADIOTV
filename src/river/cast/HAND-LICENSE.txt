@@ -1,0 +1,12 @@
+The hand mesh, joint positions, weights and sampled skin colours in hand.bin
+are adapted from CC0 MakeHuman core assets. The mesh was fitted to the DJ's
+hand poses, subdivided and packed with per-vertex colours for this scene.
+
+Base mesh, default.mhskel and default_weights.mhw
+https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data
+
+Young male diffuse skin from MakeHuman system assets
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+
+https://static.makehumancommunity.org/about/license.html
+https://creativecommons.org/publicdomain/zero/1.0/

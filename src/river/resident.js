@@ -1,13 +1,25 @@
 import * as T from 'three';
 import { jointVertex, stageShade } from './djMesh.js';
 import { portrait, standbyPortrait, readPortrait } from './djPortrait.js';
-import { outfit } from './djWardrobe.js';
+import { outfit, standbyHands } from './djWardrobe.js';
+import { readHand, handSkin } from './djHands.js';
 import { performance } from './djSet.js';
 import { consoleMesh } from './djConsole.js';
 import { castData } from './company.js';
 
 const matrices = () => Array.from({ length: 42 }, () => new T.Matrix4());
-export function resident(light, initial, signal, invalidate) {
+
+// Start both small downloads with the deck, before the first portrait cut.
+// Only keep bytes until the DJ is visible. An aborted scene owns no GPU data.
+export function residentAssets(signal) {
+  if (typeof window === 'undefined' || !signal) return;
+  return {
+    face: castData(new URL('./cast/resident.bin', import.meta.url), signal).catch(() => null),
+    hands: castData(new URL('./cast/hand.bin', import.meta.url), signal).catch(() => null),
+  };
+}
+
+export function resident(light, initial, signal, invalidate, assets = residentAssets(signal)) {
   const mesh = new T.Group();
   mesh.name = 'DJ';
   const poses = matrices(),
@@ -25,22 +37,34 @@ export function resident(light, initial, signal, invalidate) {
   };
   const fabric = new T.ShaderMaterial({
     uniforms,
+    defines: { RESIDENT_CLOTH: 1 },
     side: T.DoubleSide,
     vertexShader: jointVertex,
     fragmentShader: `${stageShade}
+      uniform mat4 head;
+      varying vec3 cut;
+      varying float cloth;
       void main(){
         vec3 c=lightPart(paint,normalV,spec);
-        float neck=1.-.22*smoothstep(1.46,1.56,point.y)*(1.-smoothstep(1.58,1.62,point.y))
-          *(1.-smoothstep(.04,.1,abs(point.x)));
-        gl_FragColor=vec4(c*neck,1.);
+        // Yarn stays in garment space. Fade it before threads alias on the
+        // approach shot. The soft contact shadow travels with the jaw.
+        vec2 weave=vec2(cut.x+cut.z,cut.y)*2300.;
+        float detail=1.-smoothstep(1.1,3.8,max(fwidth(weave.x),fwidth(weave.y)));
+        c*=1.+cloth*detail*.052*sin(weave.x+weave.y)*sin(weave.x-weave.y);
+        vec3 jaw=point-(head*vec4(0.,-.102,.053,1.)).xyz;
+        c*=1.-.41*exp(-dot(jaw,jaw)*76.);
+        gl_FragColor=vec4(c,1.);
       }`,
   });
   const body = new T.Mesh(outfit(), fabric);
   const controls = consoleMesh(uniforms, motion);
   body.name = 'Resident outfit';
   body.geometry.boundingSphere = new T.Sphere(new T.Vector3(0, 1, 0.12), 1.46);
-  mesh.add(body, controls.mesh);
-  let face, backup;
+  const simple = new T.Mesh(standbyHands(), fabric);
+  simple.geometry.boundingSphere = body.geometry.boundingSphere;
+  simple.name = 'Distant hands';
+  mesh.add(body, controls.mesh, simple);
+  let face, backup, hands, closed = false;
   const geometry = [body.geometry, controls.mesh.geometry];
   function fit(scan) {
     if (backup) {
@@ -56,10 +80,10 @@ export function resident(light, initial, signal, invalidate) {
     backup = new T.Mesh(standbyPortrait(), fabric);
     backup.frustumCulled = false;
     mesh.add(backup);
-    if (signal && typeof window !== 'undefined') {
-      castData(new URL('./cast/resident.bin', import.meta.url), signal)
+    if (assets) {
+      assets.face
         .then((data) => {
-          if (!signal.aborted) {
+          if (data && !closed && !signal.aborted) {
             fit(readPortrait(data));
             invalidate?.();
           }
@@ -69,6 +93,15 @@ export function resident(light, initial, signal, invalidate) {
         });
     }
   }
+  assets?.hands.then((data) => {
+    if (!data || closed || signal.aborted) return;
+    hands = handSkin(readHand(data), uniforms);
+    hands.mesh.visible = false;
+    mesh.add(hands.mesh);
+    invalidate?.();
+  }).catch(() => {
+    /* A failed optional download leaves the articulated low-detail hands. */
+  });
   const anchor = new T.Vector3();
   return {
     mesh,
@@ -81,6 +114,11 @@ export function resident(light, initial, signal, invalidate) {
       const range = uniforms.eye.value.length();
       for (const g of geometry) g.setDrawRange(0, range > 13 ? g.userData.distant : Infinity);
       motion.update(time, beat, energy, uniforms.clock.value);
+      if (hands) {
+        simple.visible = range > 13;
+        hands.mesh.visible = !simple.visible;
+        if (hands.mesh.visible) hands.update(poses);
+      }
       controls.update(radio, beat);
       anchor.set(0, 0.177, 0).applyMatrix4(poses[2]);
       uniforms.energy.value = energy;
@@ -92,6 +130,9 @@ export function resident(light, initial, signal, invalidate) {
       }
     },
     dispose() {
+      closed = true;
+      hands?.dispose();
+      simple.geometry.dispose();
       backup?.geometry.dispose();
       face?.geometry.dispose();
       face?.material.uniforms.face.value.dispose();

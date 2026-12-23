@@ -38,7 +38,9 @@ export const costumeVertex = `
   // along the authored drape so a front lock cannot flip behind a shoulder.
   vec3 drapeHair(vec3 p, vec3 cut, float reach, float back){
     mat3 chest=mat3(rig[3]);
-    vec3 q=(p-rig[3][3].xyz)*chest;
+    // The promenade fit scales and shears the chest. A transpose would
+    // put the back of the head inside the ribcage and lift the hair.
+    vec3 q=inverse(chest)*(p-rig[3][3].xyz);
     float shoulder=1.-smoothstep(1.37,1.51,q.y);
     float width=mix(.077,.199,shoulder);
     float depth=mix(.069,.129,shoulder);
@@ -68,7 +70,7 @@ export const costumeVertex = `
     vec4 guide=vec4(side*.132,1.391+lengthBias*.73,-.125,1.);
     vec3 posed=mix((rig[5]*guide).xyz,(rig[3]*guide).xyz,.245)+lag*.54;
     vec3 radii=vec3(.118,.087,.120);
-    vec3 q=((posed-shoulder)*chest)/radii;
+    vec3 q=(inverse(chest)*(posed-shoulder))/radii;
     vec3 route=vec3(0.,.37,-.929);
     float along=dot(q,route);
     vec3 across=q-route*along;

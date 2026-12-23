@@ -92,7 +92,7 @@ export function portrait(scan, uniforms) {
       uniform mat4 head;
       attribute float eyelid, temple;
       uniform float blink, smile;
-      varying vec3 normalV, point;
+      varying vec3 normalV, point, local;
       varying vec2 coord;
       varying float edge;
       void main(){
@@ -101,6 +101,7 @@ export function portrait(scan, uniforms) {
         float grin=exp(-pow(abs(abs(p.x)-.03)*51.,2.)-pow(abs(p.y+.062)*63.,2.));
         p.y+=.0033*smile*grin;
         p.x+=sign(p.x)*.002*smile*grin;
+        local=p;
         point=(head*vec4(p,1.)).xyz;
         normalV=mat3(head)*normal;
         coord=uv;
@@ -112,11 +113,25 @@ export function portrait(scan, uniforms) {
       ${stageShade}
       varying float edge;
       uniform sampler2D face;
+      uniform mat4 head;
+      varying vec3 local;
       void main(){
         vec3 skin=texture2D(face,coord).rgb;
         skin=mix(skin*vec3(1.075,1.052,.997),vec3(.828,.581,.486),edge);
         vec3 c=lightPart(skin,normalV,.064);
-        gl_FragColor=vec4(mix(c,skin,.29*(1.-edge)),1.);
+        c=mix(c,skin,.29*(1.-edge));
+        // Soft shade below the brim and a narrow shadow from the frames.
+        // The highlight moves across each lens as the head turns.
+        vec3 sight=normalize(eye-point)*mat3(head);
+        float front=smoothstep(.04,.087,local.z);
+        vec2 lens=vec2(local.x-sign(local.x)*.034,(local.y+.006)*1.075);
+        vec2 glass=lens-sight.xy*max(0.,.106-local.z)/max(.4,sight.z);
+        float shadow=abs(length(lens+vec2(-.002,.004))-.024);
+        c*=1.-front*(.24*smoothstep(.009,.055,local.y)+.118*(1.-smoothstep(.0,.0045,shadow)));
+        float stripe=glass.y+.28*glass.x-.011+.018*sight.y;
+        float glint=1.-smoothstep(.001,.006,abs(stripe));
+        c+=front*(1.-smoothstep(.020,.024,length(glass)))*vec3(.69,.85,1.)*(.018+.066*glint);
+        gl_FragColor=vec4(c,1.);
       }
     `,
   });

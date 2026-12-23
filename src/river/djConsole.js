@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { jointVertex, parts, stageShade } from './djMesh.js';
-import { channel, surface as y, wheel } from './djSet.js';
+import { armStart, channel, fingers, surface as y, wheel } from './djSet.js';
 
 const { sin, cos, PI } = Math;
 const black = 0x12141b,
@@ -284,12 +284,15 @@ function equipment(controls) {
 export function consoleMesh(shared, motion) {
   const map = legends();
   const palms = [new T.Vector3(), new T.Vector3()];
+  const pads = Array.from({ length: 6 }, () => new T.Vector3());
+  const digits = [0, 1, 4];
   const lit = new T.Vector4();
   const material = new T.ShaderMaterial({
     uniforms: {
       ...shared,
       pose: { value: motion.desk },
       palms: { value: palms },
+      pads: { value: pads },
       ink: { value: map },
       lit: { value: lit },
       beat: { value: 0 },
@@ -298,7 +301,7 @@ export function consoleMesh(shared, motion) {
     side: T.DoubleSide,
     vertexShader: jointVertex,
     fragmentShader: `${stageShade}
-      uniform vec3 palms[2], bands;
+      uniform vec3 palms[2], pads[6], bands;
       uniform sampler2D ink;
       uniform vec4 lit;
       uniform float beat;
@@ -337,6 +340,14 @@ export function consoleMesh(shared, motion) {
           vec2 d=point.xz-palms[i].xz;
           float shadow=exp(-dot(d,d)*152.)*(1.-smoothstep(.055,.25,palms[i].y-point.y));
           c*=1.-.56*shadow;
+          if(dot(d,d)<.036 && shadow>.002){
+            for(int j=0;j<3;j++){
+              vec3 pad=pads[3*i+j]-point;
+              float height=max(.0,pad.y);
+              float size=.012+.34*height;
+              c*=1.-.54*exp(-dot(pad.xz,pad.xz)/(size*size))*(1.-smoothstep(.006,.078,height));
+            }
+          }
         }
         gl_FragColor=vec4(c,1.);
       }`,
@@ -351,7 +362,14 @@ export function consoleMesh(shared, motion) {
       lit.set(c[3].press, c[11].press, c[10].press, c[13].press);
       material.uniforms.beat.value = beat;
       material.uniforms.bands.value.set(radio.bass ?? 0, radio.mid ?? 0, radio.top ?? 0);
-      for (let j = 0; j < 2; j++) palms[j].lerpVectors(motion.hands[j].wrist, motion.hands[j].tip, 0.5);
+      for (let j = 0; j < 2; j++) {
+        const hand = motion.hands[j], first = armStart(hand.side);
+        palms[j].set(0, -0.006, 0.069).applyMatrix4(motion.poses[first + 2]);
+        for (let k = 0; k < 3; k++) {
+          const d = digits[k];
+          pads[3 * j + k].set(0, 0, fingers[d][2]).applyMatrix4(motion.poses[first + 5 + 3 * d]);
+        }
+      }
     },
     dispose() {
       mesh.geometry.dispose();

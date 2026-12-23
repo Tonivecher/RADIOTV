@@ -54,6 +54,16 @@ const vertex = `
   #endif
   varying vec3 vN, vP, color, body;
   varying float gloss;
+  // Carry each cloth ring along the limb without flattening its cross
+  // section as the two bones rotate away from one another.
+  vec4 sleeve(mat4 upper,mat4 lower,float lengthToJoint,float bend){
+    vec3 centre=vec3(0.,position.y,0.);
+    vec3 radial=position-centre;
+    vec3 turned=mix(mat3(upper)*radial,mat3(lower)*radial,bend);
+    vec4 p=mix(upper*vec4(centre,1.),lower*vec4(centre+vec3(0.,lengthToJoint,0.),1.),bend);
+    p.xyz+=turned*(length(radial)/max(.00001,length(turned)));
+    return p;
+  }
   void main(){
     mat4 bone=rig[int(joint)];
     if(joint>0. && joint<1.) bone=rig[0]*(1.-joint)+rig[1]*joint;
@@ -64,20 +74,15 @@ const vertex = `
       mat4 elbow=rig[shoulder+1], wrist=rig[shoulder+2];
       float bend=1.-smoothstep(-.390,-.247,position.y);
       float flex=1.-smoothstep(-.629,-.541,position.y);
-      #ifdef DECK_HANDS
-      // Transport the cross-section with the blended hinge while conserving
-      // its radius. Linear blends alone pinch the elbow at deeper bends.
-      vec3 centre=vec3(0.,position.y,0.);
-      vec3 radial=position-centre;
-      vec3 turned=mix(mat3(bone)*radial,mat3(elbow)*radial,bend);
-      p=mix(bone*vec4(centre,1.),elbow*vec4(centre+vec3(0.,.32,0.),1.),bend);
-      p.xyz+=turned*(length(radial)/max(.00001,length(turned)));
-      #else
-      p=mix(p,elbow*vec4(position+vec3(0.,.32,0.),1.),bend);
-      #endif
+      p=sleeve(bone,elbow,.32,bend);
       p=mix(p,wrist*vec4(position+vec3(0.,.584,0.),1.),flex);
       n=mix(n,mat3(elbow)*normal,bend);
       n=mix(n,mat3(wrist)*normal,flex);
+    }else if((joint==7.||joint==13.)&&position.y<-.34){
+      mat4 shin=rig[int(joint)+1];
+      float bend=1.-smoothstep(-.556,-.34,position.y);
+      p=sleeve(bone,shin,.448,bend);
+      n=mix(n,mat3(shin)*normal,bend);
     }
     #ifdef DECK_HANDS
     if(digitSkin.x>.5){
@@ -424,14 +429,23 @@ function wardrobe(id, roof) {
     const j = 4 + i * 6,
       s = i ? 1 : -1;
     const w = femme ? 0.88 : 1;
-    // Cloth bunches above the knees and at the cuff.
+    // A single piece of cloth runs from cuff to waist, through the knee.
     loft(
       j + 3,
       pants,
       [
-        [-0.502, 0.033, 0.049],
-        [-0.46, 0.079, 0.086],
-        [-0.435, 0.092, 0.103],
+        [-0.86, 0.069, 0.071],
+        [-0.839, 0.085, 0.087],
+        [-0.818, 0.097, 0.091],
+        [-0.809, 0.078, 0.073],
+        [-0.761, 0.094, 0.1],
+        [-0.669, 0.082, 0.09],
+        [-0.56, 0.097, 0.103],
+        [-0.511, 0.093, 0.095],
+        [-0.485, 0.087, 0.1],
+        [-0.465, 0.086, 0.09, 0, 0.006],
+        [-0.448, 0.086, 0.094, 0, 0.009],
+        [-0.431, 0.092, 0.097, 0, 0.005],
         [-0.409, 0.088, 0.092],
         [-0.38, 0.096, 0.109],
         [-0.35, 0.089, 0.092],
@@ -448,27 +462,6 @@ function wardrobe(id, roof) {
     );
     ball(j + 3, pants, s * 0.095, -0.224, 0.004, 0.031, 0.088, 0.081, 0);
     band(j + 3, black, -0.167, 0.036, 0.083, 0.012, 0, 0, s * 0.094);
-    loft(
-      j + 4,
-      pants,
-      [
-        [-0.412, 0.069, 0.071],
-        [-0.391, 0.085, 0.087],
-        [-0.37, 0.097, 0.091],
-        [-0.361, 0.078, 0.073],
-        [-0.313, 0.094, 0.1],
-        [-0.221, 0.082, 0.09],
-        [-0.112, 0.097, 0.103],
-        [-0.063, 0.093, 0.095],
-        [-0.037, 0.087, 0.1],
-        [0.012, 0.09, 0.088],
-        [0.061, 0.051, 0.056],
-        [0.075, 0, 0],
-      ],
-      0,
-      15,
-      1.22
-    );
     band(j + 4, cut === 3 ? gold : black, -0.369, 0.091, 0.086, 0.016);
     loft(
       j + 5,

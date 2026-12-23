@@ -72,6 +72,17 @@ export function parts() {
     g.setAttribute('uv', new T.Float32BufferAttribute(coords, 2));
     g.setIndex(faces);
     g.computeVertexNormals();
+    // Close the normal seam on periodic lofts, leaving open panels alone.
+    const first = new T.Vector3(), last = new T.Vector3();
+    for (let j = 0; j <= m; j++) {
+      const a = j * (n + 1), b = a + n;
+      const { position, normal } = g.attributes;
+      if (first.fromBufferAttribute(position, a).distanceToSquared(last.fromBufferAttribute(position, b)) > 1e-14)
+        continue;
+      first.fromBufferAttribute(normal, a).add(last.fromBufferAttribute(normal, b)).normalize();
+      normal.setXYZ(a, first.x, first.y, first.z);
+      normal.setXYZ(b, first.x, first.y, first.z);
+    }
     shape(g, paint, gloss);
   }
   return {
@@ -143,11 +154,45 @@ export const jointVertex = `
   varying vec2 coord;
   varying vec3 normalV, point, paint;
   varying float spec;
+  #ifdef RESIDENT_CLOTH
+    varying vec3 cut;
+    varying float cloth;
+  #endif
   void main() {
     mat4 part = pose[int(joint)];
     vec4 p = part * vec4(position,1.);
-    point = p.xyz;
     normalV = mat3(part) * normal;
+    #ifdef RESIDENT_CLOTH
+      cut=position;
+      cloth=float(joint==1. || joint==4. || joint==22.)*(1.-step(.4,base.r));
+      if(joint==4. || joint==22.){
+        mat4 fore=pose[int(joint)+1];
+        float distanceToBend=-position.y-.321;
+        // A quadratic centreline rounds the inside of the sleeve. Transport
+        // an orthonormal section along it so flexion does not flatten cloth.
+        float width=.103;
+        float u=clamp(.5+.5*distanceToBend/width,0.,1.);
+        vec3 along=normalize(mix(part[1].xyz,fore[1].xyz,u));
+        mat3 frame=mat3(cross(along,part[2].xyz),along,part[2].xyz);
+        vec3 centre=fore[3].xyz+width*((1.-u)*(1.-u)*part[1].xyz-u*u*fore[1].xyz);
+        centre-=along*(distanceToBend-clamp(distanceToBend,-width,width));
+        p.xyz=centre+frame*vec3(position.x,0.,position.z);
+        normalV=frame*normal;
+        // The shoulder seam stays on the jacket when the upper arm rises.
+        float seam=smoothstep(-.068,.064,position.y);
+        float side=joint==4.?-1.:1.;
+        vec3 anchor=(pose[1]*vec4(side*.137,.516,.001,1.)).xyz;
+        p.xyz+=seam*(anchor-part[3].xyz-part[1].xyz*.038);
+      } else if(joint==0.){
+        float thigh=smoothstep(.15,.923,position.y);
+        vec4 hip=pose[3]*vec4(position-vec3(0.,.969,0.),1.);
+        p.xyz=mix(p.xyz,hip.xyz,thigh);
+        normalV=mix(normalV,mat3(pose[3])*normal,thigh);
+      } else if(joint==1. && position.y<.14){
+        p.xyz=mix((pose[3]*vec4(position,1.)).xyz,p.xyz,smoothstep(-.08,.14,position.y));
+      }
+    #endif
+    point = p.xyz;
     paint = base;
     spec = finish;
     coord = uv;
@@ -169,7 +214,7 @@ export const stageShade = `
     if (dot(n,v)<0.) n=-n;
     vec3 key=normalize(vec3(-.57,.82,.72)), rim=normalize(vec3(1.,.51,-.39));
     float diff = max(0.,dot(n,key));
-    float fres = pow(1.-abs(dot(v,n)),3.);
+    float fres = pow(max(0.,1.-abs(dot(v,n))),3.);
     vec3 gold = vec3(1.,.69,.43), cyan = vec3(.24,.68,1.);
     float edge=max(0.,dot(rim,n));
     float fill=.64-.19*night+.11*n.y;

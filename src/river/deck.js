@@ -2,7 +2,7 @@ import * as T from 'three';
 import { dressGuest } from './nightCast.js';
 import { castData, castFiles, costume, danceTrack } from './company.js';
 import { performer } from './performer.js';
-import { resident } from './resident.js';
+import { resident, residentAssets } from './resident.js';
 import { crowdResponse, djMark, setTime } from './djSet.js';
 import { smokingGesture } from './gesture.js';
 import { partyMotion } from './partyMotion.js';
@@ -774,6 +774,7 @@ export function deckParty(parent, light, invalidate) {
   const effects = partyEffects(group, spots.filter((s) => s.role === 'lounge').length);
   group.add(shadows.mesh);
   const controller = new AbortController();
+  const artistFiles = residentAssets(controller.signal);
   let artist;
   let atlas,
     shapes,
@@ -843,7 +844,7 @@ export function deckParty(parent, light, invalidate) {
       let actor;
       const spot = spots[i];
       if (spot.role === 'dj') {
-        artist ??= resident(light, null, controller.signal, invalidate);
+        artist ??= resident(light, null, controller.signal, invalidate, artistFiles);
         artist.mesh.position.set(x, y + djMark.lift, z);
         artist.mesh.rotation.y = spot.heading;
         group.add(artist.mesh);
