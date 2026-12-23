@@ -5,6 +5,7 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
 import type { VinylSource } from '../audio/grooveEnvelope';
+import type { PresenceSnapshot } from '../river/scene';
 import { leaseWebGLContext } from '../utils/webglLifetime';
 import { useMotionEnvironment } from './MotionEnvironment';
 import { createRecordHalo } from './recordHalo';
@@ -15,6 +16,7 @@ gsap.registerPlugin(ScrollTrigger);
 
 interface AtollWebGLContainerProps extends VinylSource {
   onChannel: (id: string) => void;
+  getPresence?: () => PresenceSnapshot;
   immersive: boolean;
   focused: boolean;
   automatic: boolean;
@@ -145,6 +147,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   onChannel,
   setId,
   getActiveAudio,
+  getPresence,
   immersive,
   focused,
   automatic,
@@ -169,6 +172,8 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   useEffect(() => { wakeRenderer.current?.(); }, [motionPaused, focused, channelId]);
   const sourceRef = useRef<VinylSource>({ channelId, setId, getActiveAudio });
   sourceRef.current = { channelId, setId, getActiveAudio };
+  const getPresenceRef = useRef(getPresence);
+  getPresenceRef.current = getPresence;
   useEffect(() => {
     flightRef.current = immersive && available;
     const report = () => {
@@ -922,7 +927,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
       }
       if (travel > 0) {
         vinyl ??= createVinylScene(renderer);
-        vinyl.render(sourceRef.current, input, dt, cover);
+        vinyl.render(sourceRef.current, input, dt, cover, getPresenceRef.current?.());
       } else if (previous > 0) {
         vinyl?.rest();
       }

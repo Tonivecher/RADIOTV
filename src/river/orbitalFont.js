@@ -125,6 +125,71 @@ export const ORBITAL_GLYPHS = {
       'M14 70 L26.5 84.5 L14 99 L1.5 84.5 Z',
     ],
   },
+  '0': {
+    w: 78,
+    paths: [
+      // Superellipse numeral ring with optical overshoot (+/-2.6)
+      'M39 -2.6 C65 -2.6 78 14.5 78 50 C78 85.5 65 102.6 39 102.6 C13 102.6 0 85.5 0 50 C0 14.5 13 -2.6 39 -2.6 Z M39 12.2 C23.2 12.2 17.5 24.4 17.5 50 C17.5 75.6 23.2 87.8 39 87.8 C54.8 87.8 60.5 75.6 60.5 50 C60.5 24.4 54.8 12.2 39 12.2 Z',
+      // Detached 45 deg broadcast slash distinguishing numeral zero from letter O
+      'M27 56.5 L45.5 38 L51 43.5 L32.5 62 Z',
+    ],
+  },
+  '1': {
+    w: 50,
+    paths: [
+      // Detached 45 deg signal pennant (stencil gap = 7.0)
+      'M0 14.5 L14.5 0 H18.5 V14.5 L10 23 Z',
+      // Vertical architectural stem (17.5)
+      'M25.5 0 H43 V100 H25.5 Z',
+    ],
+  },
+  '2': {
+    w: 74,
+    paths: [
+      // Upper arch sweeping cleanly down to a beveled diagonal (7.0 gap above base bar)
+      'M2.5 20 C6.2 5.4 18.5 -2.6 38 -2.6 C60.5 -2.6 74 9.5 74 28.5 C74 42.5 67.2 52.8 51.5 62.5 L26.5 78.5 H0 L41 49.5 C51.8 42.8 56.2 37.8 56.2 29 C56.2 17.8 49.4 12.2 37.5 12.2 C26.2 12.2 20.5 17.4 18.2 26.8 Z',
+      // Detached beveled horizontal base bar (14.5)
+      'M0 85.5 H74 L68.6 100 H0 Z',
+    ],
+  },
+  '3': {
+    w: 75,
+    paths: [
+      // Symmetrical double-bowl arc with beveled open terminals and rounded mid-capsule tip
+      'M4 17.5 C8.5 4.8 20.5 -2.6 39 -2.6 C60.5 -2.6 74 8.6 74 26.2 C74 37.8 68.5 45.6 58.2 50 C69 54.4 74.5 62.6 74.5 74.2 C74.5 91.6 60.5 102.6 39 102.6 C19.5 102.6 7.2 94.8 3 81.5 L18 74.2 C20.8 83 27 87.8 38.6 87.8 C50.5 87.8 56.8 82.4 56.8 73.2 C56.8 63.8 51.8 58 41.2 57.2 H29.25 A7.25 7.25 0 0 1 29.25 42.75 H41.2 C51.2 42 56.2 36.2 56.2 27.2 C56.2 17.8 50.2 12.2 38.6 12.2 C27.2 12.2 21.4 16.8 18.8 25 Z',
+    ],
+  },
+  M: {
+    w: 98,
+    paths: [
+      // Left vertical stem (17.5)
+      'M0 0 H17.5 V100 H0 Z',
+      // Right vertical stem (17.5)
+      'M80.5 0 H98 V100 H80.5 Z',
+      // Detached central broadcast V-chevron (7.0 stencil gaps on both sides)
+      'M24.5 0 H39.5 L49 46 L58.5 0 H73.5 L57 74 H41 Z',
+    ],
+  },
+  P: {
+    w: 76,
+    paths: [
+      // Vertical stem (17.5)
+      'M0 0 H17.5 V100 H0 Z',
+      // Detached upper bowl matching R geometry (stencil gap = 7.0)
+      'M24.5 0 H49 C67 0 76 11.4 76 28.4 C76 45.4 67 56.2 49 56.2 H24.5 V41.7 H46.5 C55.2 41.7 58.6 36.8 58.6 28.4 C58.6 20 55.2 14.5 46.5 14.5 H24.5 Z',
+    ],
+  },
+  '·': {
+    w: 30,
+    paths: [
+      // Centered broadcast diamond separator node at y = 50
+      'M15 35.5 L27.5 50 L15 64.5 L2.5 50 Z',
+    ],
+  },
+  ' ': {
+    w: 36,
+    paths: [],
+  },
 };
 
 // Optical pair kerning adjustments (in cap-height units) for even visual density.
@@ -151,9 +216,22 @@ export const ORBITAL_KERNING = {
   IN: 3,
   NE: 1,
   AV: -4,
+  '01': -1,
+  '02': -1,
+  '03': -1,
+  MA: -2,
+  AI: 2,
+  DE: 1,
+  EE: 1,
+  EP: 1,
+  PT: -3,
+  TE: -2,
+  ' ·': -4,
+  '· ': -4,
 };
 
 export const MARQUEE_TEXT = 'RADIO.TONIVECHER.ONLINE';
+export const STATION_MARQUEE_LABELS = ['CH 01 · MAIN', 'CH 02 · DEEP', 'CH 03 · DEEPTECH'];
 
 /** Measure total wordmark width in cap-height units with custom tracking & kerning. */
 export function measureOrbital(text, tracking = 12.5) {

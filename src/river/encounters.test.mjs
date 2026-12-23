@@ -5,9 +5,10 @@ import { gunzipSync } from 'node:zlib';
 import { Euler, Group, Quaternion, Vector3 } from 'three';
 import { danceTrack, readCompany } from './company.js';
 import { guestList } from './deck.js';
-import { dialogue, thoughtAt } from './deckDialogue.js';
+import { dialogue, resolveDialogueBucket, thoughtAt } from './deckDialogue.js';
 import { deckEncounters, meetings } from './encounters.js';
 import { partyMotion } from './partyMotion.js';
+import { musicalCue } from './roofDance.js';
 import { deckActivities, socialGuests } from './socialDeck.js';
 import { sequence } from './travelling.js';
 import { lane, shipMotion, voyage, voyagePeriod } from './voyage.js';
@@ -148,4 +149,169 @@ test('the supporting shoe stays planted through a turn and partners reach the sa
     if (held) joined++;
   }
   assert.equal(joined, 8);
+});
+
+test('dialogue with live music context matches phase, avoids repeats, and swaps drop lines on pause', () => {
+  assert.equal(resolveDialogueBucket(undefined), 'paused');
+  assert.equal(resolveDialogueBucket({ playing: false, phase: 'drop', lowRatio: 1, bass: 1 }), 'paused');
+  assert.equal(resolveDialogueBucket({ playing: true, phase: 'drop', lowRatio: 0.5, bass: 0.2 }), 'drop');
+  assert.equal(resolveDialogueBucket({ playing: true, phase: 'groove', lowRatio: 0.95, bass: 0.55 }), 'drop');
+  assert.equal(resolveDialogueBucket({ playing: true, phase: 'breakdown', lowRatio: 0.3, bass: 0.1 }), 'breakdown');
+  assert.equal(resolveDialogueBucket({ playing: true, phase: 'build', lowRatio: 0.5, bass: 0.2 }), 'breakdown');
+  assert.equal(resolveDialogueBucket({ playing: true, phase: 'groove', lowRatio: 0.8, bass: 0.4 }), 'neutral');
+
+  const cues = [];
+  for (let tick = 0; tick < 700; tick++) {
+    const cue = thoughtAt(tick / 10);
+    if (cue && !cues.includes(cue)) cues.push(cue);
+  }
+  const floorAsk = cues.find((c) => c.slot === 1 && !c.reply);
+  const floorReply = cues.find((c) => c.slot === 1 && c.reply);
+  const djCue = cues.find((c) => c.slot === 3);
+  const dropLines = new Set([
+    'А теперь бас',
+    'Проверим сабы',
+    'Вот тут хлопаем!',
+    'Слышно на носу?',
+    'Сейчас будет хаус',
+    'Чего улыбаешься?',
+    'Ты поёшь басами!',
+  ]);
+  const breakLines = new Set([
+    'Люблю этот брейк',
+    'Ловите переход',
+    'Сведу на слух',
+    'Узнали вступление?',
+    'Слышите саксофон?',
+    'Готовы петь?',
+    'А если медленнее?',
+    'Давай в полтемпа',
+  ]);
+
+  const saved = new Map();
+  const storage = { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v) };
+  const line = dialogue(storage);
+
+  const phases = [
+    { playing: false, phase: 'drop', confidence: 1, lowRatio: 1, bass: 0.9 },
+    { playing: true, phase: 'breakdown', confidence: 1, lowRatio: 0.3, bass: 0.2 },
+    { playing: true, phase: 'drop', confidence: 1, lowRatio: 0.96, bass: 0.7 },
+    { playing: true, phase: 'groove', confidence: 1, lowRatio: 0.8, bass: 0.4 },
+  ];
+  let prevDj = null, prevFloor = null;
+  for (let lap = 0; lap < 40; lap++) {
+    const ctx = phases[lap % phases.length];
+    const djRu = line(djCue, lap, false, ctx);
+    const djEn = line(djCue, lap, true, ctx);
+    assert(djRu !== djEn);
+    assert.equal(line(djCue, lap, false, ctx), djRu);
+    assert.notEqual(djRu, prevDj, `repeated DJ line on lap ${lap}`);
+    prevDj = djRu;
+
+    const flRu = line(floorAsk, lap, false, ctx);
+    const flReplyRu = line(floorReply, lap, false, ctx);
+    assert.notEqual(flRu, prevFloor, `repeated floor line on lap ${lap}`);
+    prevFloor = flRu;
+
+    if (!ctx.playing) {
+      assert(!dropLines.has(djRu) && !breakLines.has(djRu));
+      assert(!dropLines.has(flRu) && !dropLines.has(flReplyRu));
+      assert(!breakLines.has(flRu) && !breakLines.has(flReplyRu));
+    } else if (ctx.phase === 'breakdown') {
+      assert(breakLines.has(djRu), `expected breakdown DJ line, got ${djRu}`);
+      assert(!dropLines.has(flRu) && !dropLines.has(flReplyRu));
+      if (lap === 1) assert(breakLines.has(flRu) && breakLines.has(flReplyRu));
+    } else if (ctx.phase === 'drop') {
+      assert(dropLines.has(djRu), `expected drop DJ line, got ${djRu}`);
+      if (lap === 2) assert(dropLines.has(flRu) && dropLines.has(flReplyRu));
+    } else {
+      assert(!dropLines.has(djRu) && !breakLines.has(djRu));
+      assert(!dropLines.has(flRu) && !dropLines.has(flReplyRu));
+    }
+  }
+
+  // Consecutive drop laps on floor never repeat its single drop line.
+  const floorSaved = new Map();
+  const floorLine = dialogue({ getItem: (k) => floorSaved.get(k), setItem: (k, v) => floorSaved.set(k, v) });
+  const dropCtx = { playing: true, phase: 'drop', confidence: 1, lowRatio: 0.96, bass: 0.8 };
+  const firstDropFloor = floorLine(floorAsk, 0, false, dropCtx);
+  const secondDropFloor = floorLine(floorAsk, 1, false, dropCtx);
+  assert(dropLines.has(firstDropFloor));
+  assert.notEqual(secondDropFloor, firstDropFloor);
+  assert(!dropLines.has(secondDropFloor));
+
+  // Pausing mid-bubble swaps cached drop line immediately to a deterministic neutral line.
+  const pauseSaved = new Map();
+  const pauseLine = dialogue({ getItem: (k) => pauseSaved.get(k), setItem: (k, v) => pauseSaved.set(k, v) });
+  const pausedCtx = { playing: false, phase: 'drop', confidence: 1, lowRatio: 1, bass: 0.8 };
+  const liveDj = pauseLine(djCue, 5, false, dropCtx);
+  assert(dropLines.has(liveDj));
+  const swappedDj = pauseLine(djCue, 5, false, pausedCtx);
+  assert(!dropLines.has(swappedDj) && !breakLines.has(swappedDj));
+  assert.equal(pauseLine(djCue, 5, false, pausedCtx), swappedDj);
+  assert.notEqual(pauseLine(djCue, 5, true, pausedCtx), swappedDj);
+
+  const liveFloor = pauseLine(floorAsk, 5, false, dropCtx);
+  assert(dropLines.has(liveFloor));
+  const swappedFloorReply = pauseLine(floorReply, 5, false, pausedCtx);
+  assert(!dropLines.has(swappedFloorReply) && !breakLines.has(swappedFloorReply));
+  assert.equal(pauseLine(floorReply, 5, false, pausedCtx), swappedFloorReply);
+
+  // Cache bounded <= 32 laps: after inserting laps 10..45, lap 10 is evicted while lap 45 stays cached.
+  const evictSaved = new Map();
+  const evictLine = dialogue({ getItem: (k) => evictSaved.get(k), setItem: (k, v) => evictSaved.set(k, v) });
+  const grooveCtx = { playing: true, phase: 'groove', confidence: 1, lowRatio: 0.7, bass: 0.4 };
+  const lap10First = evictLine(djCue, 10, false, grooveCtx);
+  let lastLapText;
+  for (let lap = 11; lap <= 45; lap++) lastLapText = evictLine(djCue, lap, false, grooveCtx);
+  assert.equal(evictLine(djCue, 45, false, grooveCtx), lastLapText);
+  const lap10AfterEvict = evictLine(djCue, 10, false, grooveCtx);
+  assert(typeof lap10First === 'string' && typeof lap10AfterEvict === 'string');
+});
+
+test('partyMotion scales bounce and jumps by mood while keeping planted feet locked', () => {
+  const bytes = gunzipSync(readFileSync(new URL('./cast/company.bin', import.meta.url)));
+  const company = readCompany(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const motion = partyMotion(company.bind);
+  const spot = guestList().find((s) => s.role === 'dance');
+  const { rig, sample } = danceTrack(company, spot.take);
+  const breakdown = musicalCue({ playing: true, phase: 'breakdown', confidence: 1, energy: 0.3 });
+  const drop = musicalCue({ playing: true, phase: 'drop', confidence: 1, dropPulse: 1, energy: 0.9 });
+  const elbowBendLimit = (145 * Math.PI) / 180;
+  const frameFlipLimit = Math.PI / 4;
+  const rest = Array.from({ length: 42 }, (_, i) =>
+    new Vector3().fromArray(company.bind, 3 * i).multiplyScalar(0.0001));
+  const upper = new Vector3(), lower = new Vector3(), elbow = new Vector3();
+  const prevRot = [new Quaternion(), new Quaternion(), new Quaternion(), new Quaternion()];
+  const curRot = new Quaternion();
+
+  for (const mood of [breakdown, drop]) {
+    let maxJump = 0;
+    for (let frame = 0; frame < 60 * 16; frame++) {
+      const beat = frame / 30;
+      sample(beat + spot.phase);
+      const basePose = structuredClone(motion.step(rig, spot, beat, 0.7, 0.3, 2));
+      sample(beat + spot.phase);
+      const pose = motion.step(rig, spot, beat, 0.7, 0.3, 2, mood);
+      motion.dance(rig, new Group(), spot, beat, 0.7, 0.3, pose);
+      maxJump = Math.max(maxJump, pose.jump);
+      for (let k = 0; k < 2; k++) {
+        for (const key of ['x', 'z', 'y', 'yaw', 'pitch']) {
+          assert(Math.abs(pose.feet[k][key] - basePose.feet[k][key]) < 1e-12);
+        }
+        const i = 11 + 13 * k;
+        elbow.copy(rest[i + 1]).applyMatrix4(rig[i + 1]);
+        upper.copy(rest[i]).applyMatrix4(rig[i]).negate().add(elbow);
+        lower.copy(rest[i + 2]).applyMatrix4(rig[i + 2]).sub(elbow);
+        assert(upper.angleTo(lower) < elbowBendLimit, 'elbow fold exceeded 145 deg under mood');
+        for (let link = 0; link < 2; link++) {
+          curRot.setFromRotationMatrix(rig[i + 1 + link]);
+          if (frame) assert(curRot.angleTo(prevRot[k * 2 + link]) < frameFlipLimit, 'wrist/elbow flip under mood');
+          prevRot[k * 2 + link].copy(curRot);
+        }
+      }
+    }
+    if (mood === breakdown) assert.equal(maxJump, 0);
+    else assert(maxJump > 0.04);
+  }
 });

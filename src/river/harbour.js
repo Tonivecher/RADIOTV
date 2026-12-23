@@ -6,7 +6,7 @@ import { harbourTraffic } from './traffic.js';
 import { createRiver } from './river.js';
 import { illumination, sky, gulls } from './atmosphere.js';
 import { sequence, followBooth, cabinCamera } from './travelling.js';
-import { broadcast } from './djCamera.js';
+import { createCameraDirector } from './djCamera.js';
 import { cruiseLiner } from './liner.js';
 import { lens } from './lens.js';
 import { createScooters } from './scooters.js';
@@ -125,7 +125,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     lights = lamps(fleet);
   let post = lens(renderer, u);
   const run = (clocks.run ??= sequence(Math.floor(Math.random() * 60)));
-  const direct = broadcast(run);
+  const direct = createCameraDirector(run);
   const frameCabin = cabinCamera();
   const raycaster = new T.Raycaster(), point = new T.Vector2();
   let pickable = false, active = null, pointer = null, hovered = null;
@@ -191,7 +191,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     if (!w || !h || !renderer || context.isContextLost()) return;
     const aspect = w / h;
     pan = ui.reduced ? 0 : T.MathUtils.lerp(pan, drag, 1 - Math.exp(-dt * 13));
-    const route = direct(t, aspect, pan, fx.time, u.waterY.value, ui.lockedCabin == null ? ui.camera : 'auto', ui.cameraTake);
+    const route = direct(t, aspect, pan, fx.time, u.waterY.value, ui.lockedCabin == null ? ui.camera : 'auto', ui.cameraTake, dt, ui.reduced);
     const s = frameCabin(route, ui.lockedCabin ?? null, dt, fx.time, canvas.clientWidth, canvas.clientHeight, ui.reduced);
     const displacement = clocks.railOffset ?? 0;
     s.trainX += displacement;
@@ -282,7 +282,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     renderer.info.reset();
     scooters.renderWake(renderer);
     river.reflect(renderer, camera, reflectionWidth, reflectionHeight, s.skateTime, reflectionStride);
-    post.render(scene, camera, s.focus);
+    post.render(scene, camera, s.focus, s.cutPulse || 0, ui.reduced ? 0 : fx.tunePulse || 0);
     if (onCabinProjection) {
       if (ui.lockedCabin != null || (s.cabinOverview ?? 0) > 0.01 || (s.glassProjection ?? 0) > 0.01) {
         const focused = typeof ui.lockedCabin === 'number' ? ui.lockedCabin : s.projectedCabin ?? null;

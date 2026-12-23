@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { GrooveEnvelope, type VinylSource } from '../audio/grooveEnvelope';
+import type { PresenceSnapshot } from '../river/scene';
 import type { WaveInput } from './VinylPlayground';
+import {
+  createVinylDropDetector,
+  createVinylWaveScheduler,
+  STATION_TONES,
+  USER_TONE,
+  type WaveTone,
+} from './vinylWaveScheduler';
 
 // Measure distance to a touch ray in 3D. A ripple stays in the scene as the camera moves.
 // The analytic slope bends the reflection and the silhouette together.
@@ -10,9 +18,10 @@ const surfaceVertex = /* glsl */ `
   uniform vec3 bands;
   uniform vec4 sources[7];
   uniform vec4 rays[7];
+  uniform vec3 tones[7];
   varying vec3 pos;
   varying vec3 N;
-  varying float wake;
+  varying vec4 wakeColor;
   float bell(float v) { return exp(-v*v); }
   float heightAt(vec2 p) {
     float x = p.x;
@@ -37,7 +46,8 @@ const surfaceVertex = /* glsl */ `
     vec3 surface = vec3(p.x, h, p.y);
     float lift = 0.;
     vec3 grad = vec3(0.);
-    wake = 0.;
+    float wakeTotal = 0.;
+    vec3 wTint = vec3(0.);
     for(int i=0; i<7; i++) {
       float power = rays[i].w;
       if(power < .001) continue;
@@ -48,7 +58,9 @@ const surfaceVertex = /* glsl */ `
         float plume = power * exp(-1.32*r*r);
         lift += plume;
         grad -= 2.64*plume*radial;
-        wake += plume * .86;
+        float wContrib = plume * .86;
+        wakeTotal += wContrib;
+        wTint += tones[i] * max(0., wContrib);
       } else {
         float age = sources[i].w;
         float phase = r - 2.26*age;
@@ -58,9 +70,12 @@ const surfaceVertex = /* glsl */ `
         float crest = cos(phase*3.47);
         lift += env*crest;
         grad -= env * (2.*phase*crest/(width*width)+3.47*sin(phase*3.47))*radial/r;
-        wake += env * (.68 + .46*crest);
+        float wContrib = env * (.68 + .46*crest);
+        wakeTotal += wContrib;
+        wTint += tones[i] * max(0., wContrib);
       }
     }
+    wakeColor = vec4(wTint, wakeTotal);
     // Soft saturation bounds overlapping impulses even during rapid repeated taps.
     float limit = inversesqrt(1.+lift*lift);
     slope += (grad.xz + grad.y * slope) * limit*limit*limit;
@@ -76,7 +91,7 @@ const surfaceFragment = /* glsl */ `
   varying vec3 N;
   uniform float t;
   uniform vec3 bands;
-  varying float wake;
+  varying vec4 wakeColor;
   uniform vec3 tint;
   float bell(float v){return exp(-v*v);}
   // Analytic low pass of a periodic profile. Each harmonic loses contrast before
@@ -117,8 +132,9 @@ const surfaceFragment = /* glsl */ `
     vec3 color = vec3(.018,.017,.041) + room*shine;
     float brightness = (.106 + .20*band + .77*grazing + spec*.87);
     color += mix(room,vec3(.99,.97,1.),.14+studio*.36)*brightness*(cut + micro*.19);
-    float glint = 1.-exp(-2.2*wake);
-    vec3 foam = mix(vec3(.14,.83,1.),vec3(.89,.73,1.),smoothstep(.53,1.,glint));
+    float glint = 1.-exp(-2.2*wakeColor.a);
+    vec3 crestHue = wakeColor.a > 0.0005 ? wakeColor.rgb / wakeColor.a : vec3(.14,.83,1.);
+    vec3 foam = mix(crestHue,vec3(.93,.84,1.),smoothstep(.62,1.,glint)*.45);
     color += foam*glint*(.29 + .27*spec + .18*cut + .095*bands.z);
     color += vec3(.23,.39,.61) * pow(grazing,2.) * (.15+.27*bands.y);
     vec3 haze = vec3(.057,.048,.118) + room*.062;
@@ -165,11 +181,15 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
   let station = '';
   const sources = Array.from({ length: 7 }, () => new THREE.Vector4(0, 0, 0, 0));
   const rays = Array.from({ length: 7 }, () => new THREE.Vector4(0, 0, 0, 0));
+  const tones = Array.from({ length: 7 }, () => new THREE.Vector3(USER_TONE[0], USER_TONE[1], USER_TONE[2]));
+  const scheduler = createVinylWaveScheduler();
+  const dropDetector = createVinylDropDetector();
   const uniforms = {
     t: { value: 0 },
     flow: { value: 0 },
     sources: { value: sources },
     rays: { value: rays },
+    tones: { value: tones },
     bands: { value: new THREE.Vector3() },
     tint: { value: tint },
     pixel: { value: new THREE.Vector2() },
@@ -210,32 +230,35 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
   let hold = 0;
   let zoom = 0;
   let strokeTime = 0;
-  let next = 1;
 
-  function setRay(slot: number, x: number, y: number, amplitude: number) {
+  function setRay(slot: number, x: number, y: number, amplitude: number, tone: WaveTone = USER_TONE) {
     coord.set(x, Math.min(.69, y));
     ray.setFromCamera(coord, camera);
     const { origin, direction } = ray.ray;
     sources[slot].set(origin.x, origin.y, origin.z, 0);
     rays[slot].set(direction.x, direction.y, direction.z, amplitude);
+    tones[slot].set(tone[0], tone[1], tone[2]);
+  }
+
+  function syncSchedulerSlots() {
+    for (const s of scheduler.getSlots()) {
+      sources[s.slot].w = s.age;
+      rays[s.slot].w = s.amplitude;
+      tones[s.slot].set(s.tone[0], s.tone[1], s.tone[2]);
+    }
   }
 
   function interact(input: WaveInput, dt: number) {
-    for (let i = 1; i < rays.length; i++) {
-      const age = sources[i].w += dt;
-      if (age > 3.2) rays[i].w = 0;
-    }
-    camera.updateMatrixWorld();
     strokeTime += dt;
     const strength = hold * .65 + .13 * Math.exp(-1.55 * stillTime);
-    setRay(0, cursor.x, cursor.y, strength);
+    setRay(0, cursor.x, cursor.y, strength, USER_TONE);
     const distance = Math.hypot(input.x - lastStroke.x, input.y - lastStroke.y);
     const drag = input.held && strokeTime > .18 && distance > .115;
     const hover = input.motion && strokeTime > .26 && distance > .22;
     if (input.tap || input.release || drag || hover) {
       const strength = input.tap ? .49 : input.release ? .43 : drag ? .235 : .095;
-      setRay(next, input.x, input.y, strength);
-      next = next % (rays.length - 1) + 1;
+      const wave = scheduler.emitUserWave(input.x, input.y, strength);
+      setRay(wave.slot, wave.x, wave.y, wave.amplitude, wave.tone);
       lastStroke.set(input.x, input.y);
       strokeTime = 0;
     }
@@ -254,7 +277,13 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       }
       await Promise.all([surface, renderer.compileAsync(lens, camera)]);
     },
-    render(source: VinylSource, input: WaveInput, dt: number, mix: number) {
+    render(
+      source: VinylSource,
+      input: WaveInput,
+      dt: number,
+      mix: number,
+      presence?: PresenceSnapshot | null
+    ) {
       elapsed += dt;
       const t = elapsed;
       const bands = envelope.update(source,dt);
@@ -265,9 +294,8 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       const transfer = station !== '' && station !== source.channelId;
       if (station !== source.channelId) {
         station = source.channelId;
-        if (station === 'ch-main') nextTint.set(.99, .74, .53);
-        else if (station === 'ch-deep') nextTint.set(.39, .87, 1.);
-        else nextTint.set(.84, .51, .99);
+        const stationColor = STATION_TONES[station] ?? STATION_TONES['ch-afterglow'];
+        nextTint.set(stationColor[0], stationColor[1], stationColor[2]);
         if (!transfer) tint.copy(nextTint);
       }
       tint.lerp(nextTint, -Math.expm1(-dt * 2.4));
@@ -297,12 +325,39 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       camera.fov = 43 - 6.5 * zoom - 1.2 * hold;
       camera.updateProjectionMatrix();
       uniforms.focus.value = (7.55 - 1.1 * hold - .6 * zoom) / 26;
-      if (mix > .08) interact(input, dt);
-      // Let the new station send one soft crest across the surface without resetting the camera.
-      if (transfer && mix > .08) {
-        const x = station === 'ch-main' ? -.56 : station === 'ch-deep' ? 0 : .56;
-        setRay(next, x, -.13, .45);
-        next = next % (rays.length - 1) + 1;
+      const audio = source.getActiveAudio();
+      const playing = Boolean(audio && !audio.paused && !audio.muted && !audio.seeking && audio.readyState >= 3);
+      if (transfer) {
+        dropDetector.reset();
+        if (mix <= .08) {
+          scheduler.resetChannel(station);
+          syncSchedulerSlots();
+        }
+      }
+      if (mix > .08) {
+        camera.updateMatrixWorld();
+        scheduler.stepAges(dt);
+        // Let the new station send one soft crest across the surface without resetting the camera.
+        if (transfer) {
+          const x = station === 'ch-main' ? -.56 : station === 'ch-deep' ? 0 : .56;
+          const stationWave = scheduler.emitStationWave(station, x, -.13, .45);
+          if (stationWave) {
+            setRay(stationWave.slot, stationWave.x, stationWave.y, stationWave.amplitude, stationWave.tone);
+          }
+        }
+        interact(input, dt);
+        if (presence) {
+          const presenceWave = scheduler.observePresence(presence, station);
+          if (presenceWave) {
+            setRay(presenceWave.slot, presenceWave.x, presenceWave.y, presenceWave.amplitude, presenceWave.tone);
+          }
+        }
+        const stationTone = STATION_TONES[station] ?? STATION_TONES['ch-afterglow'];
+        const dropWave = scheduler.observeDrop(dropDetector.sample(bands[0], bands[1], playing, dt), stationTone);
+        if (dropWave) {
+          setRay(dropWave.slot, dropWave.x, dropWave.y, dropWave.amplitude, dropWave.tone);
+        }
+        syncSchedulerSlots();
       }
       renderer.setRenderTarget(buffer);
       renderer.render(scene,camera);
@@ -316,7 +371,11 @@ export function createVinylScene(renderer: THREE.WebGLRenderer) {
       stillTime = 5;
       cursor.set(0, 0);
       lastStroke.set(0, 0);
-      for (const v of rays) v.w = 0;
+      scheduler.reset();
+      dropDetector.reset();
+      for (const s of sources) s.set(0, 0, 0, 0);
+      for (const r of rays) r.set(0, 0, 0, 0);
+      for (const tone of tones) tone.set(USER_TONE[0], USER_TONE[1], USER_TONE[2]);
       envelope.reset();
       buffer.setSize(1,1);
     },

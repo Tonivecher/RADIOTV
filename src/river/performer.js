@@ -625,14 +625,14 @@ function poseDigits(matrices, side, palm, relaxed, gather) {
   }
 }
 export function dancerPose(rig, id, beat, energy, accent = 0,
-  { roof, role, seatHeight, digitRig, spot, hz, solo } = {}) {
+  { roof, role, seatHeight, digitRig, spot, hz, solo } = {}, mood = undefined) {
   const cut = kit(id)[5], femme = roof || cut === 1 || cut === 3;
   const phase = id * 2.39;
   const bar = pi * (beat + 0.065 * sin(phase) - 0.04);
   const pulse = 2 * bar, groove = sin(bar - 0.44);
   const quiet = role === 'lounge' || role === 'dj';
   const move = quiet ? null : solo ?? (spot && (role === 'dance' || role === 'balcony')
-    ? floorScore(beat, spot, energy, accent, hz)
+    ? (mood ? floorScore(beat, spot, energy, accent, hz, mood) : floorScore(beat, spot, energy, accent, hz))
     : score(beat, spot ?? { index: id, soloBars: roof ? 12 : 0 }, energy, accent, hz));
   const slide = move ? move.x : 0.022 * sin(0.5 * bar + phase) + 0.027 * groove;
   const z = move ? move.z : 0.031 * cos(bar + 0.4);
@@ -715,11 +715,14 @@ export function performer(id, uniforms, { sharedGeometry, roof, role, seat, spot
     rig,
     feet,
     centre,
-    update(beat, energy, accent, look, masterBeat, _distance, hz) {
+    update(beat, energy, accent, look, masterBeat, _distance, hz, mood, roofMood) {
+      const activeMood = roof
+        ? (typeof roofMood === 'object' ? roofMood : typeof mood === 'object' ? mood : undefined)
+        : mood;
       if (seat) pose.seatHeight = 0.724 / mesh.scale.y;
       pose.hz = hz;
-      if (solo) pose.solo = solo(beat, energy);
-      const jump = dancerPose(rig, id, spot ? masterBeat ?? beat : beat, energy, accent, pose);
+      if (solo) pose.solo = activeMood ? solo(beat, energy, activeMood) : solo(beat, energy);
+      const jump = dancerPose(rig, id, spot ? masterBeat ?? beat : beat, energy, accent, pose, activeMood);
       if (spot) mesh.position.y = spot.y + 0.008 + jump;
       const turn = role === 'dj' || role === 'lounge' ? 0.25 : 0;
       mesh.rotation.y = look + (pose.solo?.heading ?? 0)

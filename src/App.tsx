@@ -188,19 +188,32 @@ export const App: React.FC = () => {
 
   // Keep reactive audio telemetry synced for background ASCII, waveform, 3D container & shaders
   useEffect(() => {
+    const activeSetId =
+      radioLive.radioState.channelId === radioLive.channelId
+        ? radioLive.radioState.broadcast.setId
+        : '';
     updateReactiveAudioState({
       isPlaying: transport.isPlaying,
       channelId: radioLive.channelId,
+      setId: activeSetId,
+      isBypassed: dsp.isDspBypassed,
       positionSec: radioLive.livePositionSec,
       durationSec: radioLive.radioState.broadcast.durationSec,
       peaks: radioLive.radioState.peaks,
+      volume: Math.pow(Math.max(0, Math.min(100, dsp.macros.masterGain)) / 100, 1.6),
+      getActiveAudio: transport.getActiveAudio,
     });
   }, [
     transport.isPlaying,
     radioLive.channelId,
+    radioLive.radioState.channelId,
+    radioLive.radioState.broadcast.setId,
+    dsp.isDspBypassed,
+    dsp.macros.masterGain,
     radioLive.livePositionSec,
     radioLive.radioState.broadcast.durationSec,
     radioLive.radioState.peaks,
+    transport.getActiveAudio,
   ]);
 
   const { switchChannelState } = radioLive;
@@ -610,6 +623,7 @@ export const App: React.FC = () => {
             onChannel={selectChannel}
             setId={radioLive.radioState.channelId === radioLive.channelId ? radioLive.radioState.broadcast.setId : ''}
             getActiveAudio={transport.getActiveAudio}
+            getPresence={radioLive.getPresence}
             immersive={vinylActive}
             focused={recordView}
             automatic={automatic}

@@ -47,7 +47,7 @@ export function guestThoughts(group) {
     map.needsUpdate = true;
   }
   return {
-    update(actors, t, lap, elapsed, camera, form) {
+    update(actors, t, lap, elapsed, camera, form, context) {
       sprite.visible = false;
       const cue = thoughtAt(t);
       if (previous !== cue) {
@@ -58,7 +58,7 @@ export function guestThoughts(group) {
       const { start, id, duration } = cue;
       const actor = actors[id];
       if (!actor?.rig && !actor?.anchor) return;
-      const line = lineFor(cue, lap, document.documentElement.lang === 'en');
+      const line = lineFor(cue, lap, document.documentElement.lang === 'en', context);
       if (line !== text) {
         ctx.font = font;
         pixels = Math.min(canvas.width, Math.ceil(ctx.measureText(line).width) + 108);

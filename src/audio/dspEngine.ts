@@ -1,4 +1,4 @@
-import { waitForMediaReady } from './mediaOperations';
+import { waitForMediaReady } from './mediaOperations.ts';
 
 export interface DspMacroState {
   subBass: number;      // 0..100
@@ -749,6 +749,17 @@ class RadioDspEngine {
     }
     // One-sided FFT power, averaged over two channels, corrected for Blackman window loss.
     for (let i = 0; i < 3; i++) out[i] = Math.sqrt(out[i] / 0.3046);
+  }
+
+  public getRawFrequencyBins(): number[] | null {
+    if (!this.analyserNode || !this.isRunning()) return null;
+    this.analyserNode.getByteFrequencyData(this.freqDomainBuf);
+    const bins: number[] = [];
+    const step = Math.max(1, Math.floor(this.freqDomainBuf.length / 32));
+    for (let i = 0; i < 32; i++) {
+      bins.push(this.freqDomainBuf[Math.min(this.freqDomainBuf.length - 1, i * step)] / 255);
+    }
+    return bins;
   }
 
   public getSpectrumAndMeters(isPlaying: boolean): {

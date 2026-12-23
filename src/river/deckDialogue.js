@@ -96,6 +96,33 @@ const dj = [
 ];
 
 const scripts = [pool, floor, bar, dj];
+const lineTags = [
+  pool.map(() => 'neutral'),
+  floor.map((row) =>
+    row[0] === 'Чего улыбаешься?'
+      ? 'drop'
+      : row[0] === 'А если медленнее?'
+        ? 'breakdown'
+        : 'neutral'
+  ),
+  bar.map(() => 'neutral'),
+  dj.map((row) =>
+    row[0] === 'А теперь бас' ||
+    row[0] === 'Проверим сабы' ||
+    row[0] === 'Вот тут хлопаем!' ||
+    row[0] === 'Слышно на носу?' ||
+    row[0] === 'Сейчас будет хаус'
+      ? 'drop'
+      : row[0] === 'Люблю этот брейк' ||
+          row[0] === 'Ловите переход' ||
+          row[0] === 'Сведу на слух' ||
+          row[0] === 'Узнали вступление?' ||
+          row[0] === 'Слышите саксофон?' ||
+          row[0] === 'Готовы петь?'
+        ? 'breakdown'
+        : 'neutral'
+  ),
+];
 const cues = [];
 for (const slot of [0, 1]) {
   const [a, b, start] = meetings[slot];
@@ -104,6 +131,20 @@ for (const slot of [0, 1]) {
 }
 cues.push({ start: 39.34, id: 43, duration: 2.64, slot: 2 },
   { start: 49.77, id: 57, duration: 2.85, slot: 3 });
+
+export function resolveDialogueBucket(context) {
+  if (!context || !context.playing) return 'paused';
+  if (
+    context.phase === 'drop' ||
+    ((context.lowRatio ?? 0) >= 0.94 && (context.bass ?? 0) >= 0.52)
+  ) {
+    return 'drop';
+  }
+  if (context.phase === 'breakdown' || context.phase === 'build') {
+    return 'breakdown';
+  }
+  return 'neutral';
+}
 
 export function thoughtAt(t) {
   if (t < cues[0].start || t > 53) return;
@@ -115,17 +156,89 @@ export function thoughtAt(t) {
 // the conversation selected for this lap, including a late entry on a reply.
 export function dialogue(storage = safeStorage) {
   const current = [];
-  return (cue, lap, english) => {
-    const { slot, reply } = cue;
-    const script = scripts[slot];
-    if (current[slot]?.lap !== lap) {
+  const caches = scripts.map(() => new Map());
+  const lapOrder = [];
+  const lastIndex = [];
+  const cursors = [];
+  function readCursor(slot) {
+    if (cursors[slot] === undefined) {
       const key = 'radiotv_deck_line_' + slot;
       const saved = Number(storage.getItem(key));
-      const index = Number.isInteger(saved) && saved >= 0 && saved < script.length ? saved : 0;
-      current[slot] = { lap, entry: script[index] };
-      storage.setItem(key, String((index + 1) % script.length));
+      const len = scripts[slot].length;
+      cursors[slot] = Number.isInteger(saved) && saved >= 0 && saved < len ? saved : 0;
     }
-    const row = current[slot].entry;
+    return cursors[slot];
+  }
+  function rememberLap(lap) {
+    const existing = lapOrder.indexOf(lap);
+    if (existing !== -1) lapOrder.splice(existing, 1);
+    lapOrder.push(lap);
+    while (lapOrder.length > 32) {
+      const evicted = lapOrder.shift();
+      for (const cache of caches) cache.delete(evicted);
+    }
+  }
+  function pickIndex(slot, bucket, start, exclude) {
+    const tags = lineTags[slot];
+    const len = tags.length;
+    if (bucket === 'drop' || bucket === 'breakdown') {
+      for (let step = 0; step < len; step++) {
+        const idx = (start + step) % len;
+        if (tags[idx] === bucket && idx !== exclude) return idx;
+      }
+    }
+    for (let step = 0; step < len; step++) {
+      const idx = (start + step) % len;
+      if (tags[idx] === 'neutral' && idx !== exclude) return idx;
+    }
+    return start % len;
+  }
+  return (cue, lap, english, context) => {
+    const { slot, reply } = cue;
+    const script = scripts[slot];
+    if (context === undefined) {
+      if (current[slot]?.lap !== lap) {
+        const key = 'radiotv_deck_line_' + slot;
+        const saved = Number(storage.getItem(key));
+        const index = Number.isInteger(saved) && saved >= 0 && saved < script.length ? saved : 0;
+        current[slot] = { lap, entry: script[index] };
+        storage.setItem(key, String((index + 1) % script.length));
+      }
+      const row = current[slot].entry;
+      return row[(english ? row.length / 2 : 0) + (reply ? 1 : 0)];
+    }
+    const bucket = resolveDialogueBucket(context);
+    const cache = caches[slot];
+    let record = cache.get(lap);
+    if (record) {
+      if (!context.playing && record.tag === 'drop') {
+        const index = pickIndex(slot, 'paused', record.index, record.index);
+        record = {
+          entry: script[index],
+          index,
+          tag: lineTags[slot][index],
+          bucket: 'paused',
+        };
+        cache.set(lap, record);
+        lastIndex[slot] = index;
+      }
+    } else {
+      const start = readCursor(slot);
+      const index = pickIndex(slot, bucket, start, lastIndex[slot]);
+      record = {
+        entry: script[index],
+        index,
+        tag: lineTags[slot][index],
+        bucket,
+      };
+      cache.set(lap, record);
+      rememberLap(lap);
+      lastIndex[slot] = index;
+      const nextCursor = (index + 1) % script.length;
+      cursors[slot] = nextCursor;
+      storage.setItem('radiotv_deck_line_' + slot, String(nextCursor));
+    }
+    const row = record.entry;
     return row[(english ? row.length / 2 : 0) + (reply ? 1 : 0)];
   };
 }
