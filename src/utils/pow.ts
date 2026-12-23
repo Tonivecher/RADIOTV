@@ -1,5 +1,3 @@
-import { sha256 } from './sha256';
-
 export async function solvePowChallenge(
   prefix: string, difficulty = 3, signal?: AbortSignal
 ): Promise<{ nonce: string; hash: string; elapsedMs: number }> {
@@ -8,6 +6,11 @@ export async function solvePowChallenge(
   }
   const encoder = new TextEncoder();
   const subtle = globalThis.crypto?.subtle;
+  let fallbackSha256: ((bytes: Uint8Array) => string) | null = null;
+  if (!subtle) {
+    ({ sha256: fallbackSha256 } = await import('./sha256'));
+    signal?.throwIfAborted();
+  }
   const start = performance.now();
   const targetPrefix = '0'.repeat(difficulty);
 
@@ -18,7 +21,7 @@ export async function solvePowChallenge(
     const hash = subtle
       ? Array.from(new Uint8Array(await subtle.digest('SHA-256', bytes)),
           (value) => value.toString(16).padStart(2, '0')).join('')
-      : sha256(bytes);
+      : fallbackSha256!(bytes);
     signal?.throwIfAborted();
     if (hash.startsWith(targetPrefix)) return { nonce, hash, elapsedMs: Math.round(performance.now() - start) };
     if (!subtle && counter % 256 === 255) await new Promise((resolve) => setTimeout(resolve, 0));

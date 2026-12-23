@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { CHANNEL_ORDER } from '../constants/radio';
 import { useI18n } from '../i18n/I18nContext';
 import type { CameraMode, PresenceSnapshot, SceneHandle, SceneInput, SceneOptions } from '../river/scene';
@@ -79,16 +78,6 @@ const signatureForms = [
   [3, 5],
   [4, 2],
 ];
-const caption = {
-  enter: (d: number) => ({ opacity: 0, x: d * 32, y: 7 }),
-  present: {
-    opacity: 1,
-    x: 0,
-    y: 0,
-    transition: { duration: 0.58, delay: 0.12, ease: [0.2, 0.8, 0.2, 1] as const },
-  },
-  leave: (d: number) => ({ opacity: 0, x: -d * 18, y: -4, transition: { duration: 0.21 } }),
-};
 const shapes = {
   ru: ['Узел', 'Восьмёрка', 'Цветок', 'Кольцо', 'Петли', 'Сфера'],
   en: ['Knot', 'Figure eight', 'Flower', 'Ring', 'Loops', 'Sphere'],
@@ -676,19 +665,14 @@ export function DriftStage(p: Props) {
             )}
           </button>
           <div className="drift-caption" aria-live="polite" aria-atomic="true">
-            <AnimatePresence initial={false} mode="popLayout" custom={direction}>
-              <motion.div
-                key={options.reduced ? 'static' : p.channelId}
-                variants={caption}
-                custom={direction}
-                initial="enter"
-                animate="present"
-                exit="leave"
-              >
-                <h1>{channel?.name}</h1>
-                <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
-              </motion.div>
-            </AnimatePresence>
+            <div
+              key={options.reduced ? 'static' : p.channelId}
+              className={options.reduced ? undefined : 'drift-caption__enter'}
+              data-dir={direction}
+            >
+              <h1>{channel?.name}</h1>
+              <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
+            </div>
           </div>
         </section>
         {cuts && !panel && !fallback && (

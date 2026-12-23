@@ -7,7 +7,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { AsciiDotsRenderer } from '../utils/asciiDotsRenderer';
 import { bindBallLightningInteraction } from '../utils/asciiGlobe';
 import { safeStorage } from '../utils/storage';
-import { useSpatialMotion } from './SpatialMotion';
+import { StudioMotionScope, useSpatialMotion } from './SpatialMotion';
 
 export interface BackgroundHandle {
   prepare: () => void;
@@ -35,7 +35,17 @@ const TARGET_FPS_MS = 1000 / 32;
 
 /** Render the native video stream through the live ASCII-dots pipeline. */
 export const EveningBackground = forwardRef<BackgroundHandle, EveningBackgroundProps>(
-  function EveningBackground(
+  function EveningBackground(props, ref) {
+    return (
+      <StudioMotionScope>
+        <EveningBackgroundInner ref={ref} {...props} />
+      </StudioMotionScope>
+    );
+  }
+);
+
+const EveningBackgroundInner = forwardRef<BackgroundHandle, EveningBackgroundProps>(
+  function EveningBackgroundInner(
     {
       channelId,
       portalActive = false,

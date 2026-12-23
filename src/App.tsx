@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MotionConfig } from 'framer-motion';
 import { AtollFlipLogoFlight } from './components/AtollFlipLogoFlight';
 import { PlayerViews, type PlayerView } from './components/PlayerViews';
 import { DriftStage, type StudioTarget } from './components/DriftStage';
@@ -7,12 +6,10 @@ import { BootPreloader } from './components/BootPreloader';
 import { initialSceneLoad, sceneLoad } from './utils/boot';
 import type { ChannelTransition } from './components/ChannelTransitionPortal';
 import type { BackgroundHandle } from './components/EveningBackground';
-import { RadioIcon } from './components/icons/RadioIcons';
-import { SpatialMotionProvider } from './components/SpatialMotion';
+import { MotionEnvironmentProvider } from './components/MotionEnvironment';
 import type { AudioPreset } from './audio/dspEngine';
 import { updateReactiveAudioState } from './audio/reactiveTelemetry';
 import { resolveThemeForChannel } from './constants/ascii';
-import { REACTION_TO_ICON } from './constants/radio';
 import { useAudioTransport } from './hooks/useAudioTransport';
 import { useDspController } from './hooks/useDspController';
 import { useIdleScreensaver } from './hooks/useIdleScreensaver';
@@ -33,6 +30,17 @@ function loadAtollContainer(attempt: number) {
 }
 
 const InitialAtollContainer = makeAtollContainer();
+
+const loadAuthShieldModal = () =>
+  import('./components/AuthShieldModal').then(module => ({ default: module.AuthShieldModal }));
+const loadRecordView = () =>
+  import('./components/RecordView').then(module => ({ default: module.RecordView }));
+const loadChannelTransitionPortal = () =>
+  import('./components/ChannelTransitionPortal').then(module => ({ default: module.ChannelTransitionPortal }));
+
+const LazyAuthShieldModal = React.lazy(loadAuthShieldModal);
+const LazyRecordView = React.lazy(loadRecordView);
+const LazyChannelTransitionPortal = React.lazy(loadChannelTransitionPortal);
 
 let Studio: typeof import('./components/StudioLayer') | undefined;
 let studioDownload: Promise<void> | undefined;
@@ -141,6 +149,28 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!showBootloader) void preloadStudio().catch(() => {});
   }, [showBootloader]);
+  useEffect(() => {
+    if (!studio) return;
+    let cancelled = false;
+    const warm = () => {
+      if (cancelled) return;
+      void loadAuthShieldModal().catch(() => {});
+      void loadRecordView().catch(() => {});
+      void loadChannelTransitionPortal().catch(() => {});
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm);
+      return () => {
+        cancelled = true;
+        window.cancelIdleCallback(id);
+      };
+    }
+    const timer = window.setTimeout(warm, 400);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [studio]);
   useEffect(() => () => { viewRequest.current++; }, []);
 
   useEffect(() => {
@@ -461,11 +491,6 @@ export const App: React.FC = () => {
     radioLive.applyMessage(data.message);
   };
 
-  const renderReactionIcon = useCallback((kind: ReactionKind, size = 16) => {
-    const iconName = REACTION_TO_ICON[kind] || 'react-fire';
-    return <RadioIcon name={iconName} size={size} />;
-  }, []);
-
   const prepareResources = () => {
     backgroundRef.current?.prepare();
     transport.prepareAudio();
@@ -550,16 +575,15 @@ export const App: React.FC = () => {
   );
 
   return (
-    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
-      <SpatialMotionProvider reduced={reducedMotion}>
-        <div
-          className={`spatial-root theme-${theme}`}
-          data-river={!studio || undefined}
-          data-screensaver={vinylActive ? 'true' : undefined}
-          data-view={view}
-          data-vinyl={vinylActive ? 'true' : undefined}
-          data-record-view={recordView || undefined}
-        >
+    <MotionEnvironmentProvider reduced={reducedMotion}>
+      <div
+        className={`spatial-root theme-${theme}`}
+        data-river={!studio || undefined}
+        data-screensaver={vinylActive ? 'true' : undefined}
+        data-view={view}
+        data-vinyl={vinylActive ? 'true' : undefined}
+        data-record-view={recordView || undefined}
+      >
           {needsStudioFilm && ambient && <StudioBoundary resetKey={videoRetry}><ambient.EveningBackground
             ref={backgroundRef}
             channelId={radioLive.channelId}
@@ -627,7 +651,7 @@ export const App: React.FC = () => {
           />
 
           {/* FLIP Logo Flight Overlay from BootPreloader to AmbientHeader StationWordmark */}
-          <AtollFlipLogoFlight flightNonce={flipFlightNonce} />
+          <AtollFlipLogoFlight flightNonce={flipFlightNonce} reducedMotion={reducedMotion} />
 
           {/* Fullscreen Multi-Stage Boot Preloader */}
           {showBootloader && (
@@ -724,7 +748,6 @@ export const App: React.FC = () => {
                   dsp={dsp}
                   radioSession={radioSession}
                   syncView={syncView}
-                  renderReactionIcon={renderReactionIcon}
                   handleDropMoment={handleDropMoment}
                   handleLikeMoment={handleLikeMoment}
                   handleSendMessage={handleSendMessage}
@@ -741,35 +764,50 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {recordView && Studio && (
-            <Studio.RecordView playing={transport.isPlaying}
-              channel={channelsCopy[radioLive.channelId]?.name || radioLive.channelId}
-              volume={dsp.macros.masterGain}
-              onVolume={masterGain => dsp.handleMacroChange({ masterGain })}
-              onToggle={transport.togglePlay}
-              onClose={() => {
-                setRecordView(false);
-                requestAnimationFrame(() => contentRef.current
-                  ?.querySelector<HTMLButtonElement>('.record-expand')?.focus({ preventScroll: true }));
-              }} />
+          {recordView && (
+            <StudioBoundary resetKey={recordView} onError={() => setRecordView(false)}>
+              <React.Suspense fallback={null}>
+                <LazyRecordView playing={transport.isPlaying}
+                  channel={channelsCopy[radioLive.channelId]?.name || radioLive.channelId}
+                  volume={dsp.macros.masterGain}
+                  onVolume={masterGain => dsp.handleMacroChange({ masterGain })}
+                  onToggle={transport.togglePlay}
+                  onClose={() => {
+                    setRecordView(false);
+                    requestAnimationFrame(() => contentRef.current
+                      ?.querySelector<HTMLButtonElement>('.record-expand')?.focus({ preventScroll: true }));
+                  }} />
+              </React.Suspense>
+            </StudioBoundary>
           )}
 
           {/* PoW Shield Callsign Auth Modal */}
-          {visited && Studio && <Studio.AuthShieldModal
-            isOpen={radioSession.authModalOpen}
-            currentSession={radioSession.session}
-            onClose={() => radioSession.setAuthModalOpen(false)}
-            onAuthenticated={handleAuthenticated}
-          />}
+          {radioSession.authModalOpen && (
+            <StudioBoundary resetKey={radioSession.authModalOpen} onError={() => radioSession.setAuthModalOpen(false)}>
+              <React.Suspense fallback={null}>
+                <LazyAuthShieldModal
+                  isOpen={radioSession.authModalOpen}
+                  currentSession={radioSession.session}
+                  onClose={() => radioSession.setAuthModalOpen(false)}
+                  onAuthenticated={handleAuthenticated}
+                />
+              </React.Suspense>
+            </StudioBoundary>
+          )}
 
-          {needsStudioFilm && ambient && <StudioBoundary resetKey={videoRetry} onError={() => setPortalTransition(null)}><ambient.ChannelTransitionPortal
-            transition={portalTransition}
-            onComplete={() => {
-              setPortalTransition(null);
-            }}
-          /></StudioBoundary>}
-        </div>
-      </SpatialMotionProvider>
-    </MotionConfig>
+          {portalTransition && (
+            <StudioBoundary resetKey={videoRetry} onError={() => setPortalTransition(null)}>
+              <React.Suspense fallback={null}>
+                <LazyChannelTransitionPortal
+                  transition={portalTransition}
+                  onComplete={() => {
+                    setPortalTransition(null);
+                  }}
+                />
+              </React.Suspense>
+            </StudioBoundary>
+          )}
+      </div>
+    </MotionEnvironmentProvider>
   );
 };

@@ -278,6 +278,23 @@
 .drift-caption > div {
   display: flow-root;
 }
+.drift-caption__enter {
+  --drift-caption-x: 32px;
+  animation: drift-caption-in 580ms 120ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.drift-caption__enter[data-dir="-1"] {
+  --drift-caption-x: -32px;
+}
+@keyframes drift-caption-in {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--drift-caption-x), 7px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
 .drift-destination h1 {
   color: inherit;
   font: 300 clamp(54px, min(7.7vw, 13.3vh), 170px)/1.04 var(--face);

@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import { useCallback, type ComponentProps } from 'react';
 import { motion } from 'framer-motion';
 import { AmbientHeader } from './AmbientHeader';
 import { ChannelLoungeSection } from './ChannelLoungeSection';
@@ -6,24 +6,22 @@ import { DspEqualizerConsole } from './DspEqualizerConsole';
 import { FloatingMiniDock } from './FloatingMiniDock';
 import { HeroTransportStage } from './HeroTransportStage';
 import { LanguageSwitcher } from './LanguageSwitcher';
-import { LiveBeaconIcon } from './icons/RadioIcons';
+import { LiveBeaconIcon, RadioIcon } from './icons/RadioIcons';
 import { LiveEtherChat } from './LiveEtherChat';
 import { RadioMark } from './RadioMark';
 import { CreatorCredit } from './CreatorCredit';
-import { BackgroundMotionControl, MagneticMark } from './SpatialMotion';
+import { BackgroundMotionControl, MagneticMark, StudioMotionScope } from './SpatialMotion';
 import { StationWordmark } from './StationWordmark';
 import { LinkLadder } from './living/LinkLadder';
 import { SlideLabel } from './living/SlideLabel';
+import { REACTION_TO_ICON } from '../constants/radio';
 import { AtollScrollProvider, useAtollScroll } from '../hooks/useAtollScroll';
 import type { useAudioTransport } from '../hooks/useAudioTransport';
 import type { useDspController } from '../hooks/useDspController';
 import type { useLiveRadioState } from '../hooks/useLiveRadioState';
 import type { useRadioSession } from '../hooks/useRadioSession';
-import type { WaveformMoment } from '../types/radio';
+import type { ReactionKind, WaveformMoment } from '../types/radio';
 import { useI18n } from '../i18n/I18nContext';
-
-export { AuthShieldModal } from './AuthShieldModal';
-export { RecordView } from './RecordView';
 
 interface Props {
   active: boolean;
@@ -38,7 +36,6 @@ interface Props {
   dsp: ReturnType<typeof useDspController>;
   radioSession: ReturnType<typeof useRadioSession>;
   syncView: ComponentProps<typeof HeroTransportStage>['syncView'];
-  renderReactionIcon: ComponentProps<typeof LiveEtherChat>['renderReactionIcon'];
   handleDropMoment: ComponentProps<typeof HeroTransportStage>['onDropMoment'];
   handleLikeMoment: (momentId: WaveformMoment['id']) => Promise<void>;
   handleSendMessage: ComponentProps<typeof LiveEtherChat>['onSendMessage'];
@@ -54,11 +51,15 @@ interface Props {
 
 export function StudioLayer({
   active, showBootloader, bootRevealed, reducedMotion, vinylActive, recordView, canPlayWaves,
-  radioLive, transport, dsp, radioSession, syncView, renderReactionIcon, handleDropMoment,
+  radioLive, transport, dsp, radioSession, syncView, handleDropMoment,
   handleLikeMoment, handleSendMessage, handleReactToMessage, handleDspBypass, handleSelectPreset,
   selectChannel, setVideoControlsHost, onIntro, onFocusRecord, enterWaves,
 }: Props) {
   const { t, channelsCopy } = useI18n();
+  const renderReactionIcon = useCallback((kind: ReactionKind, size = 16) => {
+    const iconName = REACTION_TO_ICON[kind] || 'react-fire';
+    return <RadioIcon name={iconName} size={size} />;
+  }, []);
   const atollScroll = useAtollScroll({
     active,
     locked: showBootloader || radioSession.authModalOpen || vinylActive || recordView,
@@ -67,7 +68,8 @@ export function StudioLayer({
   });
 
   return (
-    <AtollScrollProvider value={atollScroll}>
+    <StudioMotionScope>
+      <AtollScrollProvider value={atollScroll}>
       <div className="studio-layer" hidden={!active}>
         {/* Floating Dynamic Glass Island Navigation Bar */}
         <AmbientHeader>
@@ -247,5 +249,6 @@ export function StudioLayer({
         />
       </div>
     </AtollScrollProvider>
+    </StudioMotionScope>
   );
 }

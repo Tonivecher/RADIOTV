@@ -40,7 +40,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'atoll-three': ['three'],
-          'atoll-motion': ['gsap/ScrollTrigger', 'gsap/SplitText', 'lenis'],
+          'atoll-motion': ['gsap', 'gsap/ScrollTrigger', 'gsap/SplitText', 'lenis'],
         },
       },
     },

@@ -1,10 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useReducedMotion } from 'framer-motion';
 import { useI18n } from '../i18n/I18nContext';
 import { safeStorage } from '../utils/storage';
 import { LanguageSwitcher } from './LanguageSwitcher';
-import { useSpatialMotion } from './SpatialMotion';
+import { useMotionEnvironment } from './MotionEnvironment';
 import { sceneParts, type ResourceState, type SceneLoad } from '../utils/boot';
 import MetroHero, { type FrameLoad } from './ui/scroll-locked-video-hero';
 import '../styles/boot-preloader.css';
@@ -85,10 +84,9 @@ export function BootPreloader({
   const revealed = useRef(false);
   const readyRef = useRef(false);
 
-  const reducedMotion = Boolean(useReducedMotion());
+  const { reducedMotion, prepareSensorPermission } = useMotionEnvironment();
   const still = motion === 'off' || (motion !== 'on' && reducedMotion);
   const { t, locale } = useI18n();
-  const { prepareSensorPermission } = useSpatialMotion();
 
   useEffect(() => {
     let active = true;

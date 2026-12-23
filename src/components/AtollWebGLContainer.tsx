@@ -6,7 +6,7 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { getReactiveAudioState } from '../audio/reactiveTelemetry';
 import type { VinylSource } from '../audio/grooveEnvelope';
 import { leaseWebGLContext } from '../utils/webglLifetime';
-import { useSpatialMotion } from './SpatialMotion';
+import { useMotionEnvironment } from './MotionEnvironment';
 import { createRecordHalo } from './recordHalo';
 import { createVinylScene } from './vinylScene';
 import { createWaveInput, VinylPlayground } from './VinylPlayground';
@@ -156,7 +156,7 @@ export const AtollWebGLContainer: React.FC<AtollWebGLContainerProps> = ({
   onExit,
   active = true,
 }) => {
-  const { motionPaused, reducedMotion } = useSpatialMotion();
+  const { motionPaused, reducedMotion } = useMotionEnvironment();
   const [rendererReady, setRendererReady] = useState<boolean | null>(null);
   const [input] = useState(createWaveInput);
   const available = active && rendererReady === true && !reducedMotion && !motionPaused;
