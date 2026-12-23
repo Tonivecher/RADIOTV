@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CHANNEL_ORDER } from '../constants/radio';
 import { useI18n } from '../i18n/I18nContext';
-<<<<<<< HEAD
 import type {
   CabinProjectionFrame,
   CameraMode,
   LockedCabinTarget,
+  PresenceSnapshot,
   SceneHandle,
   SceneInput,
   SceneOptions,
 } from '../river/scene';
-=======
-import type { CameraMode, PresenceSnapshot, SceneHandle, SceneInput, SceneOptions } from '../river/scene';
->>>>>>> main
 import type { VinylSource } from '../audio/grooveEnvelope';
 import { localizeSetCode } from '../i18n/translations';
 import { formatTimecode } from '../utils/pow';
