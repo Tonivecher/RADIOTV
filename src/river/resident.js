@@ -113,7 +113,7 @@ export function resident(light, initial, signal, invalidate, assets = residentAs
         uniforms.eye.value.set(eyeZ - mesh.position.z, eyeY - mesh.position.y, mesh.position.x - eyeX);
       const range = uniforms.eye.value.length();
       for (const g of geometry) g.setDrawRange(0, range > 13 ? g.userData.distant : Infinity);
-      motion.update(time, beat, energy, uniforms.clock.value);
+      motion.update(time, beat, energy, uniforms.clock.value, radio.music);
       if (hands) {
         simple.visible = range > 13;
         hands.mesh.visible = !simple.visible;

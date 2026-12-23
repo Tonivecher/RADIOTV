@@ -961,7 +961,7 @@ export function deckParty(parent, light, invalidate) {
           shadows.cast(who, null, y);
           continue;
         }
-        spots[i].rally = crowdResponse(cue, spots[i]);
+        spots[i].rally = crowdResponse(cue, spots[i], radio.music);
         if (meeting) {
           who.mesh.position.x = x;
           who.mesh.position.z = z;

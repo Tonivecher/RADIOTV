@@ -255,6 +255,7 @@ export function startScene(host, bars, initial, clocks, actions) {
       } else radio.bass = radio.mid = radio.top = 0;
       const previousBeat = radio.beat ?? 0;
       radio.beat = danceClock(delta, envelope, radio.playing ? radio.getActiveAudio() : null);
+      radio.music = danceClock.music;
       if (delta > 0) radio.beatHz = (radio.beat - previousBeat) / delta;
       if (!ui.stopped && quality.sample(interval)) rail.resize(quality.current);
     }
