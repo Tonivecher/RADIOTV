@@ -311,7 +311,7 @@ export function consoleMesh(shared, motion) {
       lit: { value: lit },
       beat: { value: 0 },
       bands: { value: new T.Vector3() },
-      active: { value: 0 },
+      deckActive: { value: 0 },
       trackPos: { value: 0 },
       trackSpin: { value: 0 },
       meters: { value: meters },
@@ -324,7 +324,7 @@ export function consoleMesh(shared, motion) {
       uniform sampler2D ink, waveTex;
       uniform vec4 lit, meters;
       uniform vec2 master;
-      uniform float beat, active, trackPos, trackSpin;
+      uniform float beat, deckActive, trackPos, trackSpin;
       void main(){
         vec3 c=lightPart(paint,normalV,clamp(spec,0.,1.));
         float boost=.74+.25*energy+.22*pow(max(0.,cos(beat*6.2832)),5.);
@@ -336,26 +336,26 @@ export function consoleMesh(shared, motion) {
           vec3 waveCol=w.r*vec3(1.,.45,.14)+w.g*vec3(.98,.78,.28)+w.b*vec3(.16,.82,1.);
           waveCol/=max(.35,w.r+w.g+w.b);
           vec3 bg=vec3(.018,.036,.062)+vec3(.012,.026,.04)*step(.92,fract(uv.x*16.));
-          c=bg+waveCol*step(abs(uv.y-.49),.012+.36*envH)*active*(.55+.55*envH);
-          c+=vec3(.92,.36,.09)*step(abs(uv.x-.43),.005)*(.22+.78*active);
-          c+=vec3(.85,.9,1.)*.48*w.a*step(.78,uv.y)*active;
-          c+=vec3(.14,.74,.95)*(.18+.55*active)*step(uv.y,.067)*step(uv.x,trackPos);
+          c=bg+waveCol*step(abs(uv.y-.49),.012+.36*envH)*deckActive*(.55+.55*envH);
+          c+=vec3(.92,.36,.09)*step(abs(uv.x-.43),.005)*(.22+.78*deckActive);
+          c+=vec3(.85,.9,1.)*.48*w.a*step(.78,uv.y)*deckActive;
+          c+=vec3(.14,.74,.95)*(.18+.55*deckActive)*step(uv.y,.067)*step(uv.x,trackPos);
         } else if(spec< -4.5) {
           float power=spec< -6.5?lit.w:spec< -5.5?(point.x<0.?lit.x:lit.z):lit.y;
           c=paint*(.48+.92*power);
         } else if(spec< -3.5) {
           vec2 d=point.xz-vec2(sign(point.x)*.413,.397);
           float angle=atan(d.x,d.y)-trackSpin;
-          c=vec3(.016,.036,.055)+vec3(.99,.74,.36)*step(.984,cos(angle))*step(.021,length(d))*(.25+.75*active);
-          c+=vec3(.22,.75,.9)*step(abs(length(d)-.019),.002)*mix(.22,boost,active);
+          c=vec3(.016,.036,.055)+vec3(.99,.74,.36)*step(.984,cos(angle))*step(.021,length(d))*(.25+.75*deckActive);
+          c+=vec3(.22,.75,.9)*step(abs(length(d)-.019),.002)*mix(.22,boost,deckActive);
         } else if(spec< -2.5) {
           float chIdx=clamp(floor((point.x+.164)/.082),0.,3.);
           float chLevel=chIdx<.5?meters.x:chIdx<1.5?meters.y:chIdx<2.5?meters.z:meters.w;
           float mLevel=point.x<0.?master.x:master.y;
           float h=x<.155?(point.z-.404)/.155:(point.z-.483)/.113;
           float level=x<.155?chLevel:mLevel;
-          c=(h>.87?vec3(1.,.19,.07):h>.68?vec3(1.,.69,.13):vec3(.27,1.,.61))*mix(.04,.12+.92*step(h,level),active);
-        } else if(spec< -1.5) c=paint*mix(.42,boost,active);
+          c=(h>.87?vec3(1.,.19,.07):h>.68?vec3(1.,.69,.13):vec3(.27,1.,.61))*mix(.04,.12+.92*step(h,level),deckActive);
+        } else if(spec< -1.5) c=paint*mix(.42,boost,deckActive);
         else if(spec<-.5 && normalV.y>.8){
           vec4 text=texture2D(ink,vec2(.5-point.x/1.28,(point.z-.16)/.64));
           c=mix(c,text.rgb,.86*text.a);
@@ -400,7 +400,7 @@ export function consoleMesh(shared, motion) {
       const playing = Boolean(radio.playing || music?.playing);
       activeVal += ((playing ? 1 : 0) - activeVal) * (1 - Math.exp(-dt * (playing ? 12 : 8)));
       if (!playing && activeVal < 0.002) activeVal = 0;
-      material.uniforms.active.value = activeVal;
+      material.uniforms.deckActive.value = activeVal;
 
       if (playing && music?.progress !== undefined) {
         material.uniforms.trackPos.value = T.MathUtils.clamp(music.progress, 0, 1);

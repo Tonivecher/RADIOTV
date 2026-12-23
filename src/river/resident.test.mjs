@@ -322,7 +322,7 @@ test('djConsole meters reflect live bands when playing and drop to standby when 
   const clock = { value: 1 };
   const artist = resident({ time: clock, night: { value: 0.4 } }, scan(), new AbortController().signal, null, null);
   const mixer = artist.mesh.getObjectByName('Two players and four channel mixer');
-  const { meters, master, active, waveTex, trackSpin } = mixer.material.uniforms;
+  const { meters, master, deckActive, waveTex, trackSpin } = mixer.material.uniforms;
   const trackData = new Uint8Array(25 * 4 * 3);
   for (let i = 0; i < 100; i++) {
     trackData[i * 3] = 220;
@@ -353,7 +353,7 @@ test('djConsole meters reflect live bands when playing and drop to standby when 
     clock.value += 1 / 60;
     artist.update(clock.value, playingRadio, 0.75, -1, 0, 1.7);
   }
-  assert(active.value > 0.95);
+  assert(deckActive.value > 0.95);
   assert(meters.value.y > 0.3 && meters.value.z > 0.3);
   assert(master.value.x > 0.4 && master.value.y > 0.4);
   assert(waveTex.value.image.data.some((v) => v > 0));
@@ -365,7 +365,7 @@ test('djConsole meters reflect live bands when playing and drop to standby when 
     clock.value += 1 / 60;
     artist.update(clock.value, pausedRadio, 0, -1, 0, 1.7);
   }
-  assert(active.value < 0.05);
+  assert(deckActive.value < 0.05);
   assert(meters.value.x < 0.05 && meters.value.y < 0.05 && meters.value.z < 0.05 && meters.value.w < 0.05);
   assert(master.value.x < 0.05 && master.value.y < 0.05);
   const spinPaused = trackSpin.value;
