@@ -62,11 +62,19 @@ export const setTime = (t) => euclideanModulo(t - 48, 16);
 
 // Each row hears the cue a little later. Keep the last cheers alive as
 // the camera pulls back, even when the next mixing phrase has started.
-export function crowdResponse(cue, guest) {
+export function crowdResponse(cue, guest, music) {
   if (guest.role !== 'dance' || guest.index % 4 === 2) return 0;
   const delay = 0.13 * (-guest.x - 18) + 0.34 * sin(guest.phase);
-  const t = euclideanModulo(cue - delay - 9.02, 16);
   const hold = 3.04 + (guest.index % 5) * 0.87;
+  if (music?.playing && music.confidence > 0) {
+    if (music.phase === 'breakdown' || music.phase === 'build') return 0;
+    if (!Number.isFinite(music.dropAge) || music.dropAge >= 7) return 0;
+    const u = music.dropAge - delay;
+    if (u <= 0) return 0;
+    const energyScale = 0.7 + 0.3 * clamp(music.energy ?? 0, 0, 1);
+    return sweep(u, 0, 0.75) * (1 - sweep(u, hold, hold + 1.53)) * energyScale;
+  }
+  const t = euclideanModulo(cue - delay - 9.02, 16);
   return sweep(t, 0, 0.86) * (1 - sweep(t, hold, hold + 1.53));
 }
 
@@ -288,21 +296,7 @@ function handPlan(side, track, controls, pose) {
     lateral.crossVectors(facing, forward);
     pose[index].makeBasis(lateral, facing, forward).setPosition(from);
   }
-  arm.move = (t, beat, head) => {
-    let j = 0;
-    while (j < track.length && t > track[j][1]) j++;
-    const next = track[j % track.length],
-      prev = track[(j + track.length - 1) % track.length];
-    const end = prev[1] - (j === 0 ? 16 : 0),
-      begin = next[0] + (j === track.length ? 16 : 0);
-    const blend = sweep(t, end, begin);
-    target(next[2], b, beat, head);
-    if (blend < 1) target(prev[2], a, beat, head);
-    else {
-      a.p.copy(b.p);
-      a.q.copy(b.q);
-      a.kind = b.kind;
-    }
+  function solve(blend, actionId, beat) {
     wrist.lerpVectors(a.p, b.p, blend);
     const arch = 4 * blend * (1 - blend);
     const salute = a.kind === 'point' || b.kind === 'point' || a.kind === 'open' || b.kind === 'open';
@@ -343,10 +337,92 @@ function handPlan(side, track, controls, pose) {
     }
     pose[start + 2].makeRotationFromQuaternion(b.q).setPosition(wrist);
     fingersAt(a.kind, b.kind, blend, wrist, b.q, true);
-    arm.action = blend === 1 ? next[2] : null;
+    arm.action = blend === 1 ? actionId : null;
+  }
+  arm.move = (t, beat, head) => {
+    let j = 0;
+    while (j < track.length && t > track[j][1]) j++;
+    const next = track[j % track.length],
+      prev = track[(j + track.length - 1) % track.length];
+    const end = prev[1] - (j === 0 ? 16 : 0),
+      begin = next[0] + (j === track.length ? 16 : 0);
+    const blend = sweep(t, end, begin);
+    target(next[2], b, beat, head);
+    if (blend < 1) target(prev[2], a, beat, head);
+    else {
+      a.p.copy(b.p);
+      a.q.copy(b.q);
+      a.kind = b.kind;
+    }
+    solve(blend, next[2], beat);
+  };
+  let fromId = null,
+    toId = null,
+    transferAge = 0,
+    transferDur = 0.5,
+    useSnap = false,
+    snapKind = null,
+    lastKind = null,
+    initialized = false;
+  const snapP = new Vector3(),
+    snapQ = new Quaternion(),
+    lastWrist = new Vector3(),
+    lastQ = new Quaternion();
+  arm.resetLive = () => {
+    initialized = false;
+    fromId = toId = null;
+    transferAge = 0;
+    useSnap = false;
+  };
+  arm.moveLive = (desiredId, beat, head, dt) => {
+    target(desiredId, b, beat, head);
+    if (!initialized) {
+      fromId = toId = desiredId;
+      transferAge = transferDur = 0.5;
+      useSnap = false;
+      initialized = true;
+    } else if (desiredId !== toId) {
+      snapP.copy(lastWrist);
+      snapQ.copy(lastQ);
+      snapKind = lastKind ?? b.kind;
+      useSnap = true;
+      const dist = snapP.distanceTo(b.p);
+      const salute = snapKind === 'point' || b.kind === 'point' || snapKind === 'open' || b.kind === 'open';
+      transferDur = clamp(salute ? 0.56 + dist * 0.12 : 0.42 + dist * 0.28, 0.42, 0.62);
+      transferAge = 0;
+      fromId = toId;
+      toId = desiredId;
+    }
+    transferAge = Math.min(transferDur, transferAge + dt);
+    const blend = transferDur > 0 ? sweep(transferAge / transferDur, 0, 1) : 1;
+    if (blend < 1) {
+      if (useSnap) {
+        a.p.copy(snapP);
+        a.q.copy(snapQ);
+        a.kind = snapKind;
+      } else {
+        target(fromId, a, beat, head);
+      }
+    } else {
+      a.p.copy(b.p);
+      a.q.copy(b.q);
+      a.kind = b.kind;
+      useSnap = false;
+    }
+    solve(blend, toId, beat);
+    lastWrist.copy(wrist);
+    lastQ.copy(b.q);
+    lastKind = blend >= 0.5 ? b.kind : a.kind;
   };
   return arm;
 }
+
+const breakdownL = [0, 1, 2];
+const breakdownR = ['ear', 8, 7];
+const buildL = [5, 2, 3];
+const buildR = [9, 10, 13];
+const grooveL = [2, 1, 5, 0, 14, 3];
+const grooveR = ['ear', 8, 9, 11, 7, 13, 10];
 
 export function performance(poses, desk) {
   const controls = makeControls();
@@ -355,43 +431,294 @@ export function performance(poses, desk) {
     angles = new Euler(),
     head = new Vector3(),
     hips = new Vector3();
+  const liveCtrl = controls.map(() => ({ angle: 0, dx: 0, dz: 0, dy: 0 }));
+  let wasLive = false,
+    lastClock = null,
+    dropVariant = 0,
+    lastPhase = 'groove',
+    smoothHype = 0,
+    smoothListen = 0,
+    smoothLook = 0,
+    smoothWheel = 0,
+    smoothHeadYaw = 0;
   const state = { controls, hands, poses, desk, head, update };
-  function update(time, beat, energy, clock) {
-    const t = setTime(time),
-      swing = sin(PI * beat * 0.5),
+
+  function liveControlPose(dt, phase, beat, energy, dropAge, timeToDrop, leftId, rightId) {
+    const downbeat = cos(2 * PI * beat);
+    const wave = sin(beat * PI * 0.25);
+    const slow = sin(beat * PI * 0.125);
+    const preDrop = phase === 'build' && timeToDrop != null && timeToDrop < 0.75;
+    const dropSnap = phase === 'drop' && dropAge < 0.45;
+    const knobK = 1 - Math.exp(-dt * 7);
+    const faderK = 1 - Math.exp(-dt * 9);
+    const pressK = 1 - Math.exp(-dt * 22);
+
+    for (let i = 0; i < controls.length; i++) {
+      const c = controls[i];
+      const s = liveCtrl[i];
+      let ta = s.angle,
+        tdx = 0,
+        tdz = s.dz,
+        tdy = 0;
+      let k = knobK;
+
+      switch (i) {
+        case 0: // left LOW
+          ta = phase === 'breakdown' ? -0.64 : phase === 'build' ? 0.12 + 0.32 * energy : phase === 'drop' ? 0.56 : 0.38 * wave;
+          break;
+        case 1: // left COLOR filter
+          ta =
+            phase === 'breakdown'
+              ? 0.75 * wave
+              : phase === 'build'
+                ? -0.45 + 1.05 * clamp(1 - (timeToDrop ?? 1.5) / 2, 0, 1)
+                : phase === 'drop'
+                  ? 0
+                  : 0.5 * wave;
+          break;
+        case 2: // left level fader
+          k = faderK;
+          tdz = phase === 'breakdown' ? 0.014 : phase === 'build' ? -0.02 : phase === 'drop' ? -0.018 : 0.012 * slow;
+          break;
+        case 3: // left CUE
+          k = pressK;
+          tdy = leftId === 3 && downbeat > 0.25 ? -0.004 : 0;
+          break;
+        case 5: // left jog
+          ta = leftId === 5 ? 0.55 * sin(beat * PI * 0.5) : 0;
+          break;
+        case 7: // right LOW
+          ta = phase === 'breakdown' ? -0.6 : phase === 'build' ? 0.1 + 0.3 * energy : phase === 'drop' ? 0.5 : 0.3 * sin(beat * PI * 0.25 + 1.2);
+          break;
+        case 8: // right COLOR filter
+          ta =
+            phase === 'breakdown'
+              ? -0.25 + 0.75 * wave
+              : phase === 'build'
+                ? -0.35 + 0.9 * clamp(1 - (timeToDrop ?? 1.5) / 2, 0, 1)
+                : phase === 'drop'
+                  ? 0
+                  : 0.45 * sin(beat * PI * 0.25 + 0.9);
+          break;
+        case 9: // right level fader
+          k = faderK;
+          tdz = phase === 'breakdown' ? 0.016 : phase === 'build' ? -0.018 : phase === 'drop' ? -0.02 : 0.01 * cos(beat * PI * 0.125);
+          break;
+        case 10: // right CUE
+          k = pressK;
+          tdy = rightId === 10 && downbeat > 0.25 ? -0.004 : 0;
+          break;
+        case 11: // right PLAY
+          k = pressK;
+          tdy =
+            rightId === 11 && ((dropSnap && (dropAge < 0.28 || downbeat > -0.1)) || (phase === 'groove' && downbeat > 0.35))
+              ? -0.004
+              : 0;
+          break;
+        case 13: // right pad
+          k = pressK;
+          tdy =
+            rightId === 13 && ((dropSnap && (dropAge < 0.28 || downbeat > -0.1)) || (phase === 'groove' && downbeat > 0.3))
+              ? -0.004
+              : 0;
+          break;
+        case 14: // crossfader
+          k = faderK;
+          tdx = preDrop ? 0.036 : dropSnap ? -0.036 * (downbeat > -0.2 ? 1 : 0.4) : 0.032 * slow;
+          break;
+        default:
+          tdx = 0;
+          tdz = 0;
+          tdy = 0;
+          break;
+      }
+
+      s.angle += (ta - s.angle) * k;
+      s.dx += (tdx - s.dx) * k;
+      s.dz += (tdz - s.dz) * k;
+      s.dy += (tdy - s.dy) * k;
+      if (i !== 14) s.dx = 0;
+      if (i !== 2 && i !== 9) s.dz = 0;
+      if (i !== 3 && i !== 10 && i !== 11 && i !== 13) s.dy = 0;
+
+      const x = c.x + s.dx;
+      const y = surface + s.dy;
+      const z = c.z + s.dz;
+      c.angle = s.angle;
+      c.press = clamp((surface - y) / 0.004, 0, 1);
+      c.position.set(x, y + c.top, z);
+      desk[c.joint].makeRotationY(s.angle).setPosition(x, y, z);
+    }
+  }
+
+  function update(time, beat, energy, clock, music) {
+    const live = Boolean(music?.playing && music.confidence > 0);
+    if (!live) {
+      if (wasLive) {
+        wasLive = false;
+        lastClock = null;
+        for (const hand of hands) hand.resetLive();
+      }
+      const t = setTime(time),
+        swing = sin(PI * beat * 0.5),
+        nod = cos(2 * PI * beat - 0.48);
+      controlPose(controls, desk, t);
+      const hype = pulse(t, 8.12, 11.77, 0.86);
+      const listen = pulse(t, 0.05, 2.08, 0.38);
+      const look = pulse(t, 1.58, 3.42, 0.58) + pulse(t, 6.48, 7.59, 0.48) + hype;
+      const drive = 0.64 + 0.36 * energy;
+      const weight = sin(PI * beat * 0.5 + 0.32);
+      const breath = sin(clock * 1.71 + 0.3 * sin(clock * 0.57));
+      const wheelReach = pulse(t, 5.13, 7.77, 0.59);
+      const load = 0.5 + 0.5 * cos(2 * PI * beat + 0.24);
+      hips.set(0.029 * weight - 0.024 * wheelReach,
+        0.969 - drive * (0.017 * load + 0.009 * (1 - weight * weight)) + 0.008 * hype,
+        -0.011 - 0.009 * load * drive);
+      rotation.setFromEuler(angles.set(0.018, -0.059 * weight, -0.031 * weight, 'YXZ'));
+      poses[3].makeRotationFromQuaternion(rotation).setPosition(hips);
+      const lean = 0.129 + 0.028 * swing - 0.139 * look + 0.011 * breath + 0.024 * wheelReach;
+      const twist = 0.105 * swing + 0.105 * listen - 0.115 * hype - 0.089 * wheelReach;
+      rotation.setFromEuler(angles.set(lean, twist, 0.034 * cos(PI * 0.5 * beat + 0.75), 'YXZ'));
+      poses[1].makeRotationFromQuaternion(rotation).setPosition(hips);
+      head.set(0, 0.714, 0.032).applyMatrix4(poses[1]);
+      const pitch = 0.354 - 0.365 * look + 0.058 * drive * cos(PI * beat - 0.37) + 0.029 * nod + 0.01 * breath;
+      const yaw = 0.125 * sin(PI * t * 0.5) + 0.39 * pulse(t, 1.49, 3.9, 0.86) - 0.24 * hype
+        - 0.29 * pulse(t, 4.93, 7.47, 0.56) + 0.23 * pulse(t, 7.12, 8.32, 0.44);
+      rotation.setFromEuler(angles.set(pitch, yaw, 0.055 * swing - 0.13 * listen, 'YXZ'));
+      poses[2].makeRotationFromQuaternion(rotation).setPosition(head);
+      for (const hand of hands) {
+        hand.root
+          .set(hand.side * 0.188, 0.5 + 0.013 * cos(beat * PI + 0.6 * hand.side), 0.004)
+          .applyMatrix4(poses[1]);
+        hand.move(t, beat, poses[2]);
+      }
+      state.hype = hype;
+      state.smile = 0.24 + 0.69 * look;
+      state.blink = pulse(euclideanModulo(clock + 0.36 * sin(clock * 0.47), 4.15), 1.83, 2.04, 0.094);
+      return;
+    }
+
+    let dt = 1 / 60;
+    if (!wasLive) {
+      wasLive = true;
+      lastClock = clock;
+      for (let i = 0; i < controls.length; i++) {
+        const c = controls[i];
+        liveCtrl[i].angle = c.angle || 0;
+        liveCtrl[i].dx = c.position.x - c.x;
+        liveCtrl[i].dz = c.position.z - c.z;
+        liveCtrl[i].dy = c.position.y - c.top - surface;
+      }
+      for (const hand of hands) hand.resetLive();
+      smoothHype = state.hype ?? 0;
+      smoothListen = 0;
+      smoothLook = 0;
+      smoothWheel = 0;
+      smoothHeadYaw = 0;
+    } else if (lastClock !== null) {
+      const rawDt = clock - lastClock;
+      dt = rawDt > 0 ? Math.min(rawDt, 0.1) : 0;
+      lastClock = clock;
+    }
+
+    const phase = music.phase ?? 'groove';
+    const dropAge = Number.isFinite(music.dropAge) ? music.dropAge : Infinity;
+    const timeToDrop = music.timeToDrop ?? null;
+    if (phase === 'drop' && lastPhase !== 'drop') dropVariant++;
+    lastPhase = phase;
+
+    let leftId, rightId;
+    if (phase === 'breakdown') {
+      const idx = euclideanModulo(Math.floor(beat / 4), breakdownL.length);
+      leftId = breakdownL[idx];
+      rightId = breakdownR[idx];
+    } else if (phase === 'build') {
+      if (timeToDrop !== null && timeToDrop < 0.75) {
+        leftId = dropVariant % 2 === 0 ? 14 : 2;
+        rightId = dropVariant % 2 === 0 ? 11 : 13;
+      } else {
+        const idx = euclideanModulo(Math.floor(beat / 2), buildL.length);
+        leftId = buildL[idx];
+        rightId = buildR[idx];
+      }
+    } else if (phase === 'drop') {
+      if (dropAge < 0.45) {
+        leftId = dropVariant % 2 === 0 ? 14 : 2;
+        rightId = dropVariant % 2 === 0 ? 11 : 13;
+      } else if (dropAge < 2.8) {
+        rightId = 'raise';
+        leftId = dropAge >= 0.75 && dropAge < 2.2 ? 'point' : dropAge < 0.75 ? 2 : 1;
+      } else {
+        leftId = dropAge < 3.2 ? 2 : 1;
+        rightId = dropAge < 3.2 ? 9 : 8;
+      }
+    } else {
+      leftId = grooveL[euclideanModulo(Math.floor(beat / 4), grooveL.length)];
+      rightId = grooveR[euclideanModulo(Math.floor((beat + 2) / 4), grooveR.length)];
+    }
+
+    const targetHype = phase === 'drop' && dropAge >= 0.45 && dropAge < 2.8 ? 1 : 0;
+    const targetListen = rightId === 'ear' ? 1 : phase === 'breakdown' ? 0.55 : 0;
+    const targetLook =
+      phase === 'drop' && dropAge >= 0.45 && dropAge < 2.8
+        ? 1
+        : phase === 'build'
+          ? 0.45
+          : phase === 'breakdown'
+            ? 0.1
+            : 0.25;
+    const targetWheel = leftId === 5 ? (rightId === 'ear' ? 0.25 : 0.85) : 0;
+    const targetYaw =
+      phase === 'drop' && dropAge >= 0.45 && dropAge < 2.8
+        ? -0.2
+        : rightId === 'ear'
+          ? 0.08
+          : leftId === 5
+            ? -0.2
+            : 0.12 * sin(beat * PI * 0.25);
+
+    const postK = 1 - Math.exp(-dt * 5.2);
+    smoothHype += (targetHype - smoothHype) * postK;
+    smoothListen += (targetListen - smoothListen) * postK;
+    smoothLook += (targetLook - smoothLook) * postK;
+    smoothWheel += (targetWheel - smoothWheel) * postK;
+    smoothHeadYaw += (targetYaw - smoothHeadYaw) * postK;
+
+    liveControlPose(dt, phase, beat, energy, dropAge, timeToDrop, hands[0].action, hands[1].action);
+
+    const swing = sin(PI * beat * 0.5),
       nod = cos(2 * PI * beat - 0.48);
-    controlPose(controls, desk, t);
-    const hype = pulse(t, 8.12, 11.77, 0.86);
-    const listen = pulse(t, 0.05, 2.08, 0.38);
-    const look = pulse(t, 1.58, 3.42, 0.58) + pulse(t, 6.48, 7.59, 0.48) + hype;
-    const drive = 0.64 + 0.36 * energy;
+    const liveEnergy = clamp(music.energy ?? energy, 0, 1);
+    const calm = phase === 'breakdown' ? 0.45 : phase === 'build' ? 0.8 : 1;
+    const drive = (0.48 + 0.52 * liveEnergy) * calm;
     const weight = sin(PI * beat * 0.5 + 0.32);
     const breath = sin(clock * 1.71 + 0.3 * sin(clock * 0.57));
-    const wheelReach = pulse(t, 5.13, 7.77, 0.59);
     const load = 0.5 + 0.5 * cos(2 * PI * beat + 0.24);
-    hips.set(0.029 * weight - 0.024 * wheelReach,
-      0.969 - drive * (0.017 * load + 0.009 * (1 - weight * weight)) + 0.008 * hype,
-      -0.011 - 0.009 * load * drive);
-    rotation.setFromEuler(angles.set(0.018, -0.059 * weight, -0.031 * weight, 'YXZ'));
+    hips.set(0.025 * weight * calm - 0.02 * smoothWheel,
+      0.969 - drive * (0.015 * load + 0.008 * (1 - weight * weight)) + 0.008 * smoothHype,
+      -0.011 - 0.008 * load * drive);
+    rotation.setFromEuler(angles.set(0.018, -0.052 * weight * calm, -0.026 * weight * calm, 'YXZ'));
     poses[3].makeRotationFromQuaternion(rotation).setPosition(hips);
-    const lean = 0.129 + 0.028 * swing - 0.139 * look + 0.011 * breath + 0.024 * wheelReach;
-    const twist = 0.105 * swing + 0.105 * listen - 0.115 * hype - 0.089 * wheelReach;
-    rotation.setFromEuler(angles.set(lean, twist, 0.034 * cos(PI * 0.5 * beat + 0.75), 'YXZ'));
+    const lean = 0.125 + 0.024 * swing * calm - 0.125 * smoothLook + 0.011 * breath + 0.02 * smoothWheel;
+    const twist = 0.088 * swing * calm + 0.092 * smoothListen - 0.1 * smoothHype - 0.075 * smoothWheel;
+    rotation.setFromEuler(angles.set(lean, twist, 0.028 * cos(PI * 0.5 * beat + 0.75) * calm, 'YXZ'));
     poses[1].makeRotationFromQuaternion(rotation).setPosition(hips);
     head.set(0, 0.714, 0.032).applyMatrix4(poses[1]);
-    const pitch = 0.354 - 0.365 * look + 0.058 * drive * cos(PI * beat - 0.37) + 0.029 * nod + 0.01 * breath;
-    const yaw = 0.125 * sin(PI * t * 0.5) + 0.39 * pulse(t, 1.49, 3.9, 0.86) - 0.24 * hype
-      - 0.29 * pulse(t, 4.93, 7.47, 0.56) + 0.23 * pulse(t, 7.12, 8.32, 0.44);
-    rotation.setFromEuler(angles.set(pitch, yaw, 0.055 * swing - 0.13 * listen, 'YXZ'));
+    const pitch = 0.34 - 0.32 * smoothLook + 0.055 * drive * cos(PI * beat - 0.37) + 0.026 * nod * calm + 0.01 * breath;
+    rotation.setFromEuler(angles.set(pitch, smoothHeadYaw, 0.048 * swing * calm - 0.11 * smoothListen, 'YXZ'));
     poses[2].makeRotationFromQuaternion(rotation).setPosition(head);
-    for (const hand of hands) {
-      hand.root
-        .set(hand.side * 0.188, 0.5 + 0.013 * cos(beat * PI + 0.6 * hand.side), 0.004)
-        .applyMatrix4(poses[1]);
-      hand.move(t, beat, poses[2]);
-    }
-    state.hype = hype;
-    state.smile = 0.24 + 0.69 * look;
+
+    hands[0].root
+      .set(hands[0].side * 0.188, 0.5 + 0.012 * cos(beat * PI + 0.6 * hands[0].side) * calm, 0.004)
+      .applyMatrix4(poses[1]);
+    hands[0].moveLive(leftId, beat, poses[2], dt);
+    hands[1].root
+      .set(hands[1].side * 0.188, 0.5 + 0.012 * cos(beat * PI + 0.6 * hands[1].side) * calm, 0.004)
+      .applyMatrix4(poses[1]);
+    hands[1].moveLive(rightId, beat, poses[2], dt);
+
+    state.hype = smoothHype;
+    state.smile = 0.22 + 0.68 * smoothLook;
     state.blink = pulse(euclideanModulo(clock + 0.36 * sin(clock * 0.47), 4.15), 1.83, 2.04, 0.094);
   }
   return state;

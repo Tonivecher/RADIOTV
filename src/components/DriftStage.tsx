@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { CHANNEL_ORDER } from '../constants/radio';
 import { useI18n } from '../i18n/I18nContext';
+<<<<<<< HEAD
 import type {
   CabinProjectionFrame,
   CameraMode,
@@ -10,6 +10,9 @@ import type {
   SceneInput,
   SceneOptions,
 } from '../river/scene';
+=======
+import type { CameraMode, PresenceSnapshot, SceneHandle, SceneInput, SceneOptions } from '../river/scene';
+>>>>>>> main
 import type { VinylSource } from '../audio/grooveEnvelope';
 import { localizeSetCode } from '../i18n/translations';
 import { formatTimecode } from '../utils/pow';
@@ -87,16 +90,6 @@ const signatureForms = [
   [3, 5],
   [4, 2],
 ];
-const caption = {
-  enter: (d: number) => ({ opacity: 0, x: d * 32, y: 7 }),
-  present: {
-    opacity: 1,
-    x: 0,
-    y: 0,
-    transition: { duration: 0.58, delay: 0.12, ease: [0.2, 0.8, 0.2, 1] as const },
-  },
-  leave: (d: number) => ({ opacity: 0, x: -d * 18, y: -4, transition: { duration: 0.21 } }),
-};
 const shapes = {
   ru: ['Узел', 'Восьмёрка', 'Цветок', 'Кольцо', 'Петли', 'Сфера'],
   en: ['Knot', 'Figure eight', 'Flower', 'Ring', 'Loops', 'Sphere'],
@@ -214,6 +207,7 @@ interface Props extends VinylSource {
   onSync: () => void;
   onStudio: (target: StudioTarget) => void;
   onIntro: () => void;
+  getPresence?: () => PresenceSnapshot;
 }
 const defaultShape = { zoom: 1, texture: 0.8, auto: true, form: 0, showForm: true };
 const switches = ['auto', 'showForm', 'spectrum', 'skyPaused', 'stopped', 'reduced'] as const;
@@ -285,11 +279,12 @@ export function DriftStage(p: Props) {
       reduced: p.reducedMotion || settings.reduced,
       ch,
       getActiveAudio: p.getActiveAudio,
+      getPresence: p.getPresence,
       channelId: p.channelId,
       setId: p.setId,
       playing: p.playing,
     }),
-    [settings, clean, lockedCabin, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.channelId, p.setId, p.playing]
+    [settings, clean, lockedCabin, p.preparing, p.reducedMotion, ch, p.getActiveAudio, p.getPresence, p.channelId, p.setId, p.playing]
   );
   const update = (patch: Partial<SceneOptions>) => setSettings((s) => ({ ...s, ...patch }));
   const reset = () => setSettings((s) => ({ ...s, ...defaultShape, revision: s.revision + 1 }));
@@ -708,19 +703,14 @@ export function DriftStage(p: Props) {
             )}
           </button>
           <div className="drift-caption" aria-live="polite" aria-atomic="true">
-            <AnimatePresence initial={false} mode="popLayout" custom={direction}>
-              <motion.div
-                key={options.reduced ? 'static' : p.channelId}
-                variants={caption}
-                custom={direction}
-                initial="enter"
-                animate="present"
-                exit="leave"
-              >
-                <h1>{channel?.name}</h1>
-                <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
-              </motion.div>
-            </AnimatePresence>
+            <div
+              key={options.reduced ? 'static' : p.channelId}
+              className={options.reduced ? undefined : 'drift-caption__enter'}
+              data-dir={direction}
+            >
+              <h1>{channel?.name}</h1>
+              <p>{channel?.genreTags[ch === 0 ? 1 : 0]}</p>
+            </div>
           </div>
           {!fallback && (
             <OrbitalCallout

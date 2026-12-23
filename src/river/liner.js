@@ -323,7 +323,9 @@ function clubLights(group, uniforms) {
     dir = new T.Vector3(),
     down = new T.Vector3(0, -1, 0),
     cool = new T.Vector3(),
-    rose = new T.Vector3();
+    rose = new T.Vector3(),
+    amber = new T.Vector3(1.0, 0.72, 0.36),
+    reactionRose = new T.Vector3(1.0, 0.48, 0.56);
   const { clamp, lerp, smoothstep } = T.MathUtils;
   const points = new T.BufferGeometry();
   const bulbs = [];
@@ -370,15 +372,19 @@ function clubLights(group, uniforms) {
   flare.renderOrder = 6;
   group.add(flare);
   return {
-    update(time, distance) {
+    update(time, distance, presence) {
       cones.visible = flare.visible = distance < 128;
       const range = 1 - smoothstep(distance, 106, 128);
       const bass = clamp(bands.value.x, 0, 1), mid = clamp(bands.value.y, 0, 1);
-      stagePower.value = range * (0.53 + 0.68 * night.value + 0.46 * mid + 0.26 * bass);
+      const boost = presence?.lightBoost > 0 ? clamp(presence.lightBoost, 0, 1) : 0;
+      const presencePower = boost > 0 ? range * (presence.reduced ? 0.16 : 0.34) * boost : 0;
+      stagePower.value = range * (0.53 + 0.68 * night.value + 0.46 * mid + 0.26 * bass) + presencePower;
       if (!cones.visible) return;
       const shift = 0.5 + 0.5 * Math.sin(0.59 * time);
       cool.set(lerp(0.13, 0.48, shift), lerp(0.83, 0.39, shift), 1);
       rose.set(1, 0.125, 0.34).lerp(disc.value, 0.27 + 0.34 * shift);
+      const warmMix = boost > 0 ? clamp(boost * (presence.reduced ? 0.22 : 0.32), 0, 0.35) : 0;
+      const warmTarget = presence?.kind === 'reaction' ? reactionRose : amber;
       for (let i = 0; i < stageLightCount; i++) {
         const z = 1.44 * (i - 2.5);
         head.position.set(-16.08, 8.886, z);
@@ -401,7 +407,16 @@ function clubLights(group, uniforms) {
         const pathLength = reach * deckFraction;
         const irradiance = -0.65 * dir.y / (1 + 0.012 * pathLength * pathLength);
         const color = i % 2 ? rose : cool;
-        stageSources.value[i].set(color.x, color.y, color.z, irradiance);
+        if (warmMix > 0) {
+          stageSources.value[i].set(
+            lerp(color.x, warmTarget.x, warmMix),
+            lerp(color.y, warmTarget.y, warmMix),
+            lerp(color.z, warmTarget.z, warmMix),
+            irradiance
+          );
+        } else {
+          stageSources.value[i].set(color.x, color.y, color.z, irradiance);
+        }
       }
       cones.instanceMatrix.needsUpdate = true;
     },
@@ -470,7 +485,7 @@ export function cruiseLiner(scene, light, invalidate) {
         s.eye - group.position.y, boothTime);
       walkers.update(s.skateTime ?? t, s.cameraX - light.origin.value, s.eye, s.cameraZ,
         dist < 155, radio, party.wardrobe);
-      lights.update(t, dist);
+      lights.update(t, dist, radio.presence);
       const dx = s.shipX - park.center - s.cameraX, dz = lane - s.cameraZ;
       const bowDistance = Math.hypot(dx, dz);
       const forward = -dx * Math.sin(s.angle) - dz * Math.cos(s.angle);

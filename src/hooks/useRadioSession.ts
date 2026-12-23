@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { UI_STRINGS, getCurrentLocale, translateApiError } from '../i18n/translations';
 import { UserSession } from '../types/radio';
-import { solvePowChallenge } from '../utils/pow';
 import { authRequest, isUserSession } from '../utils/authRequest';
 import { safeStorage } from '../utils/storage';
 
@@ -88,6 +87,8 @@ export function useRadioSession() {
         throw new Error(errCopy.guestStartFailed);
       }
       const difficulty = typeof challenge.difficulty === 'number' ? challenge.difficulty : 3;
+      const { solvePowChallenge } = await import('../utils/pow');
+      signal.throwIfAborted();
       const solved = await solvePowChallenge(challenge.prefix, difficulty, signal);
       const { response, data } = await authRequest('/api/auth/guest', {
         method: 'POST',

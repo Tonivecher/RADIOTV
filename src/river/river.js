@@ -416,19 +416,57 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
   water.renderOrder = 3;
   scene.add(water);
   const hidden = [];
+  let hasReflection = false,
+    skipped = 0,
+    lastFov = 0,
+    lastHorizonOffset = 0,
+    lastOrigin = NaN,
+    lastWaterY = NaN;
+  const camPos = new T.Vector3(),
+    lastCamPos = new T.Vector3(),
+    lastCamQuat = new T.Quaternion();
   function omit(o) {
     if (o.visible && (o === water || o.userData.skipReflection)) {
       hidden.push(o);
       o.visible = false;
     }
   }
-  function reflect(renderer, camera, width, height, route = light.time.value) {
+  function invalidate() {
+    hasReflection = false;
+    skipped = 0;
+  }
+  function reflect(renderer, camera, width, height, route = light.time.value, stride = 1) {
     const y = light.waterY.value;
     camera.updateWorldMatrix(true, false);
-    mirror.position.setFromMatrixPosition(camera.matrixWorld);
-    dolphins.update(route, mirror.position);
-    water.position.set(mirror.position.x, y, mirror.position.z);
-    mirror.position.y = 2 * y - mirror.position.y;
+    camPos.setFromMatrixPosition(camera.matrixWorld);
+    dolphins.update(route, camPos);
+    water.position.set(camPos.x, y, camPos.z);
+    const ratio = Math.min(0.54, 1232 / Math.max(1, width));
+    // Horizon drifts as the camera travels. Keep the allocation stable until the viewport resizes.
+    const w = Math.max(2, Math.round(width * ratio)),
+      h = Math.max(2, Math.round(height * ratio * 0.69));
+    const origin = light.origin.value;
+    const fov = camera.fov;
+    const horizonOffset = camera.projectionMatrix.elements[9];
+    const mustRender =
+      !hasReflection ||
+      stride <= 1 ||
+      skipped >= stride - 1 ||
+      w !== target.width ||
+      h !== target.height ||
+      origin !== lastOrigin ||
+      Math.abs(y - lastWaterY) > 0.05 ||
+      camPos.distanceTo(lastCamPos) > 1.8 ||
+      2 * Math.acos(T.MathUtils.clamp(Math.abs(camera.quaternion.dot(lastCamQuat)), 0, 1)) > 0.08 ||
+      Math.abs(fov - lastFov) > 0.5 ||
+      Math.abs(horizonOffset - lastHorizonOffset) > 0.015;
+    if (!mustRender) {
+      skipped++;
+      return;
+    }
+    skipped = 0;
+    hasReflection = false;
+    mirror.position.set(camPos.x, 2 * y - camPos.y, camPos.z);
     const q = camera.quaternion;
     mirror.quaternion.set(-q.x, q.y, -q.z, q.w);
     mirror.near = camera.near;
@@ -468,10 +506,6 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
     }
     mirror.projectionMatrixInverse.copy(proj).invert();
     vp.multiplyMatrices(proj, mirror.matrixWorldInverse);
-    const ratio = Math.min(0.54, 1232 / Math.max(1, width));
-    // Horizon drifts as the camera travels. Keep the allocation stable until the viewport resizes.
-    const w = Math.max(2, Math.round(width * ratio)),
-      h = Math.max(2, Math.round(height * ratio * 0.69));
     if (w !== target.width || h !== target.height) target.setSize(w, h);
     const saved = renderer.getRenderTarget(),
       auto = renderer.autoClear;
@@ -482,6 +516,13 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
       renderer.setRenderTarget(target);
       renderer.autoClear = true;
       renderer.render(scene, mirror);
+      lastCamPos.copy(camPos);
+      lastCamQuat.copy(camera.quaternion);
+      lastFov = fov;
+      lastHorizonOffset = horizonOffset;
+      lastOrigin = origin;
+      lastWaterY = y;
+      hasReflection = true;
     } finally {
       renderer.setRenderTarget(saved, face, mip);
       renderer.autoClear = auto;
@@ -491,6 +532,7 @@ export function createRiver(scene, light, wakes, scooters = scooterWaterUniforms
   }
   return {
     reflect,
+    invalidate,
     dispose() {
       dolphins.dispose();
       scene.remove(water);

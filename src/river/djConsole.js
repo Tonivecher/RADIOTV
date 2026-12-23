@@ -283,10 +283,23 @@ function equipment(controls) {
 
 export function consoleMesh(shared, motion) {
   const map = legends();
+  const waveData = new Uint8Array(64 * 4);
+  const waveTex = new T.DataTexture(waveData, 64, 1, T.RGBAFormat);
+  waveTex.minFilter = waveTex.magFilter = T.LinearFilter;
+  waveTex.wrapS = waveTex.wrapT = T.ClampToEdgeWrapping;
+  waveTex.generateMipmaps = false;
+  waveTex.needsUpdate = true;
+  const ring = new Uint8Array(64 * 4);
+  let lastClock = null,
+    activeVal = 0,
+    trackSpin = 0,
+    ringAccum = 0;
   const palms = [new T.Vector3(), new T.Vector3()];
   const pads = Array.from({ length: 6 }, () => new T.Vector3());
   const digits = [0, 1, 4];
   const lit = new T.Vector4();
+  const meters = new T.Vector4();
+  const master = new T.Vector2();
   const material = new T.ShaderMaterial({
     uniforms: {
       ...shared,
@@ -294,44 +307,55 @@ export function consoleMesh(shared, motion) {
       palms: { value: palms },
       pads: { value: pads },
       ink: { value: map },
+      waveTex: { value: waveTex },
       lit: { value: lit },
       beat: { value: 0 },
       bands: { value: new T.Vector3() },
+      deckActive: { value: 0 },
+      trackPos: { value: 0 },
+      trackSpin: { value: 0 },
+      meters: { value: meters },
+      master: { value: master },
     },
     side: T.DoubleSide,
     vertexShader: jointVertex,
     fragmentShader: `${stageShade}
       uniform vec3 palms[2], pads[6], bands;
-      uniform sampler2D ink;
-      uniform vec4 lit;
-      uniform float beat;
-      float hash(float x){return fract(sin(x*1.77)*374.142);}
+      uniform sampler2D ink, waveTex;
+      uniform vec4 lit, meters;
+      uniform vec2 master;
+      uniform float beat, deckActive, trackPos, trackSpin;
       void main(){
         vec3 c=lightPart(paint,normalV,clamp(spec,0.,1.));
         float boost=.74+.25*energy+.22*pow(max(0.,cos(beat*6.2832)),5.);
         float x=abs(point.x);
         if(spec< -7.5) {
           vec2 uv=vec2(1.-coord.x,coord.y);
-          float n=floor(uv.x*142.)+floor(beat*8.);
-          float h=(.27+.68*hash(n))*(.36+.32*sin(n*.21)+.41*bands.x);
-          vec3 wave=mix(vec3(.12,.77,.95),vec3(1.,.51,.17),hash(floor(n/8.)));
-          c=vec3(.02,.05,.08)+wave*step(abs(uv.y-.49),.07+.32*h);
-          c+=vec3(.8,.3,.06)*step(abs(uv.x-.43),.005);
-          c+=.52*step(.91,fract(uv.x*20.))*step(.8,uv.y);
-          c+=wave*.66*step(uv.y,.067)*step(uv.x,fract(clock*.021));
+          vec4 w=texture2D(waveTex,vec2(uv.x,0.5));
+          float envH=max(max(w.r,w.g*.9),w.b*.8);
+          vec3 waveCol=w.r*vec3(1.,.45,.14)+w.g*vec3(.98,.78,.28)+w.b*vec3(.16,.82,1.);
+          waveCol/=max(.35,w.r+w.g+w.b);
+          vec3 bg=vec3(.018,.036,.062)+vec3(.012,.026,.04)*step(.92,fract(uv.x*16.));
+          c=bg+waveCol*step(abs(uv.y-.49),.012+.36*envH)*deckActive*(.55+.55*envH);
+          c+=vec3(.92,.36,.09)*step(abs(uv.x-.43),.005)*(.22+.78*deckActive);
+          c+=vec3(.85,.9,1.)*.48*w.a*step(.78,uv.y)*deckActive;
+          c+=vec3(.14,.74,.95)*(.18+.55*deckActive)*step(uv.y,.067)*step(uv.x,trackPos);
         } else if(spec< -4.5) {
           float power=spec< -6.5?lit.w:spec< -5.5?(point.x<0.?lit.x:lit.z):lit.y;
           c=paint*(.48+.92*power);
         } else if(spec< -3.5) {
           vec2 d=point.xz-vec2(sign(point.x)*.413,.397);
-          float angle=atan(d.x,d.y)-clock*3.49;
-          c=vec3(.016,.036,.055)+vec3(.99,.74,.36)*step(.984,cos(angle))*step(.021,length(d));
-          c+=vec3(.22,.75,.9)*step(abs(length(d)-.019),.002)*boost;
+          float angle=atan(d.x,d.y)-trackSpin;
+          c=vec3(.016,.036,.055)+vec3(.99,.74,.36)*step(.984,cos(angle))*step(.021,length(d))*(.25+.75*deckActive);
+          c+=vec3(.22,.75,.9)*step(abs(length(d)-.019),.002)*mix(.22,boost,deckActive);
         } else if(spec< -2.5) {
+          float chIdx=clamp(floor((point.x+.164)/.082),0.,3.);
+          float chLevel=chIdx<.5?meters.x:chIdx<1.5?meters.y:chIdx<2.5?meters.z:meters.w;
+          float mLevel=point.x<0.?master.x:master.y;
           float h=x<.155?(point.z-.404)/.155:(point.z-.483)/.113;
-          float level=.26+dot(bands,vec3(.48,.3,.16))+.17*sin(beat*3.14+point.x*37.);
-          c=(h>.87?vec3(1.,.19,.07):h>.68?vec3(1.,.69,.13):vec3(.27,1.,.61))*(.14+.92*step(h,level));
-        } else if(spec< -1.5) c=paint*boost;
+          float level=x<.155?chLevel:mLevel;
+          c=(h>.87?vec3(1.,.19,.07):h>.68?vec3(1.,.69,.13):vec3(.27,1.,.61))*mix(.04,.12+.92*step(h,level),deckActive);
+        } else if(spec< -1.5) c=paint*mix(.42,boost,deckActive);
         else if(spec<-.5 && normalV.y>.8){
           vec4 text=texture2D(ink,vec2(.5-point.x/1.28,(point.z-.16)/.64));
           c=mix(c,text.rgb,.86*text.a);
@@ -358,10 +382,105 @@ export function consoleMesh(shared, motion) {
   return {
     mesh,
     update(radio, beat) {
+      const clock = shared.clock?.value;
+      let dt = 1 / 60;
+      if (Number.isFinite(clock)) {
+        if (lastClock !== null && clock > lastClock) dt = Math.min(0.1, clock - lastClock);
+        lastClock = clock;
+      }
       const c = motion.controls;
       lit.set(c[3].press, c[11].press, c[10].press, c[13].press);
       material.uniforms.beat.value = beat;
-      material.uniforms.bands.value.set(radio.bass ?? 0, radio.mid ?? 0, radio.top ?? 0);
+      const b0 = radio.bass ?? 0,
+        m0 = radio.mid ?? 0,
+        t0 = radio.top ?? 0;
+      material.uniforms.bands.value.set(b0, m0, t0);
+
+      const music = radio.music;
+      const playing = Boolean(radio.playing || music?.playing);
+      activeVal += ((playing ? 1 : 0) - activeVal) * (1 - Math.exp(-dt * (playing ? 12 : 8)));
+      if (!playing && activeVal < 0.002) activeVal = 0;
+      material.uniforms.deckActive.value = activeVal;
+
+      if (playing && music?.progress !== undefined) {
+        material.uniforms.trackPos.value = T.MathUtils.clamp(music.progress, 0, 1);
+      }
+      trackSpin += dt * 3.49 * activeVal;
+      material.uniforms.trackSpin.value = trackSpin;
+
+      const beatHz = radio.beatHz > 0 ? radio.beatHz : 2;
+      if (playing) {
+        const data = music?.data;
+        const count = data ? Math.floor(data.length / 3) : 0;
+        if (count > 0) {
+          const nextData = music.nextData && music.nextData !== data ? music.nextData : null;
+          const nextCount = nextData ? Math.floor(nextData.length / 3) : 0;
+          const localTime = music.localTime ?? 0;
+          for (let i = 0; i < 64; i++) {
+            const u = (i + 0.5) / 64;
+            const offset = u <= 0.43 ? (u / 0.43 - 1) * 2.8 : ((u - 0.43) / 0.57) * 2.0;
+            const idx = Math.round((localTime + offset) * 25);
+            let r = 0,
+              g = 0,
+              bl = 0;
+            if (idx >= 0 && idx < count) {
+              const k = idx * 3;
+              r = data[k];
+              g = data[k + 1];
+              bl = data[k + 2];
+            } else if (nextData && idx >= count && idx - count < nextCount) {
+              const k = (idx - count) * 3;
+              r = nextData[k];
+              g = nextData[k + 1];
+              bl = nextData[k + 2];
+            }
+            const bPos = beat + offset * beatHz;
+            const frac = bPos - Math.floor(bPos);
+            const tick = frac < 0.08 || frac > 0.92 ? (Math.floor(bPos + 0.08) % 4 === 0 ? 255 : 150) : 0;
+            const o = i * 4;
+            waveData[o] = r;
+            waveData[o + 1] = g;
+            waveData[o + 2] = bl;
+            waveData[o + 3] = tick;
+          }
+        } else {
+          ringAccum += dt;
+          if (ringAccum >= 0.04) {
+            ringAccum %= 0.04;
+            ring.copyWithin(0, 4);
+            const frac = beat - Math.floor(beat);
+            const tick = frac < 0.12 ? (Math.floor(beat) % 4 === 0 ? 255 : 150) : 0;
+            ring[63 * 4] = Math.round(T.MathUtils.clamp(b0, 0, 1) * 255);
+            ring[63 * 4 + 1] = Math.round(T.MathUtils.clamp(m0, 0, 1) * 255);
+            ring[63 * 4 + 2] = Math.round(T.MathUtils.clamp(t0, 0, 1) * 255);
+            ring[63 * 4 + 3] = tick;
+          }
+          waveData.set(ring);
+        }
+      } else {
+        const decay = Math.exp(-dt * 6);
+        for (let i = 0; i < waveData.length; i++) waveData[i] = Math.floor(waveData[i] * decay);
+      }
+      waveTex.needsUpdate = true;
+
+      const faderL = T.MathUtils.clamp((c[2].position.z - 0.29) / 0.06, 0.2, 1);
+      const faderR = T.MathUtils.clamp((c[9].position.z - 0.29) / 0.06, 0.2, 1);
+      const xfade = T.MathUtils.clamp((c[14].position.x + 0.04) / 0.08, 0, 1);
+      const gainL = faderL * (1 - 0.35 * xfade);
+      const gainR = faderR * (0.65 + 0.35 * xfade);
+      const baseEnergy = T.MathUtils.clamp(0.48 * b0 + 0.34 * m0 + 0.18 * t0, 0, 1);
+      meters.set(
+        0.12 * baseEnergy * activeVal,
+        Math.min(1, (0.58 * b0 + 0.3 * m0 + 0.14 * t0) * gainL) * activeVal,
+        Math.min(1, (0.44 * b0 + 0.36 * m0 + 0.24 * t0) * gainR) * activeVal,
+        0.16 * (0.3 * b0 + 0.7 * m0) * activeVal
+      );
+      const pulse = Math.max(0, cos(beat * 6.2832)) ** 2 * 0.08;
+      master.set(
+        Math.min(1, (0.52 * b0 + 0.32 * m0 + 0.18 * t0 + pulse * b0)) * activeVal,
+        Math.min(1, (0.48 * b0 + 0.35 * m0 + 0.21 * t0 + pulse * m0)) * activeVal
+      );
+
       for (let j = 0; j < 2; j++) {
         const hand = motion.hands[j], first = armStart(hand.side);
         palms[j].set(0, -0.006, 0.069).applyMatrix4(motion.poses[first + 2]);
@@ -374,6 +493,7 @@ export function consoleMesh(shared, motion) {
     dispose() {
       mesh.geometry.dispose();
       material.dispose();
+      waveTex.dispose();
       map?.dispose();
     },
   };

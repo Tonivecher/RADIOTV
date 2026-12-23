@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { translateApiError } from '../i18n/translations';
-import { FloatPanel } from './SpatialMotion';
+import { FloatPanel, StudioMotionScope } from './SpatialMotion';
 import { UserSession } from '../types/radio';
 import { authRequest, isUserSession } from '../utils/authRequest';
 import { solvePowChallenge } from '../utils/pow';
@@ -190,7 +190,8 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
       aria-modal="true"
       aria-label={t.auth.dialogAria}
     >
-      <FloatPanel className="auth-modal" depth={0.6}>
+      <StudioMotionScope>
+        <FloatPanel className="auth-modal" depth={0.6}>
         <div className="auth-modal__top">
           <div>
             <span className="auth-modal__code">{t.carTag}</span>
@@ -280,7 +281,8 @@ export const AuthShieldModal: React.FC<AuthShieldModalProps> = ({
             </button>
           </div>
         </form>
-      </FloatPanel>
+        </FloatPanel>
+      </StudioMotionScope>
     </div>
   );
 };

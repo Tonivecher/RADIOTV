@@ -1,6 +1,7 @@
 import { GrooveEnvelope } from '../audio/grooveEnvelope';
 import { radioDsp } from '../audio/dspEngine';
 import { beatClock } from './beat.js';
+import { createPresenceTracker } from './presence.js';
 import { harbour, contextFor } from './harbour.js';
 import { renderQuality } from './quality.js';
 import { speed as trainSpeed } from './travelling.js';
@@ -211,8 +212,9 @@ export function startScene(host, bars, initial, clocks, actions) {
   host.appendChild(c);
   const envelope = new GrooveEnvelope();
   const danceClock = beatClock();
+  const presence = createPresenceTracker();
   const ui = { ...initial };
-  const radio = { ...initial, bass: 0, mid: 0, top: 0 };
+  const radio = { ...initial, bass: 0, mid: 0, top: 0, presence: null };
   const signal = routeSpectrum(bars, ui, radio);
   const fx = sculpture(c, ui, radio, actions.update);
   let rail;
@@ -266,8 +268,18 @@ export function startScene(host, bars, initial, clocks, actions) {
       } else radio.bass = radio.mid = radio.top = 0;
       const previousBeat = radio.beat ?? 0;
       radio.beat = danceClock(delta, envelope, radio.playing ? radio.getActiveAudio() : null);
+      radio.music = danceClock.music;
       if (delta > 0) radio.beatHz = (radio.beat - previousBeat) / delta;
       if (!ui.stopped && quality.sample(interval)) rail.resize(quality.current);
+    }
+    if (!ui.preparing) {
+      const snap = radio.getPresence?.();
+      const activeAudio = radio.getActiveAudio?.();
+      const playhead =
+        activeAudio && !activeAudio.paused && !activeAudio.seeking && activeAudio.readyState >= 2
+          ? activeAudio.currentTime
+          : snap?.positionSec ?? 0;
+      radio.presence = presence.update(dt, snap, playhead, ui.reduced);
     }
     fx.rate = ui.reduced ? 0 : running * running * (3 - 2 * running);
     fx.time = clocks.elapsed;
@@ -335,7 +347,10 @@ export function startScene(host, bars, initial, clocks, actions) {
       if (ui.stopped !== next.stopped) quality.reset();
       if (ui.preparing !== next.preparing || ui.reduced !== next.reduced || ui.playing !== next.playing || ui.setId !== next.setId)
         suspend();
-      if (ui.setId !== next.setId || ui.ch !== next.ch) signal.clear();
+      if (ui.setId !== next.setId || ui.ch !== next.ch) {
+        signal.clear();
+        presence.reset();
+      }
       Object.assign(ui, next);
       Object.assign(radio, next);
       signal.update();

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
-import { useSpatialMotion } from './SpatialMotion';
+import { useMotionEnvironment } from './MotionEnvironment';
 import '../styles/player-views.css';
 
 const views = ['panorama', 'studio', 'waves'] as const;
@@ -47,7 +47,7 @@ interface Props {
 
 export function PlayerViews({ current, loading, failed, onSelect, onDismiss }: Props) {
   const { locale } = useI18n();
-  const { motionPaused, reducedMotion } = useSpatialMotion();
+  const { motionPaused, reducedMotion } = useMotionEnvironment();
   const t = copy[locale];
   const [blocked, setBlocked] = useState<'paused' | 'reduced' | null>(null);
   const dismiss = () => {

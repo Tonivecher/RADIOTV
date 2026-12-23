@@ -154,15 +154,17 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     h = 0,
     reflectionWidth = 0,
     reflectionHeight = 0,
+    reflectionStride = 1,
     drag = 0,
     pan = 0;
   function resize(quality = 1) {
     const width = canvas.clientWidth,
       height = canvas.clientHeight;
     if (!width || !height || !renderer || context.isContextLost()) return;
-    const { reflection, samples, scale } = typeof quality === 'number'
-      ? { reflection: quality, samples: 4, scale: quality }
+    const { reflection, reflectionStride: stride = 1, samples, scale } = typeof quality === 'number'
+      ? { reflection: quality, reflectionStride: 1, samples: 4, scale: quality }
       : quality;
+    reflectionStride = stride;
     const dpr = Math.min(
       devicePixelRatio || 1,
       1.8,
@@ -279,7 +281,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     orb.scale.setScalar(((frustum * fx.diameter * scale) / (h * 4.85)) * (332 / drift));
     renderer.info.reset();
     scooters.renderWake(renderer);
-    river.reflect(renderer, camera, reflectionWidth, reflectionHeight, s.skateTime);
+    river.reflect(renderer, camera, reflectionWidth, reflectionHeight, s.skateTime, reflectionStride);
     post.render(scene, camera, s.focus);
     if (onCabinProjection) {
       if (ui.lockedCabin != null || (s.cabinOverview ?? 0) > 0.01 || (s.glassProjection ?? 0) > 0.01) {
@@ -309,6 +311,7 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
     scene.traverse((object) => {
       if (object.isInstancedMesh) object.dispose();
     });
+    river.invalidate();
     post.dispose();
     renderer.dispose();
     renderer = null;
@@ -317,6 +320,8 @@ export function harbour(canvas, context, fx, ui, radio, clocks, onAsset, onSoloi
   function restored() {
     renderer = createRenderer();
     post = lens(renderer, u);
+    river.invalidate();
+    reflectionStride = 1;
     resize();
   }
   canvas.addEventListener('webglcontextlost', lost);

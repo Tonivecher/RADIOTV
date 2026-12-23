@@ -1,13 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useReducedMotion } from 'framer-motion';
-import gsap from 'gsap';
 
 const STATION_NAME = 'ToniVecherRadio';
 
 interface AtollFlipLogoFlightProps {
   /** Incremented each time BootPreloader begins opening its doors (`onReveal`). */
   flightNonce: number;
+  reducedMotion: boolean;
   onFlightDone?: () => void;
 }
 
@@ -17,17 +16,28 @@ interface SourceCoords {
   height: number;
 }
 
+function hideElement(el: HTMLElement) {
+  el.style.opacity = '0';
+  el.style.visibility = 'hidden';
+}
+
+function clearTargetStyles(el: HTMLElement) {
+  el.style.removeProperty('opacity');
+  el.style.removeProperty('visibility');
+}
+
 /**
  * Atoll Digital FLIP Logo Flight (`pageTransitionOutHome` in `main.js`, lines 221-245).
  * Measures source `getBoundingClientRect()` of `[data-preloader-logo]` in `BootPreloader`
  * and destination `[data-target-heading]` (`StationWordmark` in `AmbientHeader`),
- * then flies individual letters smoothly across the viewport (`duration: 1.0, stagger: 0.03, ease: 'power4.inOut'`).
+ * then flies individual letters smoothly across the viewport using the Web Animations API
+ * (`duration: 1000ms, delay: idx * 30ms, easing: 'cubic-bezier(0.76, 0, 0.24, 1)'`).
  */
 export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
   flightNonce,
+  reducedMotion,
   onFlightDone,
 }) => {
-  const reducedMotion = Boolean(useReducedMotion());
   const [activeNonce, setActiveNonce] = useState(0);
   const flightRef = useRef<HTMLDivElement | null>(null);
   const sourceCoordsRef = useRef<SourceCoords | null>(null);
@@ -42,7 +52,7 @@ export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
     if (reducedMotion) {
       const targetEl = document.querySelector<HTMLElement>('[data-target-heading]');
       if (targetEl) {
-        gsap.set(targetEl, { clearProps: 'opacity,visibility' });
+        clearTargetStyles(targetEl);
       }
       onDoneRef.current?.();
       return;
@@ -56,7 +66,9 @@ export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
         cy: rect.top + rect.height / 2,
         height: rect.height,
       };
-      gsap.set(preloaderLogo, { autoAlpha: 0 });
+      if (preloaderLogo) {
+        hideElement(preloaderLogo);
+      }
     } else {
       sourceCoordsRef.current = {
         cx: window.innerWidth / 2,
@@ -68,7 +80,7 @@ export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
     setActiveNonce(flightNonce);
   }, [flightNonce, reducedMotion]);
 
-  // Once portal DOM (`flightRef.current`) is mounted, measure target & run FLIP timeline
+  // Once portal DOM (`flightRef.current`) is mounted, measure target & run FLIP animation
   useLayoutEffect(() => {
     if (activeNonce <= 0) {
       return;
@@ -76,7 +88,7 @@ export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
     const flightEl = flightRef.current;
     const destEl = document.querySelector<HTMLElement>('[data-target-heading]');
     if (!flightEl || !destEl) {
-      if (destEl) gsap.set(destEl, { clearProps: 'opacity,visibility' });
+      if (destEl) clearTargetStyles(destEl);
       setActiveNonce(0);
       onDoneRef.current?.();
       return;
@@ -84,7 +96,7 @@ export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
 
     const destRect = destEl.getBoundingClientRect();
     if (destRect.width === 0 || destRect.height === 0) {
-      gsap.set(destEl, { clearProps: 'opacity,visibility' });
+      clearTargetStyles(destEl);
       setActiveNonce(0);
       onDoneRef.current?.();
       return;
@@ -106,37 +118,78 @@ export const AtollFlipLogoFlight: React.FC<AtollFlipLogoFlightProps> = ({
     flightEl.style.top = `${destRect.top}px`;
     flightEl.style.height = `${destRect.height}px`;
 
-    const letters = flightEl.querySelectorAll<HTMLElement>('.letter-path');
-    gsap.set(destEl, { autoAlpha: 0 });
-    gsap.set(letters, {
-      x: startX,
-      y: startY,
-      scale: startScale,
-      autoAlpha: 1,
-    });
+    const letters = Array.from(flightEl.querySelectorAll<HTMLElement>('.letter-path'));
+    hideElement(destEl);
 
-    const tl = gsap.timeline({
-      onComplete: () => {
-        gsap.set(destEl, { clearProps: 'opacity,visibility' });
-        setActiveNonce(0);
-        onDoneRef.current?.();
-      },
-    });
+    const startTransform = `translate3d(${startX}px, ${startY}px, 0) scale(${startScale})`;
+    const endTransform = 'translate3d(0, 0, 0) scale(1)';
+    const animations: Animation[] = [];
+    let finished = false;
+    let fallbackTimer = 0;
 
-    tl.to(letters, {
-      x: 0,
-      y: 0,
-      scale: 1,
-      duration: 1.0,
-      stagger: 0.03,
-      ease: 'power4.inOut',
-    });
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(fallbackTimer);
+      clearTargetStyles(destEl);
+      setActiveNonce(0);
+      onDoneRef.current?.();
+    };
+
+    if (letters.length === 0) {
+      finish();
+      return;
+    }
+
+    const totalDuration = 1000 + Math.max(0, letters.length - 1) * 30;
+    fallbackTimer = window.setTimeout(finish, totalDuration + 120);
+
+    let canAnimate = true;
+    for (let idx = 0; idx < letters.length; idx += 1) {
+      const el = letters[idx];
+      el.style.opacity = '1';
+      el.style.visibility = 'visible';
+      el.style.transform = startTransform;
+      if (typeof el.animate !== 'function') {
+        canAnimate = false;
+        break;
+      }
+      try {
+        const anim = el.animate(
+          [
+            { transform: startTransform, opacity: 1 },
+            { transform: endTransform, opacity: 1 },
+          ],
+          {
+            duration: 1000,
+            delay: idx * 30,
+            easing: 'cubic-bezier(0.76, 0, 0.24, 1)',
+            fill: 'both',
+          }
+        );
+        animations.push(anim);
+      } catch {
+        canAnimate = false;
+        break;
+      }
+    }
+
+    if (!canAnimate) {
+      finish();
+    } else {
+      const lastAnim = animations[animations.length - 1];
+      lastAnim.addEventListener('finish', finish, { once: true });
+    }
 
     return () => {
-      tl.kill();
+      finished = true;
+      window.clearTimeout(fallbackTimer);
+      for (const anim of animations) {
+        anim.cancel();
+      }
       const targetNow = document.querySelector<HTMLElement>('[data-target-heading]');
       if (targetNow) {
-        gsap.set(targetNow, { clearProps: 'opacity,visibility' });
+        clearTargetStyles(targetNow);
       }
     };
   }, [activeNonce]);

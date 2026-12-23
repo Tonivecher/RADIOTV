@@ -28,7 +28,7 @@ function run(q, fps, seconds) {
 test('ordinary frames, 30 Hz, isolated stalls and a short slowdown keep full quality', () => {
   const q = quality();
   const full = q.current;
-  assert.deepEqual(full, { reflection: 1, samples: 4, scale: 1 });
+  assert.deepEqual(full, { reflection: 1, reflectionStride: 1, samples: 4, scale: 1 });
   assert.deepEqual(run(q, 15, 3), []);
   for (const fps of [30, 60, 120, 29.97]) {
     assert.deepEqual(run(q, fps, 30), []);
@@ -43,16 +43,20 @@ test('sustained load changes one pass at a time and restores sharpness first', (
   for (const fps of [60, 30]) {
     const q = quality();
     const full = q.current;
-    const steps = run(q, 20, 50);
+    const steps = run(q, 20, 80);
     assert.deepEqual(steps, [
-      { reflection: 0.84, samples: 4, scale: 1 },
-      { reflection: 0.72, samples: 4, scale: 1 },
-      { reflection: 0.72, samples: 2, scale: 1 },
-      { reflection: 0.72, samples: 2, scale: 0.94 },
-      { reflection: 0.72, samples: 2, scale: 0.88 },
+      { reflection: 0.84, reflectionStride: 1, samples: 4, scale: 1 },
+      { reflection: 0.72, reflectionStride: 1, samples: 4, scale: 1 },
+      { reflection: 0.72, reflectionStride: 1, samples: 2, scale: 1 },
+      { reflection: 0.72, reflectionStride: 1, samples: 2, scale: 0.94 },
+      { reflection: 0.72, reflectionStride: 1, samples: 2, scale: 0.88 },
+      { reflection: 0.5, reflectionStride: 1, samples: 2, scale: 0.88 },
+      { reflection: 0.5, reflectionStride: 2, samples: 2, scale: 0.84 },
+      { reflection: 0.5, reflectionStride: 2, samples: 0, scale: 0.82 },
+      { reflection: 0.5, reflectionStride: 2, samples: 0, scale: 0.76 },
     ]);
     assert.deepEqual(run(q, 27, 30), []);
-    assert.deepEqual(run(q, fps, fps === 60 ? 45 : 75), [full, ...steps.slice(0, -1)].reverse());
+    assert.deepEqual(run(q, fps, fps === 60 ? 80 : 135), [full, ...steps.slice(0, -1)].reverse());
     assert.equal(q.current, full);
   }
 });
@@ -63,9 +67,10 @@ test('only sample counts shared by both attachments are used, without a redundan
   ]) {
     const q = quality(color, depth);
     assert.equal(q.current.samples, samples);
-    const steps = run(q, 17, 40);
-    assert.deepEqual(steps.map(s => s.samples), Array(4).fill(samples));
-    assert.deepEqual(steps.map(s => s.scale), [1, 1, 0.94, 0.88]);
+    const steps = run(q, 17, 65);
+    assert.deepEqual(steps.map(s => s.samples), [...Array(6).fill(samples), 0, 0]);
+    assert.deepEqual(steps.map(s => s.reflectionStride), [1, 1, 1, 1, 1, 2, 2, 2]);
+    assert.deepEqual(steps.map(s => s.scale), [1, 1, 0.94, 0.88, 0.88, 0.84, 0.82, 0.76]);
   }
 });
 
@@ -130,9 +135,13 @@ test('MSAA changes replace the target and both uniforms, repeated sizes reuse th
   assert.equal(unchangedGlow, glow);
   assert.equal(draw(2)[0], second);
   assert.deepEqual(disposed, [first]);
-  const [third] = draw(4);
+  const [third] = draw(0);
   track(third);
+  assert.equal(draw(0)[0], third);
   assert.deepEqual(disposed, [first, second]);
+  const [fourth] = draw(4);
+  track(fourth);
+  assert.deepEqual(disposed, [first, second, third]);
   post.dispose();
-  assert.deepEqual(disposed, [first, second, third, glow]);
+  assert.deepEqual(disposed, [first, second, third, fourth, glow]);
 });

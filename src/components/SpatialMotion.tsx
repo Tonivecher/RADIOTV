@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  MotionConfig,
   motion,
   useMotionValue,
   useSpring,
@@ -15,16 +16,7 @@ import {
   type MotionValue,
 } from 'framer-motion';
 import { useI18n } from '../i18n/I18nContext';
-import { safeStorage } from '../utils/storage';
-
-type SensorStatus =
-  | 'gesture'
-  | 'off'
-  | 'requesting'
-  | 'waiting'
-  | 'on'
-  | 'denied'
-  | 'unavailable';
+import { useMotionEnvironment, type SensorStatus } from './MotionEnvironment';
 
 type MotionState = {
   x: MotionValue<number>;
@@ -54,270 +46,83 @@ export function useSpatialMotion() {
 
 const clamp = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value));
 
-type OrientationConstructor = typeof DeviceOrientationEvent & {
-  requestPermission?: () => Promise<PermissionState>;
-};
+export function StudioMotionScope({ children }: { children: ReactNode }) {
+  const { reducedMotion } = useMotionEnvironment();
+  return (
+    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
+      <SpatialMotionProvider>{children}</SpatialMotionProvider>
+    </MotionConfig>
+  );
+}
 
-export function SpatialMotionProvider({ children, reduced }: { children: ReactNode; reduced: boolean }) {
-  const [fine, setFine] = useState(
-    () => window.matchMedia('(hover: hover) and (pointer: fine)').matches
+export function SpatialMotionProvider({
+  children,
+  reduced,
+}: {
+  children: ReactNode;
+  reduced?: boolean;
+}) {
+  const existing = useContext(SpatialContext);
+  if (existing) {
+    return <>{children}</>;
+  }
+  return (
+    <SpatialMotionProviderInner reduced={reduced}>
+      {children}
+    </SpatialMotionProviderInner>
   );
-  const [visible, setVisible] = useState(!document.hidden);
-  const [backgroundPaused, setBackgroundPaused] = useState(
-    () => safeStorage.getItem('radiotv_video_paused') === '1'
-  );
-  const [sensorWanted, setSensorWanted] = useState(
-    () =>
-      window.matchMedia('(pointer: coarse)').matches &&
-      safeStorage.getItem('radiotv_tilt_enabled') !== '0'
-  );
-  const [permissionGranted, setPermissionGranted] = useState(() => {
-    const orientation = window.DeviceOrientationEvent as OrientationConstructor | undefined;
-    return Boolean(orientation) && typeof orientation?.requestPermission !== 'function';
-  });
+}
 
-  const permissionGrantedRef = useRef(permissionGranted);
-  const permissionPending = useRef(false);
-  const [sensorAvailable, setSensorAvailable] = useState(true);
-  const [sensorStatus, setSensorStatus] = useState<SensorStatus>(() =>
-    !sensorWanted ? 'off' : permissionGranted ? 'waiting' : 'gesture'
-  );
-  const permissionAttempt = useRef(0);
-  const mounted = useRef(true);
+function SpatialMotionProviderInner({
+  children,
+  reduced,
+}: {
+  children: ReactNode;
+  reduced?: boolean;
+}) {
+  const env = useMotionEnvironment();
+  const { getMotionTargets, subscribeMotionTargets } = env;
+  const reducedMotion = reduced ?? env.reducedMotion;
+  const initialTargets = getMotionTargets();
 
-  const x = useMotionValue(window.innerWidth / 2);
-  const y = useMotionValue(window.innerHeight / 2);
+  const x = useMotionValue(initialTargets.x);
+  const y = useMotionValue(initialTargets.y);
   const smoothX = useSpring(x, { stiffness: 60, damping: 24 });
   const smoothY = useSpring(y, { stiffness: 60, damping: 24 });
 
-  const bx = useMotionValue(0);
-  const by = useMotionValue(0);
-  const scrollDepth = useMotionValue(0);
+  const bx = useMotionValue(initialTargets.bx);
+  const by = useMotionValue(initialTargets.by);
+  const scrollDepth = useMotionValue(initialTargets.scrollDepth);
   const combinedY = useTransform([by, scrollDepth], ([tilt, scroll]) =>
     clamp(Number(tilt) + Number(scroll), 32)
   );
   const backgroundX = useSpring(bx, { stiffness: 30, damping: 24 });
   const backgroundY = useSpring(combinedY, { stiffness: 30, damping: 24 });
 
-  const enabled = fine && !reduced && visible;
-  const motionPaused = Boolean(reduced) || !visible || backgroundPaused;
+  useEffect(() => {
+    const sync = () => {
+      const target = getMotionTargets();
+      x.set(target.x);
+      y.set(target.y);
+      bx.set(target.bx);
+      by.set(target.by);
+      scrollDepth.set(target.scrollDepth);
+    };
+    sync();
+    return subscribeMotionTargets(sync);
+  }, [getMotionTargets, subscribeMotionTargets, x, y, bx, by, scrollDepth]);
 
   useEffect(() => {
-    mounted.current = true;
-    const query = window.matchMedia('(hover: hover) and (pointer: fine)');
-    const update = () => setFine(query.matches);
-    const visibility = () => setVisible(!document.hidden);
-    query.addEventListener('change', update);
-    document.addEventListener('visibilitychange', visibility);
-    return () => {
-      mounted.current = false;
-      permissionAttempt.current += 1;
-      query.removeEventListener('change', update);
-      document.removeEventListener('visibilitychange', visibility);
-    };
-  }, []);
-
-  const requestSensorPermission = (wanted = sensorWanted) => {
-    if (
-      !wanted ||
-      permissionGrantedRef.current ||
-      permissionPending.current ||
-      motionPaused
-    ) {
-      return;
-    }
-    const orientation = window.DeviceOrientationEvent as OrientationConstructor | undefined;
-    if (!window.isSecureContext || !orientation) {
-      setSensorAvailable(false);
-      setSensorStatus('unavailable');
-      return;
-    }
-    if (typeof orientation.requestPermission !== 'function') {
-      return;
-    }
-
-    const attempt = ++permissionAttempt.current;
-    permissionPending.current = true;
-    setSensorStatus('requesting');
-
-    const finish = (permission: PermissionState) => {
-      if (!mounted.current || attempt !== permissionAttempt.current) {
-        return;
-      }
-      permissionPending.current = false;
-      if (permission !== 'granted') {
-        setSensorStatus('denied');
-        return;
-      }
-      permissionGrantedRef.current = true;
-      setPermissionGranted(true);
-      setSensorAvailable(true);
-      setSensorStatus('waiting');
-    };
-
-    // Both the boot entry and the toggle call this synchronously from their click.
-    try {
-      void orientation
-        .requestPermission()
-        .then(finish)
-        .catch(() => finish('denied'));
-    } catch {
-      finish('denied');
-    }
-  };
-
-  const prepareSensorPermission = () => requestSensorPermission();
-
-  const toggleSensor = () => {
-    if (sensorWanted) {
-      permissionAttempt.current += 1;
-      permissionPending.current = false;
-      safeStorage.setItem('radiotv_tilt_enabled', '0');
-      setSensorWanted(false);
-      setSensorStatus('off');
-      return;
-    }
-    if (motionPaused) {
-      return;
-    }
-    safeStorage.setItem('radiotv_tilt_enabled', '1');
-    setSensorWanted(true);
-    setSensorAvailable(true);
-    setSensorStatus(permissionGrantedRef.current ? 'waiting' : 'gesture');
-    requestSensorPermission(true);
-  };
-
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
-    let width = window.innerWidth;
-    let height = window.innerHeight;
-
-    const leave = () => {
-      x.set(width / 2);
-      y.set(height / 2);
-      bx.set(0);
-      by.set(0);
-    };
-    const resize = () => {
-      width = window.innerWidth;
-      height = window.innerHeight;
-      leave();
-    };
-    const move = (event: PointerEvent) => {
-      if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') {
-        return;
-      }
-      x.set(event.clientX);
-      y.set(event.clientY);
-      if (!backgroundPaused && !sensorWanted) {
-        bx.set(clamp((event.clientX / width - 0.5) * -16, 8));
-        by.set(clamp((event.clientY / height - 0.5) * -12, 6));
-      }
-    };
-
-    window.addEventListener('pointermove', move, { passive: true });
-    window.addEventListener('resize', resize, { passive: true });
-    window.addEventListener('blur', leave);
-    document.addEventListener('pointerleave', leave);
-    return () => {
-      leave();
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('resize', resize);
-      window.removeEventListener('blur', leave);
-      document.removeEventListener('pointerleave', leave);
-    };
-  }, [enabled, backgroundPaused, sensorWanted, x, y, bx, by]);
-
-  useEffect(() => {
-    if (motionPaused || fine) {
-      scrollDepth.set(0);
-      return;
-    }
-    const update = () =>
-      scrollDepth.set(
-        -Math.min(1, Math.max(0, window.scrollY) / (window.innerHeight * 2)) * 24
-      );
-    update();
-    window.addEventListener('scroll', update, { passive: true });
-    window.addEventListener('resize', update, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
-  }, [motionPaused, fine, scrollDepth]);
-
-  useEffect(() => {
-    if (!sensorWanted || motionPaused) {
-      bx.set(0);
-      by.set(0);
-      return;
-    }
-    if (!window.isSecureContext || !window.DeviceOrientationEvent) {
-      setSensorStatus('unavailable');
-      setSensorAvailable(false);
-      return;
-    }
-    if (!permissionGranted || !sensorAvailable) {
-      return;
-    }
-
-    let baseline: { beta: number; gamma: number } | null = null;
-    setSensorStatus('waiting');
-    const timeout = window.setTimeout(() => {
-      setSensorStatus('unavailable');
-      setSensorAvailable(false);
-    }, 3000);
-
-    const reset = () => {
-      baseline = null;
-      bx.set(0);
-      by.set(0);
-    };
-    const orient = (event: DeviceOrientationEvent) => {
-      if (
-        event.beta === null ||
-        event.gamma === null ||
-        !Number.isFinite(event.beta) ||
-        !Number.isFinite(event.gamma)
-      ) {
-        return;
-      }
-      if (!baseline) {
-        baseline = { beta: event.beta, gamma: event.gamma };
-      }
-      window.clearTimeout(timeout);
-      setSensorStatus('on');
-      const beta = clamp(event.beta - baseline.beta, 24);
-      const gamma = clamp(event.gamma - baseline.gamma, 24);
-      const angle =
-        ((window.screen.orientation?.angle ?? window.orientation ?? 0) * Math.PI) / 180;
-      bx.set(clamp((gamma * Math.cos(angle) + beta * Math.sin(angle)) * -0.5, 12));
-      by.set(clamp((beta * Math.cos(angle) - gamma * Math.sin(angle)) * -0.35, 8));
-    };
-
-    window.addEventListener('deviceorientation', orient, { passive: true });
-    window.addEventListener('orientationchange', reset);
-    return () => {
-      window.clearTimeout(timeout);
-      window.removeEventListener('deviceorientation', orient);
-      window.removeEventListener('orientationchange', reset);
-      reset();
-    };
-  }, [sensorWanted, motionPaused, permissionGranted, sensorAvailable, bx, by]);
-
-  useEffect(() => {
-    if (motionPaused) {
+    if (env.motionPaused) {
       bx.set(0);
       by.set(0);
       scrollDepth.set(0);
-      if (reduced || !visible) {
+      if (reducedMotion || !env.visible) {
         backgroundX.jump(0);
         backgroundY.jump(0);
       }
     }
-  }, [motionPaused, reduced, visible, bx, by, scrollDepth, backgroundX, backgroundY]);
+  }, [env.motionPaused, reducedMotion, env.visible, bx, by, scrollDepth, backgroundX, backgroundY]);
 
   return (
     <SpatialContext.Provider
@@ -326,20 +131,18 @@ export function SpatialMotionProvider({ children, reduced }: { children: ReactNo
         y: smoothY,
         backgroundX,
         backgroundY,
-        enabled,
-        visible,
-        sensorStatus,
-        sensorWanted,
-        motionPaused,
-        reducedMotion: reduced,
-        toggleSensor,
-        prepareSensorPermission,
-        setBackgroundPaused,
+        enabled: env.enabled,
+        visible: env.visible,
+        sensorStatus: env.sensorStatus,
+        sensorWanted: env.sensorWanted,
+        motionPaused: env.motionPaused,
+        reducedMotion,
+        toggleSensor: env.toggleSensor,
+        prepareSensorPermission: env.prepareSensorPermission,
+        setBackgroundPaused: env.setBackgroundPaused,
       }}
     >
-      <div className="motion-world" data-motion={enabled ? 'on' : 'off'}>
-        {children}
-      </div>
+      {children}
     </SpatialContext.Provider>
   );
 }
