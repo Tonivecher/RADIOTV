@@ -115,7 +115,7 @@ function formatSourceUnavailable(sourceName, data) {
   )})`;
 }
 
-function buildRecommendations({ project, seo, radio, ga4, metrika, clarity, psi, tone }) {
+function buildRecommendations({ project, seo, radio, product, direct, ga4, metrika, clarity, psi, tone }) {
   const tips = [];
 
   if (radio && radio.status === 'error' && (!project || project.hasRadio)) {
@@ -123,6 +123,34 @@ function buildRecommendations({ project, seo, radio, ga4, metrika, clarity, psi,
       isLive(tone)
         ? 'Радио-сервер сейчас не отвечает по локальному API. Срочно проверь сервис на сервере.'
         : 'Локальный API радио недоступен. Требуется проверка состояния сервиса.'
+    );
+  }
+
+  if (product && project?.hasProduct) {
+    if (product.status === 'error') {
+      tips.push(
+        isLive(tone)
+          ? 'Локальный API студии не отвечает. Проверь systemd-юнит на сервере.'
+          : 'Локальный API продукта недоступен. Требуется проверка состояния сервиса.'
+      );
+    } else if (product.workerAlive === false) {
+      tips.push(
+        isLive(tone)
+          ? 'Воркер обработки сейчас мёртв (worker_alive=false). Задачи не поедут, проверь воркер.'
+          : 'Воркер обработки неактивен (worker_alive=false). Требуется перезапуск.'
+      );
+    } else if (product.accessControlMode === 'approval_only' && direct?.campaigns?.some((c) => c.state === 'ON')) {
+      tips.push('Внимание: реклама в Директе активна, но на сайте включён режим approval_only.');
+    }
+    if (product.abTest?.status === 'ok' && product.abTest.srm?.warning) {
+      tips.push(`Перекос сплита A/B (SRM, chi2=${product.abTest.srm.chiSquare}) — проверь распределение трафика.`);
+    }
+  }
+
+  if (direct?.status === 'ok' && direct.account?.available && project?.yandexDirectLowBalanceRub > 0 &&
+      direct.account.balance < project.yandexDirectLowBalanceRub) {
+    tips.push(
+      `Низкий баланс Яндекс Директа: ${formatNumber(direct.account.balance)} ${direct.account.currency} (порог ${formatNumber(project.yandexDirectLowBalanceRub)}).`
     );
   }
 
@@ -231,8 +259,10 @@ export function renderProjectsReport({ projects = [], activeProjectId = '' }) {
       p.gaMeasurementId ? p.gaMeasurementId : null,
       p.gscSiteUrl ? 'GSC' : null,
       p.yandexMetrikaId ? 'Метрика' : null,
+      p.hasDirect ? 'Директ' : null,
       p.clarityProjectId ? 'Clarity' : null,
       p.hasRadio ? 'Радио API' : null,
+      p.hasProduct ? 'Студия API' : null,
     ].filter(Boolean);
     lines.push(
       `${activeMark}${icon}<b>${escapeHtml(p.name)}</b> — <code>${escapeHtml(projectHost(p))}</code>`
@@ -251,6 +281,8 @@ export function renderSummaryReport({
   period = '7d',
   tone = 'live',
   radio,
+  product,
+  direct,
   seo,
   ga4,
   ga4Realtime,
@@ -262,6 +294,8 @@ export function renderSummaryReport({
   const name = projectTitle(project);
   const host = projectHost(project);
   const showRadio = project ? Boolean(project.hasRadio) : Boolean(radio && radio.status !== 'not_configured');
+  const showProduct = project ? Boolean(project.hasProduct) : Boolean(product && product.status !== 'not_configured');
+  const showDirect = project ? Boolean(project.hasDirect) : Boolean(direct && direct.status !== 'not_configured');
   const showMetrika = project ? Boolean(project.yandexMetrikaId || project.yandexOauthToken) : true;
   const showYandexWm = project ? Boolean(project.yandexWebmasterHost || project.yandexOauthToken) : true;
 
@@ -288,6 +322,35 @@ export function renderSummaryReport({
       }
     } else {
       lines.push(`<b>📻 Эфир сейчас:</b> 🔴 API радио недоступен (${escapeHtml(radio?.api?.error || 'нет ответа')})`);
+    }
+    lines.push('');
+  }
+
+  // 1b. Live product studio block (for product web apps)
+  if (showProduct) {
+    if (product?.status === 'ok') {
+      const workerBadge = product.workerAlive ? '🟢 воркер ок' : '🔴 воркер стоит';
+      const pauseNote = product.queuePaused ? ' · ⏸ пауза' : '';
+      lines.push(
+        `<b>🎛 Студия сейчас:</b> ${workerBadge}${pauseNote} · очередь: <b>${formatNumber(product.queuedCount)}</b> / в работе: <b>${formatNumber(product.runningCount)}</b>`
+      );
+      lines.push(
+        `   Доступ: <code>${escapeHtml(product.accessControlMode || '—')}</code> · Оплата: <code>${escapeHtml(product.paymentProviderMode || '—')}</code>`
+      );
+      if (product.db?.status === 'ok') {
+        lines.push(
+          `   24ч: задач <b>${formatNumber(product.db.jobs.last24h)}</b> · оплат <b>${formatNumber(product.db.payments.paid24h)}</b> (<b>${formatNumber(product.db.payments.revenue24hRub)} ₽</b>) · юзеров: <b>${formatNumber(product.db.users.total)}</b>`
+        );
+      }
+      if (product.abTest?.status === 'ok') {
+        const a = product.abTest.variants.A;
+        const b = product.abTest.variants.B;
+        lines.push(
+          `   A/B <code>${escapeHtml(product.abTest.experimentId)}</code> (${product.abTest.enabled ? 'ВКЛ' : 'ВЫКЛ'}): A <b>${formatNumber(a.users)}</b>u/${formatNumber(a.paidCount)}опл · B <b>${formatNumber(b.users)}</b>u/${formatNumber(b.paidCount)}опл`
+        );
+      }
+    } else {
+      lines.push(`<b>🎛 Студия сейчас:</b> 🔴 API недоступен (${escapeHtml(product?.api?.error || 'нет ответа')})`);
     }
     lines.push('');
   }
@@ -333,6 +396,21 @@ export function renderSummaryReport({
       lines.push(`   • ${formatSourceUnavailable('Яндекс Метрика', metrika)}`);
     }
   }
+
+  if (showDirect) {
+    if (direct?.status === 'ok') {
+      const bal = direct.account?.available
+        ? `баланс <b>${formatNumber(direct.account.balance)} ${escapeHtml(direct.account.currency)}</b> · `
+        : '';
+      const activeCount = (direct.campaigns || []).filter((c) => c.state === 'ON').length;
+      const totalCamps = (direct.campaigns || []).length;
+      lines.push(
+        `   • <b>Яндекс Директ:</b> ${bal}кампаний активных <b>${activeCount}/${totalCamps}</b> · расход <b>${formatNumber(direct.totals.cost)} ₽</b> · кликов <b>${formatNumber(direct.totals.clicks)}</b> · конв. <b>${formatNumber(direct.totals.conversions)}</b>`
+      );
+    } else {
+      lines.push(`   • ${formatSourceUnavailable('Яндекс Директ', direct)}`);
+    }
+  }
   lines.push('');
 
   // 4. Search visibility snapshot
@@ -347,7 +425,11 @@ export function renderSummaryReport({
 
   if (showYandexWm) {
     if (yandexWm?.status === 'ok') {
-      if (yandexWm.limitedScope) {
+      if (yandexWm.notLoadedYet) {
+        lines.push(
+          `   • <b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 права подтверждены' : '🟡 ждёт подтверждения'} (данные индекса ещё загружаются)`
+        );
+      } else if (yandexWm.limitedScope) {
         lines.push(
           `   • <b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 права подтверждены' : '🟡 ждёт подтверждения'} (базовый API-доступ)`
         );
@@ -362,7 +444,7 @@ export function renderSummaryReport({
   }
 
   // 5. Actionable recommendations
-  const tips = buildRecommendations({ project, seo, radio, ga4, metrika, tone });
+  const tips = buildRecommendations({ project, seo, radio, product, direct, ga4, metrika, tone });
   lines.push('');
   lines.push(`<b>${isLive(tone) ? '💡 Что делать дальше:' : '💡 Рекомендации:'}</b>`);
   lines.push(`<blockquote>${tips.map((t) => `• ${escapeHtml(t)}`).join('\n')}</blockquote>`);
@@ -372,6 +454,10 @@ export function renderSummaryReport({
     `SEO:${seo?.score ?? '?'}`,
   ];
   if (showRadio) snapshotParts.push(`Live:${radio?.status === 'ok' ? radio.totalListeners : 'DOWN'}`);
+  if (showProduct) snapshotParts.push(`Worker:${product?.status === 'ok' && product.workerAlive ? 'OK' : 'DOWN'}`);
+  if (showDirect && direct?.status === 'ok' && direct.account?.available) {
+    snapshotParts.push(`Direct:${Math.round(direct.account.balance)}RUB`);
+  }
   if (ga4?.status === 'ok') snapshotParts.push(`GA4:${ga4.summary.activeUsers}u/${ga4.summary.sessions}s`);
   if (showMetrika && metrika?.status === 'ok') snapshotParts.push(`YM:${metrika.summary.visits}v`);
   if (gsc?.status === 'ok') snapshotParts.push(`GSC:${gsc.totals.clicks}c/${gsc.totals.impressions}i`);
@@ -786,7 +872,11 @@ export function renderSeoOverviewReport({ project = null, seo, gsc, yandexWm, bi
 
   if (showYandexWm) {
     if (yandexWm?.status === 'ok') {
-      if (yandexWm.limitedScope) {
+      if (yandexWm.notLoadedYet) {
+        lines.push(
+          `<b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 сайт подтверждён' : '🟡 не подтверждён'} (индекс ещё загружается)`
+        );
+      } else if (yandexWm.limitedScope) {
         lines.push(
           `<b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 сайт подтверждён' : '🟡 не подтверждён'} (<code>${escapeHtml(yandexWm.hostUrl || '')}</code>)`
         );
@@ -921,7 +1011,12 @@ export function renderSearchEnginesReport({ project = null, yandexWm, bing }) {
 
   if (yandexWm?.status === 'ok') {
     lines.push('<b>Яндекс Вебмастер:</b>');
-    if (yandexWm.limitedScope) {
+    if (yandexWm.notLoadedYet) {
+      lines.push(
+        `• Статус хоста: ${yandexWm.verified ? '🟢 права подтверждены' : '🟡 права не подтверждены'}`
+      );
+      lines.push('• Сайт недавно добавлен — Яндекс Вебмастер ещё загружает индекс и ИКС.');
+    } else if (yandexWm.limitedScope) {
       lines.push(
         `• Статус хоста: ${yandexWm.verified ? '🟢 права подтверждены' : '🟡 права не подтверждены'}`
       );
@@ -1109,6 +1204,207 @@ export function renderSettingsReport({ project = null, settings, tone = 'live' }
   ].join('\n');
 }
 
+export function renderProductStatusReport({ project = null, product, tone = 'live' }) {
+  const lines = [
+    `<b>🎛 Статус студии · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>Срез на ${formatMskTime()} МСК</i>`,
+    '',
+  ];
+
+  if (product?.status === 'not_configured') {
+    lines.push(formatSourceUnavailable('API студии', product));
+    return lines.join('\n');
+  }
+
+  if (!product || product.status !== 'ok') {
+    lines.push('🔴 <b>Локальный API студии не отвечает.</b>');
+    lines.push(`Причина: <code>${escapeHtml(product?.api?.error || 'нет соединения')}</code>`);
+    return lines.join('\n');
+  }
+
+  lines.push(
+    `🟢 API в норме (<code>${product.api.ttfbMs} мс</code>) · Воркер: ${product.workerAlive ? '🟢 жив' : '🔴 остановлен'}${product.queuePaused ? ' · ⏸ очередь на паузе' : ''}`
+  );
+  lines.push(
+    `• Очередь: <b>${formatNumber(product.queuedCount)}</b> · В работе: <b>${formatNumber(product.runningCount)}</b>${product.toolsCount !== null ? ` · Инструментов: <b>${formatNumber(product.toolsCount)}</b>` : ''}`
+  );
+  lines.push(
+    `• Режим доступа: <code>${escapeHtml(product.accessControlMode || '—')}</code> · Оплата: <code>${escapeHtml(product.paymentProviderMode || '—')}</code>`
+  );
+
+  if (product.db?.status === 'ok') {
+    const { users, jobs, payments } = product.db;
+    lines.push('');
+    lines.push('<b>Пользователи и задачи (SQLite):</b>');
+    lines.push(
+      `• Юзеры: <b>${formatNumber(users.total)}</b> (одобрены: <b>${formatNumber(users.approved)}</b> · ждут: <b>${formatNumber(users.pending)}</b>)`
+    );
+    lines.push(
+      `• Новые: <b>${formatNumber(users.new24h)}</b> за 24ч / <b>${formatNumber(users.new7d)}</b> за 7д · Активны 24ч: <b>${formatNumber(users.active24h)}</b>`
+    );
+    lines.push(
+      `• Задачи: <b>${formatNumber(jobs.last24h)}</b> за 24ч / <b>${formatNumber(jobs.last7d)}</b> за 7д / <b>${formatNumber(jobs.total)}</b> всего (ошибок 24ч: <b>${formatNumber(jobs.failed24h)}</b>)`
+    );
+
+    lines.push('');
+    lines.push('<b>Реальные оплаты (без mock):</b>');
+    lines.push(
+      `• 24ч: <b>${formatNumber(payments.paid24h)}</b> опл. на <b>${formatNumber(payments.revenue24hRub)} ₽</b>`
+    );
+    lines.push(
+      `• 7д: <b>${formatNumber(payments.paid7d)}</b> опл. на <b>${formatNumber(payments.revenue7dRub)} ₽</b> · Всего: <b>${formatNumber(payments.revenueTotalRub)} ₽</b> (в ожидании: <b>${formatNumber(payments.pendingCount)}</b>)`
+    );
+
+    if (jobs.topTools7d?.length > 0) {
+      lines.push('');
+      lines.push('<b>Топ инструментов за 7д:</b>');
+      for (const t of jobs.topTools7d) {
+        lines.push(`• <code>${escapeHtml(t.toolId)}</code>: <b>${formatNumber(t.count)}</b>`);
+      }
+    }
+  } else if (product.db) {
+    lines.push('');
+    lines.push(formatSourceUnavailable('SQLite студии', product.db));
+  }
+
+  lines.push('');
+  lines.push(
+    `<blockquote>${
+      isLive(tone)
+        ? 'Открой вкладку "A/B-тест" ниже, чтобы видеть живое сравнение вариантов пополнения.'
+        : 'Для оценки эксперимента пополнений перейдите во вкладку "A/B-тест".'
+    }</blockquote>`
+  );
+
+  return lines.join('\n');
+}
+
+export function renderProductAbReport({ project = null, product, tone = 'live' }) {
+  const lines = [
+    `<b>🧪 A/B-тест · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>Срез на ${formatMskTime()} МСК (без mock-оплат)</i>`,
+    '',
+  ];
+
+  const ab = product?.abTest;
+  if (!ab || ab.status !== 'ok') {
+    lines.push(formatSourceUnavailable('Статистика A/B', ab));
+    return lines.join('\n');
+  }
+
+  lines.push(
+    `Эксперимент: <code>${escapeHtml(ab.experimentId)}</code> · Статус: <b>${ab.enabled ? '🟢 ВКЛ' : '⚪ ВЫКЛ'}</b>`
+  );
+  lines.push('');
+
+  for (const key of ['A', 'B']) {
+    const v = ab.variants?.[key];
+    if (!v) continue;
+    lines.push(`<b>Вариант ${key}:</b>`);
+    lines.push(
+      `• Юзеры: <b>${formatNumber(v.users)}</b> · Оплатили: <b>${formatNumber(v.paidUsers)}</b> (CR <b>${formatPercent(v.userConversionRate)}</b>)`
+    );
+    lines.push(
+      `• Счета: <b>${formatNumber(v.paidCount)}</b> / ${formatNumber(v.invoicesTotal)} (оплата счёта <b>${formatPercent(v.invoiceConversionRate)}</b>)`
+    );
+    lines.push(
+      `• Выручка: <b>${formatNumber(v.revenueRub)} ₽</b> · Ср. депозит: <b>${formatNumber(v.avgDepositRub)} ₽</b> · ARPU: <b>${formatNumber(v.arpuRub)} ₽</b>`
+    );
+    lines.push('');
+  }
+
+  const srm = ab.srm;
+  if (srm) {
+    if (!srm.ready) {
+      lines.push(`<b>Контроль сплита (SRM):</b> ⚪ мало данных (${formatNumber(srm.total)} юзеров, нужно от 20)`);
+    } else if (srm.warning) {
+      lines.push(
+        `<b>Контроль сплита (SRM):</b> 🔴 перекос! A=${formatPercent(srm.ratioA)} (chi2=${srm.chiSquare})`
+      );
+    } else {
+      lines.push(
+        `<b>Контроль сплита (SRM):</b> 🟢 ровно (A=${formatPercent(srm.ratioA)}, chi2=${srm.chiSquare})`
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push(
+    `<blockquote>${
+      isLive(tone)
+        ? 'Выводы по победителю делаем не раньше 14 дней и ~100 оплат на вариант, чтобы не словить шум.'
+        : 'Рекомендуется завершать оценку не ранее 14 календарных дней и достаточного объёма оплат.'
+    }</blockquote>`
+  );
+
+  return lines.join('\n');
+}
+
+function directCampaignBadge(state, status) {
+  if (state === 'ON') return '🟢';
+  if (status === 'DRAFT') return '📝';
+  if (state === 'SUSPENDED' || state === 'OFF') return '⏸';
+  return '⚪';
+}
+
+export function renderDirectReport({ project = null, period = '7d', direct, tone = 'live' }) {
+  const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
+  const lines = [
+    `<b>💰 Яндекс Директ · ${escapeHtml(projectTitle(project))} (${periodLabel})</b>`,
+    `<i>${formatMskTime()} МСК${direct?.fromCache ? ' · кэш 10м' : ''}</i>`,
+    '',
+  ];
+
+  if (!direct || direct.status !== 'ok') {
+    lines.push(formatSourceUnavailable('Яндекс Директ', direct));
+    return lines.join('\n');
+  }
+
+  if (direct.account?.available) {
+    const pauseFlag = direct.account.pausedByDayBudget ? ' · 🟡 пауза по дневному бюджету' : '';
+    lines.push(
+      `<b>Баланс (${escapeHtml(direct.login)}):</b> <b>${formatNumber(direct.account.balance)} ${escapeHtml(direct.account.currency)}</b>${pauseFlag}`
+    );
+  }
+
+  const t = direct.totals;
+  lines.push('');
+  lines.push(`<b>Итоги (${periodLabel}):</b>`);
+  if (direct.reportAvailable === false) {
+    lines.push('• Отчёт по статистике временно недоступен.');
+  } else {
+    lines.push(
+      `• Показы: <b>${formatNumber(t.impressions)}</b> · Клики: <b>${formatNumber(t.clicks)}</b> · CTR: <b>${formatPercent(t.ctr, true)}</b>`
+    );
+    lines.push(
+      `• Расход: <b>${formatNumber(t.cost)} ₽</b> · Ср. CPC: <b>${formatDecimal(t.avgCpc, 1)} ₽</b>`
+    );
+    lines.push(
+      `• Конверсии: <b>${formatNumber(t.conversions)}</b>${t.cpa !== null ? ` · CPA: <b>${formatNumber(t.cpa)} ₽</b>` : ''}`
+    );
+  }
+
+  if (direct.campaigns?.length > 0) {
+    lines.push('');
+    lines.push('<b>Кампании:</b>');
+    for (const c of direct.campaigns.slice(0, 8)) {
+      const badge = directCampaignBadge(c.state, c.status);
+      lines.push(
+        `${badge} <b>${escapeHtml(c.name)}</b> (<code>#${c.id}</code>)`
+      );
+      lines.push(
+        `   Статус: <code>${escapeHtml(c.state)}/${escapeHtml(c.status)}</code> · клики: <b>${formatNumber(c.clicks)}</b> · расход: <b>${formatNumber(c.cost)} ₽</b> · конв.: <b>${formatNumber(c.conversions)}</b>`
+      );
+    }
+  }
+
+  const tips = buildRecommendations({ project, direct, tone });
+  lines.push('');
+  lines.push(`<blockquote>${tips.map((item) => `• ${escapeHtml(item)}`).join('\n')}</blockquote>`);
+
+  return lines.join('\n');
+}
+
 export function renderSourcesReport(config) {
   const flag = (ok) => (ok ? '🟢 настроен' : '⚪ не настроен');
   const googleAuthOk = isGoogleAuthConfigured(config);
@@ -1125,6 +1421,9 @@ export function renderSourcesReport(config) {
   if (config.hasRadio) {
     lines.push(`• <b>Радио API:</b> 🟢 настроен · SQLite: ${flag(Boolean(config.radioDbPath))}`);
   }
+  if (config.hasProduct) {
+    lines.push(`• <b>Студия API:</b> 🟢 настроен · A/B API: ${flag(Boolean(config.productInternalSecret))} · SQLite: ${flag(Boolean(config.productDbPath))}`);
+  }
 
   lines.push(
     `• <b>Google Analytics 4:</b> ${config.ga4PropertyId ? `${googleAuthOk ? '🟢' : '🟡'} Property <code>${escapeHtml(config.ga4PropertyId)}</code>${config.gaMeasurementId ? ` (${escapeHtml(config.gaMeasurementId)})` : ''}` : '⚪ не настроен'}`,
@@ -1133,6 +1432,7 @@ export function renderSourcesReport(config) {
     `• <b>Авторизация Google API:</b> ${googleAuthNote}`,
     `• <b>Яндекс Метрика:</b> ${flag(Boolean(config.yandexOauthToken && config.yandexMetrikaId))}`,
     `• <b>Яндекс Вебмастер:</b> ${flag(Boolean(config.yandexOauthToken && config.yandexWebmasterHost))}`,
+    `• <b>Яндекс Директ:</b> ${config.hasDirect ? `🟢 <code>${escapeHtml(config.yandexDirectLogin)}</code>` : '⚪ не настроен'}`,
     `• <b>Microsoft Clarity:</b> ${flag(Boolean(config.clarityApiToken))}`,
     `• <b>Bing Webmaster:</b> ${flag(Boolean(config.bingApiKey))}`,
     `• <b>PageSpeed Insights:</b> 🟢 работает ${config.psiApiKey ? '(с ключом)' : '(без ключа, базовый лимит)'}`,

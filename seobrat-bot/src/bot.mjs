@@ -6,6 +6,7 @@ import {
   buildMainReplyKeyboard,
   buildSummaryKeyboard,
   buildRadioKeyboard,
+  buildProductKeyboard,
   buildTrafficKeyboard,
   buildSeoKeyboard,
   buildUxKeyboard,
@@ -21,10 +22,13 @@ import {
   renderRadioLiveReport,
   renderRadioChatReport,
   renderRadioMomentsReport,
+  renderProductStatusReport,
+  renderProductAbReport,
   renderTrafficOverview,
   renderGa4FunnelReport,
   renderGa4ChannelsReport,
   renderMetrikaReport,
+  renderDirectReport,
   renderSeoOverviewReport,
   renderSeoAuditReport,
   renderGscReport,
@@ -36,6 +40,7 @@ import {
   renderSourcesReport,
 } from './reports.mjs';
 import { collectRadioStats } from './collectors/radio.mjs';
+import { collectProductStats } from './collectors/product.mjs';
 import { collectSeoHealth } from './collectors/seoHealth.mjs';
 import { getIndexNowPayload, pingIndexNow } from './collectors/indexnow.mjs';
 import {
@@ -47,6 +52,7 @@ import {
   collectYandexMetrika,
   collectYandexWebmaster,
 } from './collectors/yandex.mjs';
+import { collectYandexDirect } from './collectors/direct.mjs';
 import { collectClarity } from './collectors/clarity.mjs';
 import { collectBingWebmaster } from './collectors/bing.mjs';
 import { collectPageSpeed } from './collectors/pagespeed.mjs';
@@ -68,6 +74,7 @@ export class SeoBratBot {
     this.indexNowConfirmations = new Map();
     const sources = {
       collectRadioStats,
+      collectProductStats,
       collectSeoHealth,
       pingIndexNow,
       collectGa4Realtime,
@@ -75,6 +82,7 @@ export class SeoBratBot {
       collectGscReport,
       collectYandexMetrika,
       collectYandexWebmaster,
+      collectYandexDirect,
       collectClarity,
       collectBingWebmaster,
       collectPageSpeed,
@@ -298,6 +306,12 @@ export class SeoBratBot {
       project.hasRadio
         ? this.collectors.collectRadioStats(project)
         : Promise.resolve({ status: 'not_configured' }),
+      project.hasProduct
+        ? this.collectors.collectProductStats(project)
+        : Promise.resolve({ status: 'not_configured' }),
+      project.hasDirect
+        ? this.collectors.collectYandexDirect(project, period, { db: this.db, force: forceRefresh })
+        : Promise.resolve({ status: 'not_configured' }),
       this.collectors.collectSeoHealth(project),
       this.collectors.collectGa4Report(project, period, { db: this.db, force: forceRefresh }),
       this.collectors.collectGa4Realtime(project),
@@ -386,13 +400,15 @@ export class SeoBratBot {
       if (summaryCache && !summaryCache.has(cacheKey)) {
         summaryCache.set(cacheKey, this.collectSummary(project, period, forceRefresh));
       }
-      const [radio, seo, ga4, ga4Realtime, metrika, gsc, yandexWm] =
+      const [radio, product, direct, seo, ga4, ga4Realtime, metrika, gsc, yandexWm] =
         await (summaryCache?.get(cacheKey) ?? this.collectSummary(project, period, forceRefresh));
       const rendered = renderSummaryReport({
         project,
         period,
         tone,
         radio,
+        product,
+        direct,
         seo,
         ga4,
         ga4Realtime,
@@ -423,6 +439,20 @@ export class SeoBratBot {
       return {
         html,
         replyMarkup: buildRadioKeyboard(radioProject, { tab }),
+      };
+    }
+
+    // 2b. Product studio / A/B test
+    if (route === 'product:status' || route === 'product:ab') {
+      const tab = route.split(':')[1];
+      const productProject = project.hasProduct ? project : (projects.find((p) => p.hasProduct) || project);
+      const product = await this.collectors.collectProductStats(productProject);
+      const html = tab === 'ab'
+        ? renderProductAbReport({ project: productProject, product, tone })
+        : renderProductStatusReport({ project: productProject, product, tone });
+      return {
+        html,
+        replyMarkup: buildProductKeyboard(productProject, { tab, projects }),
       };
     }
 
@@ -468,6 +498,17 @@ export class SeoBratBot {
         return {
           html: renderMetrikaReport({ project, period, metrika }),
           replyMarkup: buildTrafficKeyboard(project, { period, tab: 'metrika', projects }),
+        };
+      }
+
+      if (tab === 'direct') {
+        const direct = await this.collectors.collectYandexDirect(project, period, {
+          db: this.db,
+          force: forceRefresh,
+        });
+        return {
+          html: renderDirectReport({ project, period, direct, tone }),
+          replyMarkup: buildTrafficKeyboard(project, { period, tab: 'direct', projects }),
         };
       }
 
@@ -661,7 +702,19 @@ export class SeoBratBot {
     }
 
     if (cmd === '/live' || rawText === MENU_LABELS.LIVE) {
-      await this.openRouteInNewMessage(chatId, 'radio:live');
+      const active = this.getActiveProject(chatId);
+      const targetRoute = !active.hasRadio && active.hasProduct ? 'product:status' : 'radio:live';
+      await this.openRouteInNewMessage(chatId, targetRoute);
+      return;
+    }
+
+    if (cmd === '/studio') {
+      await this.openRouteInNewMessage(chatId, 'product:status');
+      return;
+    }
+
+    if (cmd === '/direct') {
+      await this.openRouteInNewMessage(chatId, 'traffic:direct:7d');
       return;
     }
 
@@ -698,7 +751,7 @@ export class SeoBratBot {
     // Friendly hint for free-form text
     await this.api.sendMessage(
       chatId,
-      'Используй кнопки внизу или команды: /project, /report, /live, /traffic, /seo, /clarity, /speed, /digest, /settings.',
+      'Используй кнопки внизу или команды: /project, /report, /live, /studio, /traffic, /direct, /seo, /clarity, /speed, /digest, /settings.',
       { reply_markup: buildMainReplyKeyboard() }
     );
   }
@@ -749,8 +802,14 @@ export class SeoBratBot {
       const stack = this.db.getNavStack(chatId);
       const current = stack[stack.length - 1] || 'summary:7d';
       let nextRoute = current === 'projects:list' ? 'summary:7d' : current;
-      if (!target.hasRadio && nextRoute.startsWith('radio:')) nextRoute = 'summary:7d';
+      if (!target.hasRadio && nextRoute.startsWith('radio:')) {
+        nextRoute = target.hasProduct ? 'product:status' : 'summary:7d';
+      }
+      if (!target.hasProduct && nextRoute.startsWith('product:')) {
+        nextRoute = target.hasRadio ? 'radio:live' : 'summary:7d';
+      }
       if (!target.yandexMetrikaId && nextRoute.startsWith('traffic:metrika:')) nextRoute = 'traffic:7d';
+      if (!target.hasDirect && nextRoute.startsWith('traffic:direct:')) nextRoute = 'traffic:7d';
       await this._renderCallbackRoute(chatId, msg, nextRoute, { push: false });
       return;
     }

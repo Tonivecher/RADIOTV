@@ -183,6 +183,20 @@ function normalizeProject(raw, env, index) {
   const radioDbPath = resolveEnvField(raw, 'radioDbPath', 'radioDbPathEnv', env, '');
   const hasRadio = Boolean(radioApiBase);
 
+  const productApiBase = optionalServiceUrl(
+    resolveEnvField(raw, 'productApiBase', 'productApiBaseEnv', env, ''),
+    `PROJECT[${index}].PRODUCT_API_BASE`
+  );
+  const productDbPath = resolveEnvField(raw, 'productDbPath', 'productDbPathEnv', env, '');
+  const productInternalSecret = resolveEnvField(
+    raw,
+    'productInternalSecret',
+    'productInternalSecretEnv',
+    env,
+    ''
+  );
+  const hasProduct = Boolean(productApiBase);
+
   const rawSeo = raw.seo && typeof raw.seo === 'object' ? raw.seo : {};
   const alternateLocales = normalizeAlternateLocales(rawSeo.alternateLocales);
   const defaultLocale = String(rawSeo.defaultLocale || (alternateLocales.length > 0 ? 'en' : '')).trim().toLowerCase();
@@ -231,6 +245,27 @@ function normalizeProject(raw, env, index) {
     ? String(rawSeo.healthPath || '').trim()
     : (hasRadio ? '/api/health' : '');
 
+  const yandexMetrikaId = resolveEnvField(raw, 'yandexMetrikaId', 'yandexMetrikaIdEnv', env, '');
+  const yandexOauthToken = resolveEnvField(raw, 'yandexOauthToken', 'yandexOauthTokenEnv', env, '');
+  const yandexWebmasterHost = resolveEnvField(raw, 'yandexWebmasterHost', 'yandexWebmasterHostEnv', env, '');
+  const yandexDirectLogin = resolveEnvField(raw, 'yandexDirectLogin', 'yandexDirectLoginEnv', env, '');
+  const yandexDirectToken = resolveEnvField(
+    raw,
+    'yandexDirectToken',
+    'yandexDirectTokenEnv',
+    env,
+    yandexOauthToken
+  );
+  const yandexDirectCampaignIds = parseCsvList(
+    raw.yandexDirectCampaignIdsEnv
+      ? env[raw.yandexDirectCampaignIdsEnv]
+      : (raw.yandexDirectCampaignIds ?? '')
+  )
+    .map(Number)
+    .filter((id) => Number.isSafeInteger(id) && id > 0);
+  const yandexDirectLowBalanceRub = Math.max(0, Number(raw.yandexDirectLowBalanceRub || 0) || 0);
+  const hasDirect = Boolean(yandexDirectLogin && yandexDirectToken);
+
   const project = {
     id,
     name,
@@ -240,6 +275,12 @@ function normalizeProject(raw, env, index) {
     hasRadio,
     radioApiBase,
     radioDbPath,
+    hasProduct,
+    productApiBase,
+    productDbPath,
+    productInternalSecret,
+    productHealthPath: String(raw.productHealthPath || '/api/health').trim(),
+    productAbStatsPath: String(raw.productAbStatsPath || '/api/internal/admin/ab-stats').trim(),
 
     ga4PropertyId: resolveEnvField(raw, 'ga4PropertyId', 'ga4PropertyIdEnv', env, ''),
     gscSiteUrl,
@@ -272,9 +313,14 @@ function normalizeProject(raw, env, index) {
       env.GOOGLE_OAUTH_REFRESH_TOKEN || ''
     ),
 
-    yandexMetrikaId: resolveEnvField(raw, 'yandexMetrikaId', 'yandexMetrikaIdEnv', env, ''),
-    yandexOauthToken: resolveEnvField(raw, 'yandexOauthToken', 'yandexOauthTokenEnv', env, ''),
-    yandexWebmasterHost: resolveEnvField(raw, 'yandexWebmasterHost', 'yandexWebmasterHostEnv', env, ''),
+    yandexMetrikaId,
+    yandexOauthToken,
+    yandexWebmasterHost,
+    hasDirect,
+    yandexDirectLogin,
+    yandexDirectToken,
+    yandexDirectCampaignIds,
+    yandexDirectLowBalanceRub,
 
     clarityProjectId: resolveEnvField(raw, 'clarityProjectId', 'clarityProjectIdEnv', env, ''),
     clarityApiToken: resolveEnvField(raw, 'clarityApiToken', 'clarityApiTokenEnv', env, ''),
@@ -310,6 +356,7 @@ function normalizeProject(raw, env, index) {
       requireIndexNow: rawSeo.requireIndexNow !== undefined ? Boolean(rawSeo.requireIndexNow) : Boolean(indexNowKey),
       expectedGoogleVerification,
       googleDnsVerification: String(rawSeo.googleDnsVerification || '').trim(),
+      yandexDnsVerification: String(rawSeo.yandexDnsVerification || '').trim(),
       expectedYandexVerifications,
       expectedBingVerification,
     },

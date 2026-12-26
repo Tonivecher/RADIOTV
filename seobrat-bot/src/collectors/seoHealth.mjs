@@ -507,6 +507,11 @@ export async function collectSeoHealth(
   const expectedYandexVerifs = seoCfg.expectedYandexVerifications ?? config.expectedYandexVerifications ?? [];
   const expectedBingVerif = seoCfg.expectedBingVerification ?? config.expectedBingVerification ?? '';
   const googleDnsVerif = seoCfg.googleDnsVerification || '';
+  const yandexDnsVerif = seoCfg.yandexDnsVerification || '';
+  const dnsProviders = [
+    googleDnsVerif ? 'Google' : null,
+    yandexDnsVerif ? 'Яндекс' : null,
+  ].filter(Boolean);
 
   const googleVerifs = extractAllMetaContents(homeHtml, 'google-site-verification');
   const yandexVerifs = extractAllMetaContents(homeHtml, 'yandex-verification');
@@ -536,13 +541,13 @@ export async function collectSeoHealth(
         ? `Все ${verificationCount} мета-тега подтверждены`
         : `Отсутствуют: ${missingVerifs.join(', ')}`
     );
-  } else if (googleDnsVerif) {
+  } else if (dnsProviders.length > 0) {
     addCheck(
       'verifications',
       'Верификация поисковиков (DNS TXT)',
       'ok',
       8,
-      'Подтверждение Google настроено через DNS TXT (Domain property)'
+      `Подтверждение настроено через DNS TXT (${dnsProviders.join(', ')})`
     );
   } else {
     addCheck(

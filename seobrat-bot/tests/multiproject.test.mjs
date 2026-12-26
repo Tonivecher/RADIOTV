@@ -6,13 +6,16 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../src/config.mjs';
 import { BotDatabase } from '../src/db.mjs';
 import { SeoBratBot } from '../src/bot.mjs';
 import { BotScheduler } from '../src/scheduler.mjs';
 import { collectSeoHealth } from '../src/collectors/seoHealth.mjs';
 import { collectGa4Report, getGoogleAccessToken } from '../src/collectors/google.mjs';
-import { buildExternalLinks, buildSummaryKeyboard } from '../src/keyboards.mjs';
+import { collectProductStats, computeSrmCheck } from '../src/collectors/product.mjs';
+import { collectYandexDirect, parseDirectReportTsv } from '../src/collectors/direct.mjs';
+import { buildExternalLinks, buildSummaryKeyboard, MENU_LABELS } from '../src/keyboards.mjs';
 
 globalThis.fetch = () => { throw new Error('Tests require an injected fetch'); };
 
@@ -317,5 +320,181 @@ test('multi-project watchdog monitors all projects independently without radio c
   assert.equal(events[0].key, 'web:site_home');
   assert.match(sent[0].text, /Web App/);
   assert.match(sent[0].text, /app\.example\.invalid/);
+  db.close();
+});
+
+test('collectProductStats reads health, A/B stats with SRM, and SQLite excluding mock payments', async (t) => {
+  const dir = temp(t);
+  const dbPath = join(dir, 'product.db');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pdb = new DatabaseSync(dbPath);
+  pdb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, access_status TEXT, created_at REAL, last_seen_at REAL, ab_topup_variant TEXT);
+    CREATE TABLE jobs (token TEXT PRIMARY KEY, tool_id TEXT, status TEXT, created_at REAL);
+    CREATE TABLE platega_payments (id INTEGER PRIMARY KEY, user_id INTEGER, provider_mode TEXT, amount_kopeks INTEGER, status TEXT, is_paid INTEGER, paid_at REAL, created_at REAL);
+    INSERT INTO users VALUES (1, 'approved', ${nowSec - 100}, ${nowSec - 50}, 'A'), (2, 'pending', ${nowSec - 200}, ${nowSec - 100}, 'B');
+    INSERT INTO jobs VALUES ('j1', 'stems', 'done', ${nowSec - 120}), ('j2', 'stems', 'failed', ${nowSec - 60});
+    INSERT INTO platega_payments VALUES
+      (1, 1, '2328', 500000, 'CONFIRMED', 1, ${nowSec - 90}, ${nowSec - 100}),
+      (2, 2, 'mock', 999900, 'CONFIRMED', 1, ${nowSec - 90}, ${nowSec - 100}),
+      (3, 2, 'platega', 300000, 'PENDING', 0, NULL, ${nowSec - 30});
+  `);
+  pdb.close();
+
+  const project = {
+    name: 'Studio',
+    hasProduct: true,
+    productApiBase: 'http://127.0.0.1:8710',
+    productInternalSecret: 'synthetic-secret',
+    productDbPath: dbPath,
+  };
+  const res = await collectProductStats(project, {
+    fetchImpl: async (url, opts) => {
+      if (url.endsWith('/api/health')) {
+        return Response.json({
+          ok: true, service: 'STUDIO', worker_alive: true, queue_paused: false,
+          queued_count: 1, running_count: 2, tools_count: 31,
+          payment_provider_mode: '2328', access_control_mode: 'open',
+        });
+      }
+      assert.equal(opts.headers['X-Internal-Secret'], 'synthetic-secret');
+      return Response.json({
+        enabled: true,
+        experiment_id: 'topup_anchor_v1',
+        variants: {
+          A: { users: 50, invoices_total: 20, paid_count: 10, paid_users: 8, revenue_kopeks: 3000000, avg_deposit_kopeks: 300000 },
+          B: { users: 50, invoices_total: 18, paid_count: 9, paid_users: 9, revenue_kopeks: 4500000, avg_deposit_kopeks: 500000 },
+        },
+      });
+    },
+  });
+
+  assert.equal(res.status, 'ok');
+  assert.equal(res.workerAlive, true);
+  assert.equal(res.queuedCount, 1);
+  assert.equal(res.db.users.total, 2);
+  assert.equal(res.db.jobs.last24h, 2);
+  assert.equal(res.db.jobs.failed24h, 1);
+  assert.equal(res.db.payments.paid24h, 1);
+  assert.equal(res.db.payments.revenue24hRub, 5000);
+  assert.equal(res.db.payments.pendingCount, 1);
+  assert.equal(res.abTest.status, 'ok');
+  assert.equal(res.abTest.variants.B.revenueRub, 45000);
+  assert.equal(res.abTest.srm.warning, false);
+  assert.equal(computeSrmCheck(80, 20).warning, true);
+});
+
+test('collectYandexDirect fetches campaigns, balance, and TSV report with cache and safe errors', async () => {
+  const db = new BotDatabase(':memory:');
+  try {
+    const tsv = 'CampaignId\tCampaignName\tImpressions\tClicks\tCtr\tAvgCpc\tCost\tConversions\n718048995\tSearch\t1000\t50\t5.00\t20.00\t1000.00\t4\n';
+    assert.equal(parseDirectReportTsv(tsv).length, 1);
+    let calls = 0;
+    const project = {
+      yandexDirectLogin: 'test-login',
+      yandexDirectToken: 'synthetic-direct-token',
+      yandexDirectCampaignIds: [718048995],
+    };
+    const fetchImpl = async (url, opts) => {
+      calls++;
+      assert.equal(opts.redirect, 'error');
+      if (url.includes('/v501/campaigns')) {
+        return Response.json({
+          result: {
+            Campaigns: [{
+              Id: 718048995, Name: 'Search', State: 'ON', Status: 'ACCEPTED',
+              Currency: 'RUB', DailyBudget: { Amount: 500000000 },
+            }],
+          },
+        });
+      }
+      if (url.includes('/live/v4/json/')) {
+        return Response.json({ data: { Accounts: [{ Amount: '8000', Currency: 'RUB' }] } });
+      }
+      return new Response(tsv, { status: 200 });
+    };
+
+    const r1 = await collectYandexDirect(project, '7d', { db, fetchImpl });
+    assert.equal(r1.status, 'ok');
+    assert.equal(r1.account.balance, 8000);
+    assert.equal(r1.totals.clicks, 50);
+    assert.equal(r1.totals.cost, 1000);
+    assert.equal(r1.totals.cpa, 250);
+    assert.equal(r1.campaigns[0].dailyBudget, 500);
+
+    const r2 = await collectYandexDirect(project, '7d', { db, fetchImpl });
+    assert.equal(r2.fromCache, true);
+    assert.equal(calls, 3);
+  } finally {
+    db.close();
+  }
+});
+
+test('bot routes /studio, /direct, product:ab and watchdog alerts on dead worker or low Direct balance', async (t) => {
+  const dir = temp(t);
+  const cfgPath = join(dir, 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [{
+      id: 'app',
+      name: 'Studio App',
+      shortName: 'Studio',
+      siteUrl: 'https://app.example.invalid',
+      productApiBase: 'http://127.0.0.1:8710',
+      yandexDirectLogin: 'login-1',
+      yandexDirectToken: 'tok-1',
+      yandexDirectLowBalanceRub: 1500,
+    }],
+  }));
+  const config = loadConfig({ OWNER_IDS: '100001', PROJECTS_CONFIG_PATH: cfgPath }, { loadEnvFile: false });
+  const db = new BotDatabase(':memory:');
+  const sent = [];
+  const api = {
+    async sendMessage(chatId, text, extra) { sent.push({ chatId, text, extra }); return { message_id: sent.length }; },
+    async editMessageText(chatId, msgId, text, extra) { sent.push({ chatId, text, extra }); return { message_id: msgId }; },
+    async answerCallbackQuery() { return true; },
+    async sendChatAction() { return true; },
+    async setMessageReaction() { return true; },
+  };
+  const collectors = {
+    collectProductStats: async () => ({
+      status: 'ok', api: { ok: true, ttfbMs: 9 }, workerAlive: false, queuePaused: false,
+      queuedCount: 3, runningCount: 0, toolsCount: 31, paymentProviderMode: '2328', accessControlMode: 'open',
+      abTest: {
+        status: 'ok', enabled: true, experimentId: 'topup_anchor_v1',
+        variants: {
+          A: { users: 30, invoicesTotal: 10, paidCount: 5, paidUsers: 5, revenueRub: 15000, avgDepositRub: 3000, arpuRub: 500, userConversionRate: 5 / 30, invoiceConversionRate: 0.5 },
+          B: { users: 30, invoicesTotal: 8, paidCount: 4, paidUsers: 4, revenueRub: 20000, avgDepositRub: 5000, arpuRub: 667, userConversionRate: 4 / 30, invoiceConversionRate: 0.5 },
+        },
+        srm: { ready: true, total: 60, ratioA: 0.5, chiSquare: 0, warning: false },
+      },
+      db: { status: 'not_configured', reason: 'test' },
+    }),
+    collectYandexDirect: async () => ({
+      status: 'ok', period: '7d', login: 'login-1',
+      account: { available: true, balance: 900, currency: 'RUB', pausedByDayBudget: false },
+      reportAvailable: true,
+      totals: { impressions: 500, clicks: 25, ctr: 5, avgCpc: 18, cost: 450, conversions: 2, cpa: 225 },
+      campaigns: [{ id: 1, name: 'Search', state: 'ON', status: 'ACCEPTED', clicks: 25, cost: 450, conversions: 2 }],
+    }),
+    collectSeoHealth: async () => ({ status: 'ok', score: 100, ttfbMs: 20, counts: { ok: 1, warn: 0, fail: 0 }, checks: [{ key: 'home_en', status: 'ok', detail: 'HTTP 200' }] }),
+  };
+
+  const bot = new SeoBratBot({ config, db, api, collectors });
+  await bot.handleUpdate({ message: { message_id: 1, chat: { id: 100001, type: 'private' }, from: { id: 100001 }, text: MENU_LABELS.LIVE } });
+  assert.match(sent.at(-1).text, /Статус студии/);
+  assert.match(sent.at(-1).text, /остановлен/);
+
+  const abScreen = await bot.buildScreen('product:ab', 100001);
+  assert.match(abScreen.html, /topup_anchor_v1/);
+  assert.match(abScreen.html, /20 000 ₽/);
+
+  const directScreen = await bot.buildScreen('traffic:direct:7d', 100001);
+  assert.match(directScreen.html, /Яндекс Директ/);
+  assert.match(directScreen.html, /900 RUB/);
+
+  const scheduler = new BotScheduler({ config, db, api, sendDigestForChat: async () => true, collectors });
+  const events = await scheduler.runWatchdog(1_760_000_000_000);
+  const keys = events.map((e) => e.key).sort();
+  assert.deepEqual(keys, ['direct_balance', 'product_worker']);
   db.close();
 });

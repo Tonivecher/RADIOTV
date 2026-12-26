@@ -58,13 +58,13 @@ test('invalid owners fail closed before startup changes or network calls', (t) =
   cpSync(fileURLToPath(new URL('../src', import.meta.url)), join(dir, 'src'), { recursive: true });
   const result = spawnSync(process.execPath, ['src/index.mjs'], {
     cwd: dir,
-    env: { OWNER_IDS: '17,bad', TELEGRAM_BOT_TOKEN: 'synthetic-token' },
+    env: { OWNER_IDS: '88888817,bad', TELEGRAM_BOT_TOKEN: 'synthetic-token' },
     encoding: 'utf8',
     timeout: 5000,
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Invalid or missing OWNER_IDS/);
-  assert.doesNotMatch(result.stderr, /17|synthetic-token/);
+  assert.doesNotMatch(result.stderr, /88888817|synthetic-token/);
 });
 
 test('private chat gates run before access checks and owner actions validate inputs', async () => {

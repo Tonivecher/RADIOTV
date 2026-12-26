@@ -78,6 +78,7 @@ export function buildExternalLinks(config) {
     bing: config.bingApiKey && siteRoot
       ? `https://www.bing.com/webmasters/home?siteUrl=${encodeURIComponent(siteRoot)}`
       : null,
+    direct: config.hasDirect ? 'https://direct.yandex.ru/' : null,
   };
 }
 
@@ -104,6 +105,8 @@ export function buildSummaryKeyboard(config, { period = '7d', snapshotText = '',
   const primaryRow = [];
   if (config.hasRadio) {
     primaryRow.push(inlineButton('📻 Эфир', { callbackData: 'radio:live', style: 'success' }));
+  } else if (config.hasProduct) {
+    primaryRow.push(inlineButton('🎛 Студия', { callbackData: 'product:status', style: 'success' }));
   } else {
     primaryRow.push(inlineButton('🔌 Источники', { callbackData: 'settings:sources', style: 'success' }));
   }
@@ -113,11 +116,19 @@ export function buildSummaryKeyboard(config, { period = '7d', snapshotText = '',
   );
   rows.push(primaryRow);
 
-  rows.push([
-    inlineButton('🎯 Clarity', { callbackData: 'ux:clarity', style: 'primary' }),
+  const secondaryRow = [];
+  if (config.hasDirect) {
+    secondaryRow.push(inlineButton('💰 Директ', { callbackData: `traffic:direct:${period}`, style: 'primary' }));
+  } else if (config.hasProduct) {
+    secondaryRow.push(inlineButton('🧪 A/B-тест', { callbackData: 'product:ab', style: 'primary' }));
+  } else {
+    secondaryRow.push(inlineButton('🎯 Clarity', { callbackData: 'ux:clarity', style: 'primary' }));
+  }
+  secondaryRow.push(
     inlineButton('⚡ PageSpeed', { callbackData: 'ux:speed', style: 'primary' }),
-    inlineButton('⚙️ Настройки', { callbackData: 'settings:main' }),
-  ]);
+    inlineButton('⚙️ Настройки', { callbackData: 'settings:main' })
+  );
+  rows.push(secondaryRow);
 
   const copyBtn = copyTextButton('📋 Скопировать статус', snapshotText);
   const siteRow = [];
@@ -157,6 +168,32 @@ export function buildRadioKeyboard(config, { tab = 'live' } = {}) {
       buildNavFooterRow({ includeBack: true }),
     ],
   };
+}
+
+export function buildProductKeyboard(config, { tab = 'status', projects = null } = {}) {
+  const links = buildExternalLinks(config);
+  const rows = [];
+  const switcher = buildProjectSwitcherRow(projects || config.projects, config.id);
+  if (switcher) rows.push(switcher);
+
+  rows.push([
+    inlineButton(tab === 'status' ? '● Студия' : 'Студия', {
+      callbackData: 'product:status',
+      style: tab === 'status' ? 'success' : null,
+    }),
+    inlineButton(tab === 'ab' ? '● A/B-тест' : 'A/B-тест', {
+      callbackData: 'product:ab',
+      style: tab === 'ab' ? 'primary' : null,
+    }),
+  ]);
+
+  const actionRow = [
+    inlineButton('🔄 Обновить', { callbackData: `product:${tab}`, style: 'success' }),
+  ];
+  if (links.site) actionRow.push(inlineButton('🌐 Открыть сайт', { url: links.site }));
+  rows.push(actionRow);
+  rows.push(buildNavFooterRow({ includeBack: true }));
+  return { inline_keyboard: rows };
 }
 
 export function buildTrafficKeyboard(config, { period = '7d', tab = 'overview', projects = null } = {}) {
@@ -204,11 +241,20 @@ export function buildTrafficKeyboard(config, { period = '7d', tab = 'overview', 
       })
     );
   }
+  if (config.hasDirect || tab === 'direct') {
+    tabRow2.push(
+      inlineButton(tab === 'direct' ? '● Директ' : 'Директ', {
+        callbackData: `traffic:direct:${period}`,
+        style: tab === 'direct' ? 'primary' : null,
+      })
+    );
+  }
   rows.push(tabRow2);
 
   const extRow = [];
-  if (links.ga4) extRow.push(inlineButton('📊 Открыть GA4', { url: links.ga4 }));
-  if (links.metrika) extRow.push(inlineButton('🟡 Открыть Метрику', { url: links.metrika }));
+  if (links.ga4) extRow.push(inlineButton('📊 GA4', { url: links.ga4 }));
+  if (links.metrika) extRow.push(inlineButton('🟡 Метрика', { url: links.metrika }));
+  if (links.direct) extRow.push(inlineButton('💰 Директ', { url: links.direct }));
   if (extRow.length > 0) rows.push(extRow);
 
   rows.push(buildNavFooterRow({ includeBack: true }));
@@ -388,6 +434,7 @@ export function buildSourcesKeyboard(config, { projects = null } = {}) {
 
   const row2 = [];
   if (links.webmaster) row2.push(inlineButton('Я.Вебмастер', { url: links.webmaster }));
+  if (links.direct) row2.push(inlineButton('Я.Директ', { url: links.direct }));
   if (links.clarity) row2.push(inlineButton('Clarity', { url: links.clarity }));
   if (links.bing) row2.push(inlineButton('Bing', { url: links.bing }));
   if (row2.length > 0) rows.push(row2);
@@ -438,6 +485,8 @@ export function buildWatchdogAlertKeyboard(project = null) {
   const row1 = [inlineButton('🔄 Перепроверить', { callbackData: 'seo:audit', style: 'primary' })];
   if (!project || project.hasRadio) {
     row1.push(inlineButton('📻 Проверить эфир', { callbackData: 'radio:live', style: 'success' }));
+  } else if (project.hasProduct) {
+    row1.push(inlineButton('🎛 Проверить студию', { callbackData: 'product:status', style: 'success' }));
   }
   return {
     inline_keyboard: [

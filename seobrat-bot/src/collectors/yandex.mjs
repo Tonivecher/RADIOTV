@@ -174,7 +174,7 @@ export async function collectYandexWebmaster(
   ]);
 
   if (!summaryRes.ok) {
-    if (summaryRes.status === 403) {
+    if (summaryRes.status === 403 || summaryRes.status === 404) {
       const hostsRes = await yandexFetch(
         fetchImpl,
         `https://api.webmaster.yandex.net/v4/user/${userId}/hosts`,
@@ -190,7 +190,8 @@ export async function collectYandexWebmaster(
             fetchedAt: Date.now(),
             verified: Boolean(host.verified),
             hostUrl: host.unicode_host_url || host.ascii_host_url || config.siteUrl,
-            limitedScope: true,
+            limitedScope: summaryRes.status === 403,
+            notLoadedYet: summaryRes.status === 404,
             sqi: null,
             searchablePages: null,
             excludedPages: null,

@@ -1,5 +1,7 @@
 import { collectSeoHealth } from './collectors/seoHealth.mjs';
 import { collectRadioStats } from './collectors/radio.mjs';
+import { collectProductStats } from './collectors/product.mjs';
+import { collectYandexDirect } from './collectors/direct.mjs';
 import {
   renderWatchdogAlert,
   renderWatchdogRecovery,
@@ -87,6 +89,8 @@ export class BotScheduler {
     this.collectors = {
       collectSeoHealth: collectors.collectSeoHealth || collectSeoHealth,
       collectRadioStats: collectors.collectRadioStats || collectRadioStats,
+      collectProductStats: collectors.collectProductStats || collectProductStats,
+      collectYandexDirect: collectors.collectYandexDirect || collectYandexDirect,
     };
     this.logger = logger;
     this.digestTimer = null;
@@ -187,10 +191,16 @@ export class BotScheduler {
     for (const project of projects) {
       const prefix = project.id === primaryId ? '' : `${project.id}:`;
       const host = projectHost(project);
-      const [seo, radio] = await Promise.all([
+      const [seo, radio, product, direct] = await Promise.all([
         collectSafely(this.collectors.collectSeoHealth, project),
         project.hasRadio
           ? collectSafely(this.collectors.collectRadioStats, project)
+          : Promise.resolve({ status: 'not_configured' }),
+        project.hasProduct
+          ? collectSafely(this.collectors.collectProductStats, project)
+          : Promise.resolve({ status: 'not_configured' }),
+        project.hasDirect && project.yandexDirectLowBalanceRub > 0
+          ? collectSafely(this.collectors.collectYandexDirect, project, '1d', { db: this.db })
           : Promise.resolve({ status: 'not_configured' }),
       ]);
 
@@ -212,6 +222,44 @@ export class BotScheduler {
           detail: radio.status === 'ok'
             ? (radio.channelsAvailable === false ? 'Список каналов недоступен' : `HTTP 200 · ${radio.api?.ttfbMs ?? '—'} мс`)
             : radio.api?.error || 'API недоступен',
+          projectName: project.name,
+          project,
+        });
+      }
+
+      if (project.hasProduct) {
+        checks.push({
+          key: `${prefix}product_api`,
+          label: `Локальный API ${project.name}`,
+          ok: product.status === 'ok',
+          detail: product.status === 'ok'
+            ? `HTTP 200 · ${product.api?.ttfbMs ?? '—'} мс`
+            : product.api?.error || 'API недоступен',
+          projectName: project.name,
+          project,
+        });
+        if (product.status === 'ok') {
+          checks.push({
+            key: `${prefix}product_worker`,
+            label: `Воркер обработки ${project.name}`,
+            ok: product.workerAlive === true,
+            detail: product.workerAlive
+              ? `жив · очередь ${product.queuedCount ?? 0}`
+              : 'worker_alive=false',
+            projectName: project.name,
+            project,
+          });
+        }
+      }
+
+      if (project.hasDirect && project.yandexDirectLowBalanceRub > 0 && direct.status === 'ok' && direct.account?.available) {
+        const threshold = project.yandexDirectLowBalanceRub;
+        const balance = direct.account.balance;
+        checks.push({
+          key: `${prefix}direct_balance`,
+          label: `Баланс Яндекс Директа (${project.yandexDirectLogin})`,
+          ok: balance >= threshold,
+          detail: `${Math.round(balance)} ${direct.account.currency} (порог ${threshold})`,
           projectName: project.name,
           project,
         });
