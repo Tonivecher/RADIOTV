@@ -8,20 +8,7 @@ const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/webmasters.readonly',
 ];
 
-const FUNNEL_EVENTS = [
-  'enter_ether',
-  'radio_play',
-  'radio_pause',
-  'channel_switch',
-  'view_change',
-  'dsp_toggle',
-  'dsp_preset_select',
-  'waveform_moment_drop',
-  'chat_message_send',
-  'language_switch',
-];
-
-const tokenMemoryCache = new WeakMap();
+const tokenMemoryCache = new Map();
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
@@ -78,11 +65,41 @@ function readServiceAccount(jsonPath) {
   }
 }
 
+function hasOauthRefreshCredentials(config) {
+  return Boolean(
+    config.googleOauthClientId &&
+    config.googleOauthClientSecret &&
+    config.googleOauthRefreshToken
+  );
+}
+
+export function isGoogleAuthConfigured(config) {
+  if (hasOauthRefreshCredentials(config)) return true;
+  return Boolean(config.googleSaJsonPath && fs.existsSync(config.googleSaJsonPath));
+}
+
+function authCacheKey(config) {
+  if (config.googleSaJsonPath) return `sa:${config.googleSaJsonPath}`;
+  if (hasOauthRefreshCredentials(config)) {
+    const hash = crypto
+      .createHash('sha256')
+      .update(`${config.googleOauthClientId}:${config.googleOauthRefreshToken}`)
+      .digest('hex')
+      .slice(0, 16);
+    return `oauth:${hash}`;
+  }
+  return null;
+}
+
 export async function getGoogleAccessToken(config, { fetchImpl = globalThis.fetch } = {}) {
-  let cache = tokenMemoryCache.get(config);
+  const key = authCacheKey(config);
+  if (!key) {
+    return { status: 'not_configured', reason: 'Не настроены ключи Google API (SA JSON или OAuth)' };
+  }
+  let cache = tokenMemoryCache.get(key);
   if (!cache) {
     cache = {};
-    tokenMemoryCache.set(config, cache);
+    tokenMemoryCache.set(key, cache);
   }
   if (cache.expiresAt > Date.now()) return { status: 'ok', token: cache.token };
   cache.inFlight ??= requestAccessToken(config, fetchImpl, cache).finally(() => { cache.inFlight = null; });
@@ -92,17 +109,31 @@ export async function getGoogleAccessToken(config, { fetchImpl = globalThis.fetc
 async function requestAccessToken(config, fetchImpl, cache) {
   const started = Date.now();
   try {
-    const saResult = readServiceAccount(config.googleSaJsonPath);
-    if (saResult.status !== 'ok') return saResult;
-    const assertion = signGoogleJwt({ ...saResult.sa, token_uri: GOOGLE_TOKEN_URL });
+    let bodyParams;
+    if (config.googleSaJsonPath && (fs.existsSync(config.googleSaJsonPath) || !hasOauthRefreshCredentials(config))) {
+      const saResult = readServiceAccount(config.googleSaJsonPath);
+      if (saResult.status !== 'ok') return saResult;
+      const assertion = signGoogleJwt({ ...saResult.sa, token_uri: GOOGLE_TOKEN_URL });
+      bodyParams = new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      });
+    } else if (hasOauthRefreshCredentials(config)) {
+      bodyParams = new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: config.googleOauthClientId,
+        client_secret: config.googleOauthClientSecret,
+        refresh_token: config.googleOauthRefreshToken,
+      });
+    } else {
+      return { status: 'not_configured', reason: 'Не настроены ключи Google API' };
+    }
+
     const res = await fetchImpl(GOOGLE_TOKEN_URL, {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion,
-      }).toString(),
+      body: bodyParams.toString(),
       signal: AbortSignal.timeout(12_000),
     });
     const data = await res.json().catch(() => null);
@@ -126,7 +157,8 @@ async function requestAccessToken(config, fetchImpl, cache) {
 async function googleApiFetch(config, fetchImpl, url, token, options) {
   const result = await requestGoogleApi(fetchImpl, url, token, options);
   if (result.status !== 401) return result;
-  const cache = tokenMemoryCache.get(config);
+  const key = authCacheKey(config);
+  const cache = key ? tokenMemoryCache.get(key) : null;
   if (cache?.token === token) cache.expiresAt = 0;
   const refreshed = await getGoogleAccessToken(config, { fetchImpl });
   if (refreshed.status !== 'ok') return { ...result, error: refreshed.reason };
@@ -243,7 +275,7 @@ export async function collectGa4Report(
     return { status: 'not_configured', reason: 'Не указан GA4_PROPERTY_ID' };
   }
 
-  const cacheKey = `ga4:${config.ga4PropertyId}:v2:${period}`;
+  const cacheKey = `ga4:${config.ga4PropertyId}:v3:${period}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -257,14 +289,17 @@ export async function collectGa4Report(
   )}:runReport`;
   const dateRanges = [{ startDate: periodToGa4StartDate(period), endDate: period === '1d' ? 'yesterday' : 'today' }];
 
+  const funnelEvents = Array.isArray(config.funnelEvents)
+    ? config.funnelEvents.map((ev) => (typeof ev === 'string' ? ev : ev.key)).filter(Boolean)
+    : [];
+  const customDimSpecs = Array.isArray(config.customDimensions) ? config.customDimensions : [];
+
   const [
     summaryRes,
     eventsRes,
     countriesRes,
     sourcesRes,
-    channelsRes,
-    viewsRes,
-    presetsRes,
+    ...dimResponses
   ] = await Promise.all([
     googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
@@ -280,21 +315,23 @@ export async function collectGa4Report(
         ],
       },
     }),
-    googleApiFetch(config, fetchImpl, url, auth.token, {
-      method: 'POST',
-      body: {
-        dateRanges,
-        dimensions: [{ name: 'eventName' }],
-        metrics: [{ name: 'eventCount' }],
-        dimensionFilter: {
-          filter: {
-            fieldName: 'eventName',
-            inListFilter: { values: FUNNEL_EVENTS },
+    funnelEvents.length > 0
+      ? googleApiFetch(config, fetchImpl, url, auth.token, {
+          method: 'POST',
+          body: {
+            dateRanges,
+            dimensions: [{ name: 'eventName' }],
+            metrics: [{ name: 'eventCount' }],
+            dimensionFilter: {
+              filter: {
+                fieldName: 'eventName',
+                inListFilter: { values: funnelEvents },
+              },
+            },
+            limit: Math.max(20, funnelEvents.length),
           },
-        },
-        limit: 20,
-      },
-    }),
+        })
+      : Promise.resolve({ ok: true, data: { rows: [] } }),
     googleApiFetch(config, fetchImpl, url, auth.token, {
       method: 'POST',
       body: {
@@ -316,36 +353,18 @@ export async function collectGa4Report(
       },
     }),
     // Custom dimensions — may fail independently if not yet registered in GA4 Admin
-    googleApiFetch(config, fetchImpl, url, auth.token, {
-      method: 'POST',
-      body: {
-        dateRanges,
-        dimensions: [{ name: 'customEvent:channel_id' }],
-        metrics: [{ name: 'eventCount' }],
-        orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
-        limit: 8,
-      },
-    }),
-    googleApiFetch(config, fetchImpl, url, auth.token, {
-      method: 'POST',
-      body: {
-        dateRanges,
-        dimensions: [{ name: 'customEvent:view' }],
-        metrics: [{ name: 'eventCount' }],
-        orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
-        limit: 8,
-      },
-    }),
-    googleApiFetch(config, fetchImpl, url, auth.token, {
-      method: 'POST',
-      body: {
-        dateRanges,
-        dimensions: [{ name: 'customEvent:preset_id' }],
-        metrics: [{ name: 'eventCount' }],
-        orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
-        limit: 8,
-      },
-    }),
+    ...customDimSpecs.map((spec) =>
+      googleApiFetch(config, fetchImpl, url, auth.token, {
+        method: 'POST',
+        body: {
+          dateRanges,
+          dimensions: [{ name: spec.dimension }],
+          metrics: [{ name: 'eventCount' }],
+          orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
+          limit: 8,
+        },
+      })
+    ),
   ]);
 
   if (!summaryRes.ok) {
@@ -354,14 +373,14 @@ export async function collectGa4Report(
 
   const row = summaryRes.data?.rows?.[0];
   const funnel = {};
-  for (const ev of FUNNEL_EVENTS) funnel[ev] = eventsRes.ok ? 0 : null;
+  for (const ev of funnelEvents) funnel[ev] = eventsRes.ok ? 0 : null;
   for (const r of eventsRes.data?.rows || []) {
     const name = r.dimensionValues?.[0]?.value;
     if (name) funnel[name] = parseMetricNumber(r, 0);
   }
 
   const mapDimRows = (res) =>
-    res.ok
+    res?.ok
       ? (res.data?.rows || [])
           .map((r) => ({
             key: r.dimensionValues?.[0]?.value || '',
@@ -369,6 +388,11 @@ export async function collectGa4Report(
           }))
           .filter((item) => item.key && item.key !== '(not set)')
       : [];
+
+  const customDimensions = {};
+  for (const [idx, spec] of customDimSpecs.entries()) {
+    customDimensions[spec.key] = mapDimRows(dimResponses[idx]);
+  }
 
   const result = {
     status: 'ok',
@@ -393,15 +417,11 @@ export async function collectGa4Report(
       sessions: parseMetricNumber(r, 0),
       users: parseMetricNumber(r, 1),
     })),
-    customDimensions: {
-      channels: mapDimRows(channelsRes),
-      views: mapDimRows(viewsRes),
-      presets: mapDimRows(presetsRes),
-    },
+    customDimensions,
     fromCache: false,
   };
 
-  const responses = [summaryRes, eventsRes, countriesRes, sourcesRes, channelsRes, viewsRes, presetsRes];
+  const responses = [summaryRes, eventsRes, countriesRes, sourcesRes, ...dimResponses];
   if (db && responses.every((response) => !response.malformed)) {
     db.setCache(cacheKey, result, 300);
   }

@@ -10,7 +10,7 @@ async function main() {
   try {
     config = loadConfig(process.env, { requireToken: true });
   } catch (error) {
-    const key = /^(OWNER_IDS|TELEGRAM_BOT_TOKEN|SITE_URL|RADIO_API_BASE)\b/.exec(error.message)?.[1];
+    const key = /^(OWNER_IDS|TELEGRAM_BOT_TOKEN|SITE_URL|RADIO_API_BASE|PROJECTS_CONFIG_PATH)\b/.exec(error.message)?.[1];
     console.error(key
       ? '[seobrat-bot] Invalid or missing ' + key
       : '[seobrat-bot] Invalid configuration');
@@ -43,7 +43,9 @@ async function main() {
     });
     const profileKey = `telegram-profile:${me.id}`;
     if (config.setupTelegramProfile && db.getState(profileKey) !== '1') {
-      const results = await setupBotProfile(api, config.avatarPath, console, stop.signal);
+      const results = await setupBotProfile(api, config.avatarPath, console, stop.signal, {
+        projects: config.projects,
+      });
       if (Object.values(results).every(Boolean)) db.setState(profileKey, '1');
     }
     if (stop.signal.aborted) return;

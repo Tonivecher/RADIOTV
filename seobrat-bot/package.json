@@ -1,7 +1,7 @@
 {
   "name": "seobrat-bot",
   "version": "1.0.0",
-  "description": "Telegram SEO & Analytics Command Center bot (@SEOBRATkabot) for ToniVecherRadio",
+  "description": "Multi-project Telegram SEO & Analytics Command Center bot",
   "type": "module",
   "private": true,
   "engines": {

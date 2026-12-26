@@ -49,7 +49,7 @@ test('bad Google key is isolated and healthy sections of the report still render
   assert.doesNotMatch(JSON.stringify(auth), /synthetic|private-path/);
   const db = new BotDatabase();
   try {
-    const config = loadConfig({ OWNER_IDS: '101', SITE_URL: site }, { loadEnvFile: false });
+    const config = loadConfig({ OWNER_IDS: '101', SITE_URL: site, RADIO_API_BASE: 'http://127.0.0.1:4321' }, { loadEnvFile: false });
     const bot = new SeoBratBot({ config, db, api: {}, collectors: {
       collectGa4Report: () => { throw new Error(sentinels); },
       collectGa4Realtime: async () => ({ status: 'error' }),
@@ -226,7 +226,11 @@ test('IndexNow rejects missing keys and sends only the configured site URLs with
     assert.equal((await pingIndexNow(bad, { fetchImpl })).status, 'not_configured');
   }
   assert.equal(calls, 0);
-  const result = await pingIndexNow({ siteUrl: site, indexNowKey: 'synthetic-key' }, { fetchImpl });
+  const result = await pingIndexNow({
+    siteUrl: site,
+    indexNowKey: 'synthetic-key',
+    indexNowUrls: [site + '/', site + '/?lang=ru'],
+  }, { fetchImpl });
   assert.equal(calls, 2);
   assert.equal(result.status, 'partial');
   assert.doesNotMatch(JSON.stringify(result), /synthetic-key|synthetic-private-path/);
@@ -303,10 +307,10 @@ test('report formatting accepts invalid dates and missing decimals', () => {
 
 test('SEO accepts deferred analytics in both locales, but flags leaks and partial rollout', async () => {
   const config = loadConfig({
-    OWNER_IDS: '101', SITE_URL: site,
+    OWNER_IDS: '101', SITE_URL: site, SEO_RU_PATH: '/?lang=ru', SEO_CONSENT_META_NAME: 'site-analytics',
     GTM_ID: 'GTM-TEST123', YANDEX_METRIKA_ID: '12345678', CLARITY_PROJECT_ID: 'abc123def4',
   }, { loadEnvFile: false });
-  const marker = '<meta name="radiotv-analytics" content="consent-required">';
+  const marker = '<meta name="site-analytics" content="consent-required">';
   const leak = '<noscript><img src="https://mc.yandex.ru/watch/12345678"></noscript>';
   for (const [en, ru, status] of [
     [marker, marker, 'ok'],

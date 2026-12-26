@@ -11,10 +11,12 @@ import {
   buildUxKeyboard,
   buildSettingsKeyboard,
   buildSourcesKeyboard,
+  buildProjectsKeyboard,
   buildApprovalKeyboard,
 } from './keyboards.mjs';
 import {
   renderWelcome,
+  renderProjectsReport,
   renderSummaryReport,
   renderRadioLiveReport,
   renderRadioChatReport,
@@ -62,6 +64,7 @@ export class SeoBratBot {
     this.api = api;
     this.logger = logger;
     this.username = username.toLowerCase();
+    this.botHandle = username ? `@${username}` : 'SEOBRAT';
     this.indexNowConfirmations = new Map();
     const sources = {
       collectRadioStats,
@@ -79,6 +82,19 @@ export class SeoBratBot {
     this.collectors = Object.fromEntries(Object.entries(sources).map(([name, collector]) => [
       name, (...args) => collectSafely(collectors[name] || collector, ...args),
     ]));
+  }
+
+  getProjects() {
+    return Array.isArray(this.config.projects) && this.config.projects.length > 0
+      ? this.config.projects
+      : [this.config];
+  }
+
+  getActiveProject(chatId) {
+    const settings = this.db.getSettings(chatId);
+    const activeId = settings?.active_project || '';
+    const projects = this.getProjects();
+    return projects.find((item) => item.id === activeId) || projects[0];
   }
 
   hasAccess(id) {
@@ -166,10 +182,11 @@ export class SeoBratBot {
     });
 
     if (existing?.role !== 'pending') {
+      const projectNames = this.getProjects().map((p) => p.name).filter(Boolean).join(', ');
       try {
         await this.api.sendMessage(
           chatId,
-          '<b>Доступ ограничен</b>\n\nЭтот бот обслуживает аналитику ToniVecherRadio. Запрос на доступ уже отправлен владельцу — как только подтвердит, сразу откроется меню.'
+          `<b>Доступ ограничен</b>\n\nЭтот бот обслуживает аналитику ${escapeHtml(projectNames || 'проектов')}. Запрос на доступ уже отправлен владельцу — как только подтвердит, сразу откроется меню.`
         );
       } catch {
         this.logger.warn?.('[access] Could not acknowledge approval request');
@@ -180,7 +197,7 @@ export class SeoBratBot {
       const handle = fromUser.username ? `@${escapeHtml(fromUser.username)}` : 'без username';
       const name = escapeHtml(fromUser.first_name || 'Пользователь');
       const card = [
-        '<b>🔐 Запрос доступа к @SEOBRATkabot</b>',
+        `<b>🔐 Запрос доступа к ${escapeHtml(this.botHandle)}</b>`,
         '',
         `• Имя: <b>${name}</b> (${handle})`,
         `• ID: <code>${uid}</code>`,
@@ -254,7 +271,7 @@ export class SeoBratBot {
       try {
         await this.api.sendMessage(
           targetId,
-          '✅ <b>Доступ открыт!</b>\n\nДобро пожаловать в @SEOBRATkabot — выбирай нужный раздел внизу.',
+          `✅ <b>Доступ открыт!</b>\n\nДобро пожаловать в ${escapeHtml(this.botHandle)} — выбирай нужный раздел внизу.`,
           { reply_markup: buildMainReplyKeyboard() }
         );
       } catch {
@@ -276,15 +293,17 @@ export class SeoBratBot {
     }
   }
 
-  collectSummary(period, forceRefresh) {
+  collectSummary(project, period, forceRefresh) {
     return Promise.all([
-      this.collectors.collectRadioStats(this.config),
-      this.collectors.collectSeoHealth(this.config),
-      this.collectors.collectGa4Report(this.config, period, { db: this.db, force: forceRefresh }),
-      this.collectors.collectGa4Realtime(this.config),
-      this.collectors.collectYandexMetrika(this.config, period, { db: this.db, force: forceRefresh }),
-      this.collectors.collectGscReport(this.config, '28d', { db: this.db, force: forceRefresh }),
-      this.collectors.collectYandexWebmaster(this.config, { db: this.db, force: forceRefresh }),
+      project.hasRadio
+        ? this.collectors.collectRadioStats(project)
+        : Promise.resolve({ status: 'not_configured' }),
+      this.collectors.collectSeoHealth(project),
+      this.collectors.collectGa4Report(project, period, { db: this.db, force: forceRefresh }),
+      this.collectors.collectGa4Realtime(project),
+      this.collectors.collectYandexMetrika(project, period, { db: this.db, force: forceRefresh }),
+      this.collectors.collectGscReport(project, '28d', { db: this.db, force: forceRefresh }),
+      this.collectors.collectYandexWebmaster(project, { db: this.db, force: forceRefresh }),
     ]);
   }
 
@@ -295,22 +314,27 @@ export class SeoBratBot {
       });
       return;
     }
-    const payload = getIndexNowPayload(this.config);
+    const project = this.getActiveProject(chatId);
+    const payload = getIndexNowPayload(project);
     if (!payload) {
       await this.api.answerCallbackQuery(callback.id, {
-        text: 'IndexNow не настроен.', showAlert: true,
+        text: 'IndexNow не настроен для этого проекта.', showAlert: true,
       });
       return;
     }
     if (data === 'seo:indexnow') {
       const nonce = randomBytes(12).toString('hex');
-      this.indexNowConfirmations.set(chatId, { nonce, deadline: Date.now() + 60_000 });
+      this.indexNowConfirmations.set(chatId, { nonce, projectId: project.id, deadline: Date.now() + 60_000 });
       await this.api.answerCallbackQuery(callback.id);
-      await this.api.sendMessage(chatId, 'Отправить главную страницу и её русскую версию в IndexNow?', {
-        reply_markup: { inline_keyboard: [[inlineButton('Подтвердить отправку', {
-          callbackData: `seo:indexnow:${nonce}`,
-        })]] },
-      });
+      await this.api.sendMessage(
+        chatId,
+        `Отправить ${payload.urlList.length} URL проекта <b>${escapeHtml(project.name)}</b> в IndexNow?`,
+        {
+          reply_markup: { inline_keyboard: [[inlineButton('Подтвердить отправку', {
+            callbackData: `seo:indexnow:${nonce}`,
+          })]] },
+        }
+      );
       return;
     }
     const confirm = this.indexNowConfirmations.get(chatId);
@@ -321,33 +345,51 @@ export class SeoBratBot {
       return;
     }
     this.indexNowConfirmations.delete(chatId);
-    if (!this.db.claimCooldown('indexnow', Date.now(), INDEX_NOW_COOLDOWN_MS)) {
+    const targetProject = this.getProjects().find((p) => p.id === confirm.projectId) || project;
+    const cooldownKey = `indexnow:${targetProject.id}`;
+    if (!this.db.claimCooldown(cooldownKey, Date.now(), INDEX_NOW_COOLDOWN_MS)) {
       await this.api.answerCallbackQuery(callback.id, {
         text: 'Повторная отправка доступна через час.', showAlert: true,
       });
       return;
     }
     await this.api.answerCallbackQuery(callback.id, { text: 'Отправляю URL в Яндекс и IndexNow…' });
-    const result = await this.collectors.pingIndexNow(this.config);
-    await this.api.sendMessage(chatId, renderIndexNowReport({ result, tone: this.db.getSettings(chatId).tone }), {
-      reply_markup: buildSeoKeyboard(this.config, { tab: 'overview' }),
-    });
+    const result = await this.collectors.pingIndexNow(targetProject);
+    await this.api.sendMessage(
+      chatId,
+      renderIndexNowReport({ project: targetProject, result, tone: this.db.getSettings(chatId).tone }),
+      {
+        reply_markup: buildSeoKeyboard(targetProject, { tab: 'overview', projects: this.getProjects() }),
+      }
+    );
   }
 
-  async buildScreen(route, chatId, { forceRefresh = false, summaryCache } = {}) {
+  async buildScreen(route, chatId, { forceRefresh = false, summaryCache, project: explicitProject = null } = {}) {
     const settings = this.db.getSettings(chatId);
     const tone = settings.tone || 'live';
+    const projects = this.getProjects();
+    const project = explicitProject || this.getActiveProject(chatId);
+
+    // 0. Project picker
+    if (route === 'projects:list') {
+      return {
+        html: renderProjectsReport({ projects, activeProjectId: project.id }),
+        replyMarkup: buildProjectsKeyboard(projects, project.id),
+      };
+    }
 
     // 1. Summary / Home
     if (route === 'home' || route.startsWith('summary:')) {
       const rawPeriod = route.split(':')[1] || '7d';
       const period = VALID_PERIODS.has(rawPeriod) ? rawPeriod : '7d';
-      if (summaryCache && !summaryCache.has(period)) {
-        summaryCache.set(period, this.collectSummary(period, forceRefresh));
+      const cacheKey = `${project.id}:${period}`;
+      if (summaryCache && !summaryCache.has(cacheKey)) {
+        summaryCache.set(cacheKey, this.collectSummary(project, period, forceRefresh));
       }
       const [radio, seo, ga4, ga4Realtime, metrika, gsc, yandexWm] =
-        await (summaryCache?.get(period) ?? this.collectSummary(period, forceRefresh));
+        await (summaryCache?.get(cacheKey) ?? this.collectSummary(project, period, forceRefresh));
       const rendered = renderSummaryReport({
+        project,
         period,
         tone,
         radio,
@@ -360,9 +402,10 @@ export class SeoBratBot {
       });
       return {
         html: rendered.html,
-        replyMarkup: buildSummaryKeyboard(this.config, {
+        replyMarkup: buildSummaryKeyboard(project, {
           period,
           snapshotText: rendered.snapshotText,
+          projects,
         }),
       };
     }
@@ -370,15 +413,16 @@ export class SeoBratBot {
     // 2. Radio live / chat / moments
     if (route === 'radio:live' || route === 'radio:chat' || route === 'radio:moments') {
       const tab = route.split(':')[1];
-      const radio = await this.collectors.collectRadioStats(this.config);
+      const radioProject = project.hasRadio ? project : (projects.find((p) => p.hasRadio) || project);
+      const radio = await this.collectors.collectRadioStats(radioProject);
       let html;
-      if (tab === 'chat') html = renderRadioChatReport({ radio, tone });
-      else if (tab === 'moments') html = renderRadioMomentsReport({ radio, tone });
-      else html = renderRadioLiveReport({ radio, tone });
+      if (tab === 'chat') html = renderRadioChatReport({ project: radioProject, radio, tone });
+      else if (tab === 'moments') html = renderRadioMomentsReport({ project: radioProject, radio, tone });
+      else html = renderRadioLiveReport({ project: radioProject, radio, tone });
 
       return {
         html,
-        replyMarkup: buildRadioKeyboard(this.config, { tab }),
+        replyMarkup: buildRadioKeyboard(radioProject, { tab }),
       };
     }
 
@@ -395,98 +439,100 @@ export class SeoBratBot {
       }
 
       if (tab === 'ga4') {
-        const ga4 = await this.collectors.collectGa4Report(this.config, period, {
+        const ga4 = await this.collectors.collectGa4Report(project, period, {
           db: this.db,
           force: forceRefresh,
         });
         return {
-          html: renderGa4FunnelReport({ period, tone, ga4 }),
-          replyMarkup: buildTrafficKeyboard(this.config, { period, tab: 'ga4' }),
+          html: renderGa4FunnelReport({ project, period, tone, ga4 }),
+          replyMarkup: buildTrafficKeyboard(project, { period, tab: 'ga4', projects }),
         };
       }
 
       if (tab === 'channels') {
-        const ga4 = await this.collectors.collectGa4Report(this.config, period, {
+        const ga4 = await this.collectors.collectGa4Report(project, period, {
           db: this.db,
           force: forceRefresh,
         });
         return {
-          html: renderGa4ChannelsReport({ period, ga4 }),
-          replyMarkup: buildTrafficKeyboard(this.config, { period, tab: 'channels' }),
+          html: renderGa4ChannelsReport({ project, period, ga4 }),
+          replyMarkup: buildTrafficKeyboard(project, { period, tab: 'channels', projects }),
         };
       }
 
       if (tab === 'metrika') {
-        const metrika = await this.collectors.collectYandexMetrika(this.config, period, {
+        const metrika = await this.collectors.collectYandexMetrika(project, period, {
           db: this.db,
           force: forceRefresh,
         });
         return {
-          html: renderMetrikaReport({ period, metrika }),
-          replyMarkup: buildTrafficKeyboard(this.config, { period, tab: 'metrika' }),
+          html: renderMetrikaReport({ project, period, metrika }),
+          replyMarkup: buildTrafficKeyboard(project, { period, tab: 'metrika', projects }),
         };
       }
 
       const [ga4, ga4Realtime, metrika] = await Promise.all([
-        this.collectors.collectGa4Report(this.config, period, { db: this.db, force: forceRefresh }),
-        this.collectors.collectGa4Realtime(this.config),
-        this.collectors.collectYandexMetrika(this.config, period, { db: this.db, force: forceRefresh }),
+        this.collectors.collectGa4Report(project, period, { db: this.db, force: forceRefresh }),
+        this.collectors.collectGa4Realtime(project),
+        this.collectors.collectYandexMetrika(project, period, { db: this.db, force: forceRefresh }),
       ]);
       return {
-        html: renderTrafficOverview({ period, tone, ga4, ga4Realtime, metrika }),
-        replyMarkup: buildTrafficKeyboard(this.config, { period, tab: 'overview' }),
+        html: renderTrafficOverview({ project, period, tone, ga4, ga4Realtime, metrika }),
+        replyMarkup: buildTrafficKeyboard(project, { period, tab: 'overview', projects }),
       };
     }
 
     // 4. SEO & Search engines
     if (route === 'seo:overview') {
       const [seo, gsc, yandexWm, bing] = await Promise.all([
-        this.collectors.collectSeoHealth(this.config),
-        this.collectors.collectGscReport(this.config, '28d', { db: this.db, force: forceRefresh }),
-        this.collectors.collectYandexWebmaster(this.config, { db: this.db, force: forceRefresh }),
-        this.collectors.collectBingWebmaster(this.config, { db: this.db, force: forceRefresh }),
+        this.collectors.collectSeoHealth(project),
+        this.collectors.collectGscReport(project, '28d', { db: this.db, force: forceRefresh }),
+        this.collectors.collectYandexWebmaster(project, { db: this.db, force: forceRefresh }),
+        this.collectors.collectBingWebmaster(project, { db: this.db, force: forceRefresh }),
       ]);
-      const rendered = renderSeoOverviewReport({ seo, gsc, yandexWm, bing, tone });
+      const rendered = renderSeoOverviewReport({ project, seo, gsc, yandexWm, bing, tone });
       return {
         html: rendered.html,
-        replyMarkup: buildSeoKeyboard(this.config, {
+        replyMarkup: buildSeoKeyboard(project, {
           tab: 'overview',
           snapshotText: rendered.snapshotText,
+          projects,
         }),
       };
     }
 
     if (route === 'seo:audit') {
-      const seo = await this.collectors.collectSeoHealth(this.config);
-      const rendered = renderSeoAuditReport({ seo, tone });
+      const seo = await this.collectors.collectSeoHealth(project);
+      const rendered = renderSeoAuditReport({ project, seo, tone });
       return {
         html: rendered.html,
-        replyMarkup: buildSeoKeyboard(this.config, {
+        replyMarkup: buildSeoKeyboard(project, {
           tab: 'audit',
           snapshotText: rendered.snapshotText,
+          projects,
         }),
       };
     }
 
     if (route === 'seo:gsc') {
-      const gsc = await this.collectors.collectGscReport(this.config, '28d', {
+      const gsc = await this.collectors.collectGscReport(project, '28d', {
         db: this.db,
         force: forceRefresh,
       });
       return {
-        html: renderGscReport({ gsc }),
-        replyMarkup: buildSeoKeyboard(this.config, { tab: 'gsc' }),
+        html: renderGscReport({ project, gsc }),
+        replyMarkup: buildSeoKeyboard(project, { tab: 'gsc', projects }),
       };
     }
 
     if (route === 'seo:search_engines') {
       const [yandexWm, bing] = await Promise.all([
-        this.collectors.collectYandexWebmaster(this.config, { db: this.db, force: forceRefresh }),
-        this.collectors.collectBingWebmaster(this.config, { db: this.db, force: forceRefresh }),
+        this.collectors.collectYandexWebmaster(project, { db: this.db, force: forceRefresh }),
+        this.collectors.collectBingWebmaster(project, { db: this.db, force: forceRefresh }),
       ]);
       return {
-        html: renderSearchEnginesReport({ yandexWm, bing }),
-        replyMarkup: buildSeoKeyboard(this.config, { tab: 'search_engines' }),
+        html: renderSearchEnginesReport({ project, yandexWm, bing }),
+        replyMarkup: buildSeoKeyboard(project, { tab: 'search_engines', projects }),
       };
     }
 
@@ -494,37 +540,37 @@ export class SeoBratBot {
 
     // 5. UX: Clarity & PageSpeed
     if (route === 'ux:clarity') {
-      const clarity = await this.collectors.collectClarity(this.config, this.db, {
+      const clarity = await this.collectors.collectClarity(project, this.db, {
         force: forceRefresh,
       });
       return {
-        html: renderClarityReport({ clarity, tone }),
-        replyMarkup: buildUxKeyboard(this.config, { tab: 'clarity' }),
+        html: renderClarityReport({ project, clarity, tone }),
+        replyMarkup: buildUxKeyboard(project, { tab: 'clarity', projects }),
       };
     }
 
     if (route === 'ux:speed') {
-      const psi = await this.collectors.collectPageSpeed(this.config, this.db, {
+      const psi = await this.collectors.collectPageSpeed(project, this.db, {
         force: forceRefresh,
       });
       return {
-        html: renderPageSpeedReport({ psi, tone }),
-        replyMarkup: buildUxKeyboard(this.config, { tab: 'speed' }),
+        html: renderPageSpeedReport({ project, psi, tone }),
+        replyMarkup: buildUxKeyboard(project, { tab: 'speed', projects }),
       };
     }
 
     // 6. Settings & Sources
     if (route === 'settings:sources') {
       return {
-        html: renderSourcesReport(this.config),
-        replyMarkup: buildSourcesKeyboard(this.config),
+        html: renderSourcesReport(project),
+        replyMarkup: buildSourcesKeyboard(project, { projects }),
       };
     }
 
     if (route === 'settings:main') {
       return {
-        html: renderSettingsReport({ settings, tone }),
-        replyMarkup: buildSettingsKeyboard(settings),
+        html: renderSettingsReport({ project, settings, tone }),
+        replyMarkup: buildSettingsKeyboard(settings, { projects, activeProjectId: project.id }),
       };
     }
 
@@ -537,12 +583,19 @@ export class SeoBratBot {
     let delivery = slot ? this.db.getDigestDelivery(chatId, slot) : null;
     if (!delivery) {
       await this.api.sendChatAction(chatId, 'typing');
-      const screen = await this.buildScreen(`summary:${period}`, chatId, { summaryCache });
-      if (!this.hasAccess(chatId)) return false;
-      const text = `<b>🗞 ${escapeHtml(heading)} · ToniVecherRadio</b>\n\n${screen.html}`;
-      if (!slot) return this.api.sendMessage(chatId, text, { reply_markup: screen.replyMarkup });
+      const projects = this.getProjects();
+      const blocks = [];
+      let lastMarkup = null;
+      for (const project of projects) {
+        const screen = await this.buildScreen(`summary:${period}`, chatId, { summaryCache, project });
+        if (!this.hasAccess(chatId)) return false;
+        blocks.push(`<b>🗞 ${escapeHtml(heading)} · ${escapeHtml(project.name)}</b>\n\n${screen.html}`);
+        lastMarkup = screen.replyMarkup;
+      }
+      const text = blocks.join('\n\n──────────\n\n');
+      if (!slot) return this.api.sendMessage(chatId, text, { reply_markup: lastMarkup });
       this.db.saveDigestDelivery(chatId, slot, {
-        parts: splitTelegramHtml(text), markup: screen.replyMarkup,
+        parts: splitTelegramHtml(text), markup: lastMarkup,
       });
       delivery = this.db.getDigestDelivery(chatId, slot);
     }
@@ -579,13 +632,26 @@ export class SeoBratBot {
 
     if (cmd === '/start') {
       const settings = this.db.getSettings(chatId);
+      const projects = this.getProjects();
+      const project = this.getActiveProject(chatId);
       this.db.resetNav(chatId, 'summary:7d');
       await this.api.sendMessage(
         chatId,
-        renderWelcome({ tone: settings.tone, firstName: message.from.first_name }),
+        renderWelcome({
+          tone: settings.tone,
+          firstName: message.from.first_name,
+          botHandle: this.botHandle,
+          project,
+          projects,
+        }),
         { reply_markup: buildMainReplyKeyboard() }
       );
       await this.openRouteInNewMessage(chatId, 'summary:7d', { reset: true });
+      return;
+    }
+
+    if (cmd === '/project') {
+      await this.openRouteInNewMessage(chatId, 'projects:list');
       return;
     }
 
@@ -632,7 +698,7 @@ export class SeoBratBot {
     // Friendly hint for free-form text
     await this.api.sendMessage(
       chatId,
-      'Используй кнопки внизу или команды: /report, /live, /traffic, /seo, /clarity, /speed, /digest, /settings.',
+      'Используй кнопки внизу или команды: /project, /report, /live, /traffic, /seo, /clarity, /speed, /digest, /settings.',
       { reply_markup: buildMainReplyKeyboard() }
     );
   }
@@ -667,6 +733,25 @@ export class SeoBratBot {
     if (data === 'msg:hide') {
       await this.api.answerCallbackQuery(callbackQuery.id);
       if (msg) await this.api.deleteMessage(msg.chat.id, msg.message_id);
+      return;
+    }
+
+    // Project switcher
+    if (data.startsWith('project:set:')) {
+      const targetId = data.slice('project:set:'.length);
+      const target = this.getProjects().find((p) => p.id === targetId);
+      if (!target) {
+        await this.api.answerCallbackQuery(callbackQuery.id, { text: 'Проект не найден.' });
+        return;
+      }
+      this.db.updateSettings(chatId, { active_project: target.id });
+      await this.api.answerCallbackQuery(callbackQuery.id, { text: `Проект: ${target.name}` });
+      const stack = this.db.getNavStack(chatId);
+      const current = stack[stack.length - 1] || 'summary:7d';
+      let nextRoute = current === 'projects:list' ? 'summary:7d' : current;
+      if (!target.hasRadio && nextRoute.startsWith('radio:')) nextRoute = 'summary:7d';
+      if (!target.yandexMetrikaId && nextRoute.startsWith('traffic:metrika:')) nextRoute = 'traffic:7d';
+      await this._renderCallbackRoute(chatId, msg, nextRoute, { push: false });
       return;
     }
 
@@ -798,18 +883,10 @@ export class SeoBratBot {
   async handleUpdate(update, updateRef) {
     const chatId = this.getUpdateChatId(update);
     if (chatId === null) return;
-    try {
-      if (update.callback_query) await this.handleCallbackQuery(update.callback_query, updateRef);
-      else await this.handleMessage(update.message);
-    } catch (error) {
-      this.logger.warn?.('[bot] Could not complete update');
-      if (this.hasAccess(chatId) && !(error instanceof TelegramError && [403, 429].includes(error.code))) {
-        try {
-          await this.api.sendMessage(chatId, 'Не удалось выполнить запрос. Попробуй ещё раз.');
-        } catch {
-          this.logger.warn?.('[bot] Could not deliver update error');
-        }
-      }
+    if (update.message) {
+      await this.handleMessage(update.message);
+    } else if (update.callback_query) {
+      await this.handleCallbackQuery(update.callback_query, updateRef);
     }
   }
 }

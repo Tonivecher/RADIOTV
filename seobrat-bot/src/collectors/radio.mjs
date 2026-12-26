@@ -162,6 +162,9 @@ export function readRadioDbStats(dbPath, nowMs = Date.now()) {
 
 export async function collectRadioStats(config, { fetchImpl = globalThis.fetch } = {}) {
   const base = config.radioApiBase;
+  if (!base) {
+    return { status: 'not_configured', reason: 'Радио-API не подключён для этого проекта' };
+  }
   const [healthRes, channelsRes, archiveRes] = await Promise.all([
     fetchJsonWithTimeout(fetchImpl, `${base}/api/health`),
     fetchJsonWithTimeout(fetchImpl, `${base}/api/radio/channels`),
@@ -185,7 +188,7 @@ export async function collectRadioStats(config, { fetchImpl = globalThis.fetch }
       status: healthRes.status,
       ttfbMs: healthRes.ttfbMs,
       error: healthRes.error || (!apiOk ? `HTTP ${healthRes.status}` : null),
-      service: healthRes.data?.service || 'RADIOTV',
+      service: healthRes.data?.service || config.name || 'Radio',
       mediaEdges: healthRes.data?.mediaEdges || null,
     },
     channels,

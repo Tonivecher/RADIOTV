@@ -343,17 +343,18 @@ export class TelegramApi {
 
 export const BOT_COMMANDS = [
   { command: 'start', description: 'Главное меню и пульт управления' },
-  { command: 'report', description: 'Главная сводка по радио и SEO' },
+  { command: 'project', description: 'Выбрать активный проект' },
+  { command: 'report', description: 'Главная сводка по проекту и SEO' },
   { command: 'live', description: 'Живой эфир, каналы, чат и моменты' },
   { command: 'traffic', description: 'Трафик, цели GA4 и Метрики' },
   { command: 'seo', description: 'Технический SEO-аудит и поиск' },
-  { command: 'clarity', description: 'Поведение слушателей (Clarity)' },
+  { command: 'clarity', description: 'Поведение пользователей (Clarity)' },
   { command: 'speed', description: 'Скорость сайта (PageSpeed)' },
   { command: 'digest', description: 'Сформировать дайджест сейчас' },
   { command: 'settings', description: 'Расписание, тон и источники' },
 ];
 
-export async function setupBotProfile(api, avatarPath, logger = console, signal) {
+export async function setupBotProfile(api, avatarPath, logger = console, signal, { projects = [] } = {}) {
   const results = {
     commands: false,
     menuButton: false,
@@ -361,6 +362,9 @@ export async function setupBotProfile(api, avatarPath, logger = console, signal)
     shortDescription: false,
     avatar: false,
   };
+
+  const projectNames = projects.map((p) => p?.name).filter(Boolean);
+  const projectList = projectNames.length > 0 ? projectNames.join(', ') : 'подключённых проектов';
 
   try {
     await api.setMyCommands(BOT_COMMANDS, signal);
@@ -378,9 +382,9 @@ export async function setupBotProfile(api, avatarPath, logger = console, signal)
 
   try {
     await api.setMyDescription(
-      'Командный центр SEO и аналитики для ToniVecherRadio (radio.tonivecher.online). ' +
-        'Живой эфир, трафик из GA4 и Яндекс Метрики, поиск Google/Яндекс/Bing, Clarity, скорость PageSpeed, ' +
-        'автодайджесты и круглосуточный мониторинг сайта.', signal
+      `Командный центр SEO и аналитики для ${projectList}. ` +
+        'Трафик из GA4 и Яндекс Метрики, поиск Google/Яндекс/Bing, Clarity, скорость PageSpeed, ' +
+        'автодайджесты и круглосуточный мониторинг сайтов.', signal
     );
     results.description = true;
   } catch {
@@ -389,7 +393,7 @@ export async function setupBotProfile(api, avatarPath, logger = console, signal)
 
   try {
     await api.setMyShortDescription(
-      'SEO, аналитика и мониторинг ToniVecherRadio 24/7', signal
+      'SEO, аналитика и мониторинг проектов 24/7', signal
     );
     results.shortDescription = true;
   } catch {

@@ -24,7 +24,7 @@ async function readBoundedBody(response) {
   }
 }
 
-async function fetchEndpoint(fetchImpl, url, { method = 'GET', timeoutMs = 10_000 } = {}) {
+async function fetchEndpoint(fetchImpl, url, { method = 'GET', timeoutMs = 10_000, userAgent = 'seobrat-bot/1.0' } = {}) {
   const started = Date.now();
   const failed = (error) => ({ status: 0, ttfbMs: Date.now() - started, text: '', headers: {}, error });
   try {
@@ -32,7 +32,7 @@ async function fetchEndpoint(fetchImpl, url, { method = 'GET', timeoutMs = 10_00
       method,
       redirect: 'manual',
       headers: {
-        'User-Agent': 'SEOBRATkabot/1.0 (+https://radio.tonivecher.online)',
+        'User-Agent': userAgent,
         Accept: '*/*',
       },
       signal: AbortSignal.timeout(timeoutMs),
@@ -98,13 +98,13 @@ export function checkTlsCertificate(hostname, port = 443, timeoutMs = 8000) {
                     : 'ok',
               authorized,
               authError: authorized ? null : authError ?? 'TLS_CERTIFICATE_INVALID',
-              validTo: 'Некорректный срок сертификата',
+              validTo: Number.isFinite(validToMs) ? new Date(validToMs).toISOString() : null,
               daysRemaining,
               issuer: cert.issuer?.O || cert.issuer?.CN || '',
               subject: cert.subject?.CN || hostname,
               detail: !authorized
-                  ? 'Сертификат не прошёл проверку (' + (authError ?? 'TLS_CERTIFICATE_INVALID') + ')'
-                  : daysRemaining !== null
+                ? 'Сертификат не прошёл проверку (' + (authError ?? 'TLS_CERTIFICATE_INVALID') + ')'
+                : daysRemaining !== null
                   ? `до ${new Date(validToMs).toISOString().slice(0, 10)} (${daysRemaining} дн.)`
                   : 'Некорректный срок сертификата',
             });
@@ -198,38 +198,74 @@ function extractJsonLdBlocks(html) {
   return blocks;
 }
 
+function resolveSameOriginImageUrl(siteUrl, ogImageValue, configuredPath) {
+  const base = new URL(siteUrl);
+  const candidate = configuredPath ? new URL(configuredPath, base).href : ogImageValue;
+  if (!candidate) return '';
+  try {
+    const resolved = new URL(candidate, base);
+    if (!['http:', 'https:'].includes(resolved.protocol)) return '';
+    if (resolved.hostname !== base.hostname) return '';
+    return resolved.href;
+  } catch {
+    return '';
+  }
+}
+
+function canonicalMatchesHome(canonical, siteUrl) {
+  if (!canonical) return false;
+  return canonical === siteUrl || canonical === `${siteUrl}/`;
+}
+
 export async function collectSeoHealth(
   config,
   { fetchImpl = globalThis.fetch, tlsChecker = checkTlsCertificate } = {}
 ) {
   const siteUrl = config.siteUrl;
-  const parsedUrl = new URL(siteUrl);
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(siteUrl);
+  } catch {
+    return { status: 'error', reason: 'Некорректный SITE_URL' };
+  }
   const hostname = parsedUrl.hostname;
   const isHttps = parsedUrl.protocol === 'https:';
   if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
     return { status: 'error', reason: 'Некорректный SITE_URL' };
   }
+
+  const seoCfg = config.seo || {};
+  const alternateLocales = Array.isArray(seoCfg.alternateLocales) ? seoCfg.alternateLocales : [];
+  const defaultLocale = seoCfg.defaultLocale || (alternateLocales.length > 0 ? 'en' : '');
   const hasIndexNowKey = /^[a-z0-9-]{8,128}$/i.test(config.indexNowKey ?? '');
+  const requireLlmsTxt = seoCfg.requireLlmsTxt !== false;
+  const requireIndexNow = Boolean(seoCfg.requireIndexNow || hasIndexNowKey);
+  const healthPath = seoCfg.healthPath !== undefined ? seoCfg.healthPath : '/api/health';
+  const requireApiNoindex = seoCfg.requireApiNoindex !== false;
+  const userAgent = `seobrat-bot/1.0 (+${siteUrl})`;
+  const reqOpts = (extra = {}) => ({ ...extra, userAgent });
 
   const [
-    homeEn,
-    homeRu,
+    homeRes,
+    altLocaleResponses,
     robotsRes,
     sitemapRes,
     llmsRes,
-    ogImageRes,
     indexNowRes,
     healthRes,
     tlsInfo,
   ] = await Promise.all([
-    fetchEndpoint(fetchImpl, `${siteUrl}/`),
-    fetchEndpoint(fetchImpl, `${siteUrl}/?lang=ru`),
-    fetchEndpoint(fetchImpl, `${siteUrl}/robots.txt`),
-    fetchEndpoint(fetchImpl, `${siteUrl}/sitemap.xml`),
-    fetchEndpoint(fetchImpl, `${siteUrl}/llms.txt`),
-    fetchEndpoint(fetchImpl, `${siteUrl}/brand/og-cover.jpg`, { method: 'HEAD' }),
-    hasIndexNowKey ? fetchEndpoint(fetchImpl, `${siteUrl}/${config.indexNowKey}.txt`) : { status: 0, text: '' },
-    fetchEndpoint(fetchImpl, `${siteUrl}/api/health`),
+    fetchEndpoint(fetchImpl, `${siteUrl}/`, reqOpts()),
+    Promise.all(
+      alternateLocales.map((loc) =>
+        fetchEndpoint(fetchImpl, `${siteUrl}${loc.path}`, reqOpts())
+      )
+    ),
+    fetchEndpoint(fetchImpl, `${siteUrl}/robots.txt`, reqOpts()),
+    fetchEndpoint(fetchImpl, `${siteUrl}/sitemap.xml`, reqOpts()),
+    requireLlmsTxt ? fetchEndpoint(fetchImpl, `${siteUrl}/llms.txt`, reqOpts()) : Promise.resolve(null),
+    hasIndexNowKey ? fetchEndpoint(fetchImpl, `${siteUrl}/${config.indexNowKey}.txt`, reqOpts()) : Promise.resolve({ status: 0, text: '' }),
+    healthPath ? fetchEndpoint(fetchImpl, `${siteUrl}${healthPath}`, reqOpts()) : Promise.resolve(null),
     isHttps ? tlsChecker(hostname, Number(parsedUrl.port) || 443) : Promise.resolve({ status: 'warn', detail: 'HTTP без TLS' }),
   ]);
 
@@ -238,150 +274,285 @@ export async function collectSeoHealth(
     checks.push({ key, label, status, weight, detail });
   };
 
-  // 1. Homepage EN availability & TTFB
-  const enHtml = homeEn.text || '';
-  if (homeEn.status === 200) {
-    const ttfbStatus = homeEn.ttfbMs <= 1200 ? 'ok' : 'warn';
-    addCheck('home_en', 'Главная / (EN)', ttfbStatus, 12, `HTTP 200 · ${homeEn.ttfbMs} мс`);
+  // 1. Homepage availability & TTFB
+  const homeHtml = homeRes.text || '';
+  const homeLabel = defaultLocale ? `Главная / (${defaultLocale.toUpperCase()})` : 'Главная /';
+  if (homeRes.status === 200) {
+    const ttfbStatus = homeRes.ttfbMs <= 1200 ? 'ok' : 'warn';
+    addCheck('home_en', homeLabel, ttfbStatus, 12, `HTTP 200 · ${homeRes.ttfbMs} мс`);
   } else {
-    addCheck('home_en', 'Главная / (EN)', 'fail', 12, homeEn.error || `HTTP ${homeEn.status}`);
+    addCheck('home_en', homeLabel, 'fail', 12, homeRes.error || `HTTP ${homeRes.status}`);
   }
 
-  // 2. Canonical & hreflang
-  const enLinks = linkAttributes(enHtml);
-  const enCanonical = enLinks.find((link) => link.rel?.toLowerCase() === 'canonical')?.href;
-  const hasAlternate = (lang, href) => enLinks.some((link) =>
-    link.rel?.toLowerCase() === 'alternate' && link.hreflang?.toLowerCase() === lang && link.href === href);
-  const hasHrefEn = hasAlternate('en', siteUrl + '/');
-  const hasHrefRu = hasAlternate('ru', siteUrl + '/?lang=ru');
-  const hasHrefDefault = hasAlternate('x-default', siteUrl + '/');
-  const canonicalOk = enCanonical === `${siteUrl}/` && hasHrefEn && hasHrefRu && hasHrefDefault;
-  addCheck(
-    'canonical_hreflang',
-    'Canonical + hreflang (en/ru/x-default)',
-    canonicalOk ? 'ok' : enCanonical ? 'warn' : 'fail',
-    8,
-    canonicalOk
-      ? 'canonical и все 3 hreflang на месте'
-      : `canonical=${enCanonical ? 'не совпадает' : 'нет'}, hreflang: en=${hasHrefEn ? 'ok' : 'нет'}, ru=${hasHrefRu ? 'ok' : 'нет'}, x-default=${hasHrefDefault ? 'ok' : 'нет'}`
-  );
+  // 2. Canonical (+ hreflang if multilingual)
+  const homeLinks = linkAttributes(homeHtml);
+  const homeCanonical = homeLinks.find((link) => link.rel?.toLowerCase() === 'canonical')?.href;
+  const canonicalHomeOk = canonicalMatchesHome(homeCanonical, siteUrl);
 
-  // 3. RU locale page
-  const ruHtml = homeRu.text || '';
-  const ruLang = extractTagAttr(ruHtml, /<html\b[^>]*\blang=["']([^"']+)["']/i).toLowerCase();
-  const ruOgLocale = extractPropertyContent(ruHtml, 'og:locale');
-  const ruCanonical = linkAttributes(ruHtml).find((link) => link.rel?.toLowerCase() === 'canonical')?.href;
-  const ruOk =
-    homeRu.status === 200 &&
-    ruLang === 'ru' &&
-    ruOgLocale === 'ru_RU' &&
-    ruCanonical === `${siteUrl}/?lang=ru`;
-  addCheck(
-    'home_ru',
-    'Русская версия /?lang=ru',
-    ruOk ? 'ok' : homeRu.status === 200 ? 'warn' : 'fail',
-    7,
-    ruOk
-      ? `HTTP 200 · lang=ru · og:locale=ru_RU`
-      : `HTTP ${homeRu.status} · lang=${ruLang === 'ru' ? 'ru' : 'не совпадает'} · og:locale=${ruOgLocale === 'ru_RU' ? 'ru_RU' : 'не совпадает'}`
-  );
-
-  // 4. OpenGraph & Twitter Card & OG image
-  const ogImage = extractPropertyContent(enHtml, 'og:image');
-  const twitterCard = extractAllMetaContents(enHtml, 'twitter:card')[0] || '';
-  const ogImgHttpOk =
-    ogImageRes.status === 200 && /image\//i.test(ogImageRes.headers['content-type'] || '');
-  const socialOk = Boolean(ogImage) && twitterCard === 'summary_large_image' && ogImgHttpOk;
-  addCheck(
-    'social_meta',
-    'OpenGraph + Twitter Card + og-cover.jpg',
-    socialOk ? 'ok' : ogImage ? 'warn' : 'fail',
-    7,
-    socialOk
-      ? `og:image ok (${ogImageRes.headers['content-length'] || '?'} Б), twitter=summary_large_image`
-      : `og:image=${ogImage ? 'есть' : 'нет'}, img HTTP ${ogImageRes.status}, twitter=${twitterCard ? 'не совпадает' : 'нет'}`
-  );
-
-  // 5. JSON-LD @graph
-  const ldBlocks = extractJsonLdBlocks(enHtml);
-  const validGraph = ldBlocks.some((b) => !b.__parseError && Array.isArray(b['@graph']) && b['@graph'].length > 0);
-  const invalidLd = ldBlocks.some((b) => b.__parseError);
-  addCheck(
-    'json_ld',
-    'Структурированные данные JSON-LD (@graph)',
-    validGraph && !invalidLd ? 'ok' : 'fail',
-    7,
-    validGraph && !invalidLd
-      ? `Валидный @graph (${ldBlocks.find((b) => Array.isArray(b['@graph']))['@graph'].length} сущностей)`
-      : invalidLd
-        ? 'Ошибка парсинга JSON-LD'
-        : 'Блок @graph не найден'
-  );
-
-  // 6. Analytics
-  const deferredPages = [homeEn, homeRu].map((page) =>
-    page.status === 200 && extractAllMetaContents(page.text, 'radiotv-analytics').includes('consent-required'));
-  const prematureTags = /(?:googletagmanager\.com\/(?:gtm\.js|gtag\/js|ns\.html)|mc\.(?:yandex\.ru|yandex\.com)\/(?:metrika\/tag\.js|watch\/)|clarity\.ms\/tag\/)/i;
-  if (deferredPages.some(Boolean)) {
-    const isDeferred = deferredPages.every(Boolean) &&
-      ![homeEn, homeRu].some((page) => prematureTags.test(page.text));
-    addCheck('analytics_tags', 'Аналитика', isDeferred ? 'ok' : 'fail', 12,
-      isDeferred ? 'Отложена до согласия посетителя на обеих версиях сайта'
-        : 'Режим согласия различается по локалям или найден ранний запуск аналитики');
-  } else {
-    const gtmRes = config.gtmId
-      ? await fetchEndpoint(fetchImpl, `https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(config.gtmId)}`, { method: 'HEAD' })
-      : { status: 0 };
-    const hasGtm = Boolean(config.gtmId) && enHtml.includes(config.gtmId);
-    const hasYm = Boolean(config.yandexMetrikaId) && enHtml.includes(config.yandexMetrikaId);
-    const hasClarity = Boolean(config.clarityProjectId) && enHtml.includes(config.clarityProjectId);
-    const hasDuplicateGtag = hasGtm && /googletagmanager\.com\/gtag\/js/i.test(enHtml);
-    const analyticsOk = hasGtm && hasYm && hasClarity && !hasDuplicateGtag && gtmRes.status === 200;
-    const analyticsProblems = [];
-    if (!hasGtm) analyticsProblems.push(config.gtmId ? 'нет GTM' : 'ID GTM не задан');
-    if (!hasYm) analyticsProblems.push(config.yandexMetrikaId ? 'нет Метрики' : 'ID Метрики не задан');
-    if (!hasClarity) analyticsProblems.push(config.clarityProjectId ? 'нет Clarity' : 'ID Clarity не задан');
-    if (hasDuplicateGtag) analyticsProblems.push('дубль gtag/js при активном GTM');
-    if (config.gtmId && gtmRes.status !== 200) analyticsProblems.push(`gtm.js HTTP ${gtmRes.status}`);
+  if (alternateLocales.length > 0) {
+    const hasAlternate = (lang, href) => homeLinks.some((link) =>
+      link.rel?.toLowerCase() === 'alternate' && link.hreflang?.toLowerCase() === lang && link.href === href);
+    const hasHrefDefault = hasAlternate('x-default', `${siteUrl}/`);
+    const hasHrefPrimary = defaultLocale ? hasAlternate(defaultLocale, `${siteUrl}/`) : true;
+    const altStatus = alternateLocales.map((loc) => ({
+      lang: loc.lang,
+      ok: hasAlternate(loc.lang, `${siteUrl}${loc.path}`),
+    }));
+    const allAltOk = altStatus.every((a) => a.ok);
+    const canonicalOk = homeCanonical === `${siteUrl}/` && hasHrefPrimary && allAltOk && hasHrefDefault;
     addCheck(
-      'analytics_tags',
-      'Аналитика (GTM, Метрика, Clarity, без дубля gtag)',
-      analyticsOk ? 'ok' : hasGtm && hasYm ? 'warn' : 'fail',
-      12,
-      analyticsOk
-        ? 'GTM (HTTP 200), Метрика и Clarity найдены'
-        : analyticsProblems.join('; ')
+      'canonical_hreflang',
+      `Canonical + hreflang (${[defaultLocale, ...alternateLocales.map((l) => l.lang), 'x-default'].filter(Boolean).join('/')})`,
+      canonicalOk ? 'ok' : homeCanonical ? 'warn' : 'fail',
+      8,
+      canonicalOk
+        ? `canonical и все ${altStatus.length + 2} hreflang на месте`
+        : `canonical=${homeCanonical ? 'не совпадает' : 'нет'}, hreflang: ${[
+            defaultLocale ? `${defaultLocale}=${hasHrefPrimary ? 'ok' : 'нет'}` : null,
+            ...altStatus.map((a) => `${a.lang}=${a.ok ? 'ok' : 'нет'}`),
+            `x-default=${hasHrefDefault ? 'ok' : 'нет'}`,
+          ].filter(Boolean).join(', ')}`
+    );
+  } else {
+    addCheck(
+      'canonical_hreflang',
+      'Canonical URL',
+      canonicalHomeOk ? 'ok' : homeCanonical ? 'warn' : 'fail',
+      8,
+      canonicalHomeOk
+        ? `canonical на месте (${homeCanonical})`
+        : homeCanonical
+          ? 'canonical не совпадает с главной'
+          : 'canonical не найден'
     );
   }
 
-  // 7. Verification meta tags (Google, 2x Yandex, Bing)
-  const googleVerifs = extractAllMetaContents(enHtml, 'google-site-verification');
-  const yandexVerifs = extractAllMetaContents(enHtml, 'yandex-verification');
-  const bingVerifs = extractAllMetaContents(enHtml, 'msvalidate.01');
+  // 3. Alternate locale pages (when configured)
+  for (const [idx, loc] of alternateLocales.entries()) {
+    const res = altLocaleResponses[idx];
+    const html = res?.text || '';
+    const htmlLang = extractTagAttr(html, /<html\b[^>]*\blang=["']([^"']+)["']/i).toLowerCase();
+    const ogLocale = extractPropertyContent(html, 'og:locale');
+    const canonical = linkAttributes(html).find((link) => link.rel?.toLowerCase() === 'canonical')?.href;
+    const expectedCanonical = `${siteUrl}${loc.path}`;
+    const ok =
+      res?.status === 200 &&
+      htmlLang === loc.lang &&
+      (!loc.ogLocale || ogLocale === loc.ogLocale) &&
+      canonical === expectedCanonical;
+    addCheck(
+      `home_${loc.lang}`,
+      `Локаль ${loc.lang.toUpperCase()} (${loc.path})`,
+      ok ? 'ok' : res?.status === 200 ? 'warn' : 'fail',
+      7,
+      ok
+        ? `HTTP 200 · lang=${loc.lang}${loc.ogLocale ? ` · og:locale=${loc.ogLocale}` : ''}`
+        : `HTTP ${res?.status ?? 0} · lang=${htmlLang === loc.lang ? loc.lang : 'не совпадает'}${
+            loc.ogLocale ? ` · og:locale=${ogLocale === loc.ogLocale ? loc.ogLocale : 'не совпадает'}` : ''
+          }`
+    );
+  }
+
+  // 4. OpenGraph & Twitter Card & OG image
+  const ogImage = extractPropertyContent(homeHtml, 'og:image');
+  const twitterCard = (extractAllMetaContents(homeHtml, 'twitter:card')[0] || '').toLowerCase();
+  const expectedTwitterCards = Array.isArray(seoCfg.expectedTwitterCards) && seoCfg.expectedTwitterCards.length > 0
+    ? seoCfg.expectedTwitterCards
+    : ['summary_large_image', 'summary'];
+  const ogImageUrl = resolveSameOriginImageUrl(siteUrl, ogImage, seoCfg.ogImagePath);
+  const ogImageRes = ogImageUrl
+    ? await fetchEndpoint(fetchImpl, ogImageUrl, reqOpts({ method: 'HEAD' }))
+    : { status: 0, headers: {} };
+  const ogImgHttpOk =
+    ogImageRes.status === 200 && /image\//i.test(ogImageRes.headers['content-type'] || '');
+  const twitterOk = expectedTwitterCards.includes(twitterCard);
+  const socialOk = Boolean(ogImage) && twitterOk && ogImgHttpOk;
+  addCheck(
+    'social_meta',
+    'OpenGraph + Twitter Card + og:image',
+    socialOk ? 'ok' : ogImage ? 'warn' : 'fail',
+    7,
+    socialOk
+      ? `og:image ok (${ogImageRes.headers['content-length'] || '?'} Б), twitter=${twitterCard}`
+      : `og:image=${ogImage ? 'есть' : 'нет'}, img HTTP ${ogImageRes.status}, twitter=${twitterOk ? twitterCard : (twitterCard || 'нет')}`
+  );
+
+  // 5. JSON-LD structured data
+  const ldBlocks = extractJsonLdBlocks(homeHtml);
+  const invalidLd = ldBlocks.some((b) => b.__parseError);
+  const graphBlock = ldBlocks.find((b) => !b.__parseError && Array.isArray(b['@graph']) && b['@graph'].length > 0);
+  const typedBlocks = ldBlocks.filter((b) => !b.__parseError && Boolean(b['@type']));
+  const ldOk = seoCfg.jsonLdRequireGraph
+    ? Boolean(graphBlock) && !invalidLd
+    : (Boolean(graphBlock) || typedBlocks.length > 0) && !invalidLd;
+  addCheck(
+    'json_ld',
+    seoCfg.jsonLdRequireGraph ? 'Структурированные данные JSON-LD (@graph)' : 'Структурированные данные JSON-LD',
+    ldOk ? 'ok' : 'fail',
+    7,
+    ldOk
+      ? graphBlock
+        ? `Валидный @graph (${graphBlock['@graph'].length} сущностей)`
+        : `Валидный JSON-LD (${typedBlocks.map((b) => b['@type']).join(', ')})`
+      : invalidLd
+        ? 'Ошибка парсинга JSON-LD'
+        : seoCfg.jsonLdRequireGraph
+          ? 'Блок @graph не найден'
+          : 'Блок JSON-LD не найден'
+  );
+
+  // 6. Analytics tags (supports consent-deferred, GTM, direct gtag.js, Metrika, Clarity)
+  const consentMetaName = seoCfg.consentMetaName || '';
+  const allLocalePages = [homeRes, ...altLocaleResponses];
+  const deferredPages = consentMetaName
+    ? allLocalePages.map((page) =>
+        page.status === 200 && extractAllMetaContents(page.text, consentMetaName).includes('consent-required'))
+    : [];
+  const prematureTags = /(?:googletagmanager\.com\/(?:gtm\.js|gtag\/js|ns\.html)|mc\.(?:yandex\.ru|yandex\.com)\/(?:metrika\/tag\.js|watch\/)|clarity\.ms\/tag\/)/i;
+
+  if (deferredPages.some(Boolean)) {
+    const isDeferred = deferredPages.every(Boolean) &&
+      !allLocalePages.some((page) => prematureTags.test(page.text));
+    addCheck(
+      'analytics_tags',
+      'Аналитика',
+      isDeferred ? 'ok' : 'fail',
+      12,
+      isDeferred
+        ? 'Отложена до согласия посетителя на всех версиях сайта'
+        : 'Режим согласия различается по локалям или найден ранний запуск аналитики'
+    );
+  } else {
+    const analyticsMode = config.analyticsMode || 'auto';
+    const expectGtm = analyticsMode === 'gtm' || (analyticsMode === 'auto' && Boolean(config.gtmId));
+    const expectGtag = analyticsMode === 'gtag' || (analyticsMode === 'auto' && !expectGtm && Boolean(config.gaMeasurementId));
+    const expectYm = Boolean(config.yandexMetrikaId);
+    const expectClarity = Boolean(config.clarityProjectId);
+    const expectedAny = expectGtm || expectGtag || expectYm || expectClarity;
+
+    if (!expectedAny) {
+      addCheck(
+        'analytics_tags',
+        'Аналитика',
+        'fail',
+        12,
+        'Счётчики аналитики не заданы в конфиге'
+      );
+    } else {
+      const [gtmRes, gtagRes] = await Promise.all([
+        expectGtm
+          ? fetchEndpoint(fetchImpl, `https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(config.gtmId)}`, reqOpts({ method: 'HEAD' }))
+          : Promise.resolve(null),
+        expectGtag
+          ? fetchEndpoint(fetchImpl, `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(config.gaMeasurementId)}`, reqOpts({ method: 'HEAD' }))
+          : Promise.resolve(null),
+      ]);
+
+      const found = [];
+      const problems = [];
+
+      if (expectGtm) {
+        const hasGtm = homeHtml.includes(config.gtmId);
+        const hasDuplicateGtag = hasGtm && /googletagmanager\.com\/gtag\/js/i.test(homeHtml);
+        if (hasGtm && gtmRes?.status === 200 && !hasDuplicateGtag) {
+          found.push('GTM (HTTP 200)');
+        } else {
+          if (!hasGtm) problems.push('нет GTM');
+          if (hasDuplicateGtag) problems.push('дубль gtag/js при активном GTM');
+          if (gtmRes && gtmRes.status !== 200) problems.push(`gtm.js HTTP ${gtmRes.status}`);
+        }
+      }
+
+      if (expectGtag) {
+        const hasGtagId = homeHtml.includes(config.gaMeasurementId);
+        const hasGtagScript = /googletagmanager\.com\/gtag\/js/i.test(homeHtml);
+        if (hasGtagId && hasGtagScript && gtagRes?.status === 200) {
+          found.push(`GA4 gtag (${config.gaMeasurementId}, HTTP 200)`);
+        } else {
+          if (!hasGtagId) problems.push(`нет ${config.gaMeasurementId}`);
+          if (!hasGtagScript) problems.push('нет gtag/js');
+          if (gtagRes && gtagRes.status !== 200) problems.push(`gtag.js HTTP ${gtagRes.status}`);
+        }
+      }
+
+      if (expectYm) {
+        if (homeHtml.includes(config.yandexMetrikaId)) found.push('Метрика');
+        else problems.push('нет Метрики');
+      }
+
+      if (expectClarity) {
+        if (homeHtml.includes(config.clarityProjectId)) found.push('Clarity');
+        else problems.push('нет Clarity');
+      }
+
+      const analyticsOk = problems.length === 0;
+      const analyticsPartial = !analyticsOk && found.length > 0;
+      addCheck(
+        'analytics_tags',
+        `Аналитика (${[
+          expectGtm ? 'GTM' : null,
+          expectGtag ? 'GA4' : null,
+          expectYm ? 'Метрика' : null,
+          expectClarity ? 'Clarity' : null,
+        ].filter(Boolean).join(', ')})`,
+        analyticsOk ? 'ok' : analyticsPartial ? 'warn' : 'fail',
+        12,
+        analyticsOk ? `${found.join(', ')} найдены` : problems.join('; ')
+      );
+    }
+  }
+
+  // 7. Search engine verifications (meta tags or DNS TXT)
+  const expectedGoogleVerif = seoCfg.expectedGoogleVerification ?? config.expectedGoogleVerification ?? '';
+  const expectedYandexVerifs = seoCfg.expectedYandexVerifications ?? config.expectedYandexVerifications ?? [];
+  const expectedBingVerif = seoCfg.expectedBingVerification ?? config.expectedBingVerification ?? '';
+  const googleDnsVerif = seoCfg.googleDnsVerification || '';
+
+  const googleVerifs = extractAllMetaContents(homeHtml, 'google-site-verification');
+  const yandexVerifs = extractAllMetaContents(homeHtml, 'yandex-verification');
+  const bingVerifs = extractAllMetaContents(homeHtml, 'msvalidate.01');
   const missingVerifs = [];
-  if (config.expectedGoogleVerification && !googleVerifs.includes(config.expectedGoogleVerification)) {
+  if (expectedGoogleVerif && !googleVerifs.includes(expectedGoogleVerif)) {
     missingVerifs.push('Google');
   }
-  for (const [i, token] of config.expectedYandexVerifications.entries()) {
+  for (const [i, token] of expectedYandexVerifs.entries()) {
     if (!yandexVerifs.includes(token)) {
       missingVerifs.push(`Yandex(${i + 1})`);
     }
   }
-  if (config.expectedBingVerification && !bingVerifs.includes(config.expectedBingVerification)) {
+  if (expectedBingVerif && !bingVerifs.includes(expectedBingVerif)) {
     missingVerifs.push('Bing');
   }
-  const verificationCount = Number(Boolean(config.expectedGoogleVerification)) +
-    config.expectedYandexVerifications.length + Number(Boolean(config.expectedBingVerification));
-  addCheck(
-    'verifications',
-    'Верификации поисковиков (Google, 2×Яндекс, Bing)',
-    verificationCount === 0 ? 'warn' : missingVerifs.length === 0 ? 'ok' : 'fail',
-    8,
-    verificationCount === 0 ? 'Мета-теги для проверки не заданы'
-      : missingVerifs.length === 0
-      ? `Все ${verificationCount} мета-тега подтверждены`
-      : `Отсутствуют: ${missingVerifs.join(', ')}`
-  );
+  const verificationCount = Number(Boolean(expectedGoogleVerif)) +
+    expectedYandexVerifs.length + Number(Boolean(expectedBingVerif));
+
+  if (verificationCount > 0) {
+    addCheck(
+      'verifications',
+      'Верификации поисковиков (meta-теги)',
+      missingVerifs.length === 0 ? 'ok' : 'fail',
+      8,
+      missingVerifs.length === 0
+        ? `Все ${verificationCount} мета-тега подтверждены`
+        : `Отсутствуют: ${missingVerifs.join(', ')}`
+    );
+  } else if (googleDnsVerif) {
+    addCheck(
+      'verifications',
+      'Верификация поисковиков (DNS TXT)',
+      'ok',
+      8,
+      'Подтверждение Google настроено через DNS TXT (Domain property)'
+    );
+  } else {
+    addCheck(
+      'verifications',
+      'Верификации поисковиков',
+      'warn',
+      8,
+      'Мета-теги для проверки не заданы'
+    );
+  }
 
   // 8. robots.txt
   const robotsOk =
@@ -409,43 +580,61 @@ export async function collectSeoHealth(
     sitemapOk ? 'HTTP 200 · валидный XML sitemap' : `HTTP ${sitemapRes.status}`
   );
 
-  // 10. llms.txt
-  const llmsOk = llmsRes.status === 200 && llmsRes.text.trim().length > 40;
-  addCheck(
-    'llms_txt',
-    'llms.txt (AI-поисковики)',
-    llmsOk ? 'ok' : 'warn',
-    5,
-    llmsOk ? `HTTP 200 · ${llmsRes.text.trim().length} симв.` : `HTTP ${llmsRes.status}`
-  );
+  // 10. llms.txt (optional per project)
+  if (requireLlmsTxt && llmsRes) {
+    const llmsOk = llmsRes.status === 200 && llmsRes.text.trim().length > 40;
+    addCheck(
+      'llms_txt',
+      'llms.txt (AI-поисковики)',
+      llmsOk ? 'ok' : 'warn',
+      5,
+      llmsOk ? `HTTP 200 · ${llmsRes.text.trim().length} симв.` : `HTTP ${llmsRes.status}`
+    );
+  }
 
-  // 11. IndexNow key file
-  const indexNowOk =
-    indexNowRes.status === 200 && indexNowRes.text.trim() === config.indexNowKey;
-  addCheck(
-    'indexnow_key',
-    'Ключ IndexNow',
-    hasIndexNowKey ? (indexNowOk ? 'ok' : 'fail') : 'warn',
-    5,
-    !hasIndexNowKey ? 'Ключ IndexNow не задан или некорректен'
-      : indexNowOk ? 'HTTP 200 · ключ совпадает' : `HTTP ${indexNowRes.status}`
-  );
+  // 11. IndexNow key file (when enabled)
+  if (requireIndexNow) {
+    const indexNowOk =
+      indexNowRes.status === 200 && indexNowRes.text.trim() === config.indexNowKey;
+    addCheck(
+      'indexnow_key',
+      'Ключ IndexNow',
+      hasIndexNowKey ? (indexNowOk ? 'ok' : 'fail') : 'warn',
+      5,
+      !hasIndexNowKey
+        ? 'Ключ IndexNow не задан или некорректен'
+        : indexNowOk ? 'HTTP 200 · ключ совпадает' : `HTTP ${indexNowRes.status}`
+    );
+  }
 
-  // 12. /api/health X-Robots-Tag
-  const robotsHeader = healthRes.headers['x-robots-tag'] || '';
-  const apiNoindexOk =
-    healthRes.status === 200 &&
-    /noindex/i.test(robotsHeader) &&
-    /nofollow/i.test(robotsHeader);
-  addCheck(
-    'api_noindex',
-    '/api/health + X-Robots-Tag: noindex, nofollow',
-    apiNoindexOk ? 'ok' : healthRes.status === 200 ? 'warn' : 'fail',
-    7,
-    apiNoindexOk
-      ? 'HTTP 200 · X-Robots-Tag: noindex, nofollow'
-      : 'Директивы noindex и nofollow не подтверждены'
-  );
+  // 12. Health endpoint (+ optional X-Robots-Tag: noindex, nofollow)
+  if (healthPath && healthRes) {
+    if (requireApiNoindex) {
+      const robotsHeader = healthRes.headers['x-robots-tag'] || '';
+      const apiNoindexOk =
+        healthRes.status === 200 &&
+        /noindex/i.test(robotsHeader) &&
+        /nofollow/i.test(robotsHeader);
+      addCheck(
+        'api_noindex',
+        `${healthPath} + X-Robots-Tag: noindex, nofollow`,
+        apiNoindexOk ? 'ok' : healthRes.status === 200 ? 'warn' : 'fail',
+        7,
+        apiNoindexOk
+          ? 'HTTP 200 · X-Robots-Tag: noindex, nofollow'
+          : 'Директивы noindex и nofollow не подтверждены'
+      );
+    } else {
+      const apiOk = healthRes.status === 200;
+      addCheck(
+        'api_noindex',
+        `API health (${healthPath})`,
+        apiOk ? 'ok' : 'fail',
+        7,
+        apiOk ? `HTTP 200 · ${healthRes.ttfbMs} мс` : healthRes.error || `HTTP ${healthRes.status}`
+      );
+    }
+  }
 
   // 13. TLS certificate
   addCheck(
@@ -470,8 +659,8 @@ export async function collectSeoHealth(
     fetchedAt: Date.now(),
     siteUrl,
     score,
-    ttfbMs: homeEn.ttfbMs,
-    homeStatus: homeEn.status,
+    ttfbMs: homeRes.ttfbMs,
+    homeStatus: homeRes.status,
     tls: tlsInfo,
     checks,
     counts: {

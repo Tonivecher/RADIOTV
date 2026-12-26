@@ -458,6 +458,7 @@ test('entrypoint handles SIGTERM, restarts at the stored offset and never sends 
       cwd: dir,
       env: {
         OWNER_IDS: String(owner), TELEGRAM_BOT_TOKEN: 'synthetic-token',
+        SITE_URL: 'https://site.example.invalid',
         BOT_DB_PATH: dbPath, TEST_RESTART: restart ? 'yes' : 'no',
       },
     });

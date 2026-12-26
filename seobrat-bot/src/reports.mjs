@@ -1,6 +1,12 @@
 import { escapeHtml, makeCopyableSnapshot } from './telegram.mjs';
 import { finiteNumber } from './reliability.mjs';
 import { getIndexNowPayload } from './collectors/indexnow.mjs';
+import { isGoogleAuthConfigured } from './collectors/google.mjs';
+import {
+  RADIO_DEFAULT_FUNNEL_EVENTS,
+  RADIO_DEFAULT_CUSTOM_DIMENSIONS,
+  RADIO_DEFAULT_FUNNEL_CONVERSION,
+} from './config.mjs';
 
 const PERIOD_LABELS = {
   '1d': 'за вчера',
@@ -21,18 +27,18 @@ const REACTION_LABELS = {
   love: '❤️ В сердце',
 };
 
-const EVENT_LABELS = {
-  enter_ether: 'Вход в эфир',
-  radio_play: 'Нажали Play',
-  radio_pause: 'Пауза',
-  channel_switch: 'Смена канала',
-  view_change: 'Переключение экрана',
-  dsp_toggle: 'Включение DSP EQ',
-  dsp_preset_select: 'Выбор пресета DSP',
-  waveform_moment_drop: 'Отметка на волне',
-  chat_message_send: 'Сообщение в чат',
-  language_switch: 'Смена языка',
-};
+function projectTitle(project) {
+  return project?.name || 'Проект';
+}
+
+function projectHost(project) {
+  if (!project?.siteUrl) return '';
+  try {
+    return new URL(project.siteUrl).hostname;
+  } catch {
+    return project.siteUrl;
+  }
+}
 
 export function formatNumber(val) {
   const num = finiteNumber(val, null);
@@ -109,10 +115,10 @@ function formatSourceUnavailable(sourceName, data) {
   )})`;
 }
 
-function buildRecommendations({ seo, radio, ga4, metrika, clarity, psi, tone }) {
+function buildRecommendations({ project, seo, radio, ga4, metrika, clarity, psi, tone }) {
   const tips = [];
 
-  if (radio && radio.status !== 'ok') {
+  if (radio && radio.status === 'error' && (!project || project.hasRadio)) {
     tips.push(
       isLive(tone)
         ? 'Радио-сервер сейчас не отвечает по локальному API. Срочно проверь сервис на сервере.'
@@ -130,14 +136,19 @@ function buildRecommendations({ seo, radio, ga4, metrika, clarity, psi, tone }) 
     }
   }
 
-  if (ga4?.status === 'ok') {
-    const enter = Number(ga4.funnel?.enter_ether || 0);
-    const play = Number(ga4.funnel?.radio_play || 0);
-    if (enter >= 10 && play / enter < 0.5) {
+  const conversion = project?.funnelConversion !== undefined
+    ? project.funnelConversion
+    : (project ? null : RADIO_DEFAULT_FUNNEL_CONVERSION);
+  if (ga4?.status === 'ok' && conversion?.from && conversion?.to) {
+    const fromCount = Number(ga4.funnel?.[conversion.from] || 0);
+    const toCount = Number(ga4.funnel?.[conversion.to] || 0);
+    const minFrom = Number(conversion.minFrom ?? 10);
+    const minRate = Number(conversion.minRate ?? 0.5);
+    if (fromCount >= minFrom && toCount / fromCount < minRate) {
       tips.push(
         isLive(tone)
-          ? 'В эфир заходят, но до Play доходит меньше половины. Проверь скорость старта потока и первый экран.'
-          : 'Конверсия из входа в воспроизведение ниже 50%. Рекомендуется проверить время старта аудиопотока.'
+          ? `Конверсия "${conversion.label || `${conversion.from} -> ${conversion.to}`}" ниже ${Math.round(minRate * 100)}%. Проверь первый экран и шаг воронки.`
+          : `Конверсия "${conversion.label || `${conversion.from} -> ${conversion.to}`}" ниже целевого порога ${Math.round(minRate * 100)}%.`
       );
     }
   }
@@ -153,7 +164,7 @@ function buildRecommendations({ seo, radio, ga4, metrika, clarity, psi, tone }) 
     const dead = Number(clarity.frustration?.deadClicks || 0);
     if (rage > 5 || dead > 10) {
       tips.push(
-        `В Clarity есть клики раздражения (${rage}) или мёртвые клики (${dead}) — проверь интерактивные элементы плеера.`
+        `В Clarity есть клики раздражения (${rage}) или мёртвые клики (${dead}) — проверь интерактивные элементы интерфейса.`
       );
     }
   }
@@ -171,7 +182,7 @@ function buildRecommendations({ seo, radio, ga4, metrika, clarity, psi, tone }) 
   if (tips.length === 0) {
     tips.push(
       isLive(tone)
-        ? 'Критичных просадок нет — всё дышит ровно. Можно спокойно прогнать IndexNow после обновлений на сайте.'
+        ? 'Критичных просадок нет — всё дышит ровно.'
         : 'Критических отклонений не зафиксировано. Ресурс работает в штатном режиме.'
     );
   }
@@ -179,29 +190,64 @@ function buildRecommendations({ seo, radio, ga4, metrika, clarity, psi, tone }) 
   return tips.slice(0, 4);
 }
 
-export function renderWelcome({ tone = 'live', firstName = '' }) {
+export function renderWelcome({ tone = 'live', firstName = '', botHandle = 'SEOBRAT', project = null, projects = [] }) {
   const greet = firstName ? `, ${escapeHtml(firstName)}` : '';
+  const handle = escapeHtml(botHandle);
+  const projectList = projects.length > 1
+    ? projects.map((p) => `<b>${escapeHtml(p.name)}</b> (<code>${escapeHtml(projectHost(p))}</code>)`).join(', ')
+    : `<b>${escapeHtml(projectTitle(project))}</b>${project?.siteUrl ? ` (<code>${escapeHtml(projectHost(project))}</code>)` : ''}`;
+
   if (isLive(tone)) {
     return [
-      `<b>@SEOBRATkabot на связи${greet}</b> 🎛`,
+      `<b>${handle} на связи${greet}</b> 🎛`,
       '',
-      'Это твой пульт по <b>ToniVecherRadio</b> (<code>radio.tonivecher.online</code>).',
-      'Здесь в одном месте: живой эфир и слушатели, GA4, Яндекс Метрика, поиск Google/Яндекс/Bing, Clarity, PageSpeed и круглосуточный сторож сайта.',
+      `Это твой пульт аналитики и SEO: ${projectList}.`,
+      'Здесь в одном месте: GA4, Google Search Console, Яндекс Метрика/Вебмастер, Clarity, PageSpeed, техаудит и круглосуточный сторож сайтов.',
       '',
       '<blockquote>Жми любую кнопку внизу — всё тянется с живых источников без выдуманных цифр.</blockquote>',
     ].join('\n');
   }
 
   return [
-    `<b>@SEOBRATkabot · Центр аналитики ToniVecherRadio</b>`,
+    `<b>${handle} · Центр аналитики и SEO</b>`,
     '',
-    'Бот собирает оперативные данные по эфиру, посещаемости, поисковой видимости, поведенческим сигналам и доступности <code>radio.tonivecher.online</code>.',
+    `Подключённые проекты: ${projectList}.`,
+    'Бот собирает оперативные данные по посещаемости, поисковой видимости, скорости, техаудиту и доступности сайтов.',
     '',
     '<blockquote>Выберите раздел на нижней панели, чтобы открыть актуальный отчёт.</blockquote>',
   ].join('\n');
 }
 
+export function renderProjectsReport({ projects = [], activeProjectId = '' }) {
+  const lines = [
+    '<b>🔀 Проекты под контролем</b>',
+    '',
+  ];
+  for (const p of projects) {
+    const activeMark = p.id === activeProjectId ? '● ' : '○ ';
+    const icon = p.icon ? `${p.icon} ` : '';
+    const sources = [
+      p.ga4PropertyId ? `GA4 ${p.ga4PropertyId}` : null,
+      p.gaMeasurementId ? p.gaMeasurementId : null,
+      p.gscSiteUrl ? 'GSC' : null,
+      p.yandexMetrikaId ? 'Метрика' : null,
+      p.clarityProjectId ? 'Clarity' : null,
+      p.hasRadio ? 'Радио API' : null,
+    ].filter(Boolean);
+    lines.push(
+      `${activeMark}${icon}<b>${escapeHtml(p.name)}</b> — <code>${escapeHtml(projectHost(p))}</code>`
+    );
+    if (sources.length > 0) {
+      lines.push(`   <i>${escapeHtml(sources.join(' · '))}</i>`);
+    }
+  }
+  lines.push('');
+  lines.push('<blockquote>Выбери проект кнопкой ниже — все экраны сразу переключатся на него.</blockquote>');
+  return lines.join('\n');
+}
+
 export function renderSummaryReport({
+  project = null,
   period = '7d',
   tone = 'live',
   radio,
@@ -213,30 +259,38 @@ export function renderSummaryReport({
   yandexWm,
 }) {
   const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
+  const name = projectTitle(project);
+  const host = projectHost(project);
+  const showRadio = project ? Boolean(project.hasRadio) : Boolean(radio && radio.status !== 'not_configured');
+  const showMetrika = project ? Boolean(project.yandexMetrikaId || project.yandexOauthToken) : true;
+  const showYandexWm = project ? Boolean(project.yandexWebmasterHost || project.yandexOauthToken) : true;
+
   const lines = [
-    `<b>📊 Главная сводка · ToniVecherRadio</b>`,
-    `<i>Период: ${periodLabel} · ${formatMskTime()} МСК</i>`,
+    `<b>📊 Главная сводка · ${escapeHtml(name)}</b>`,
+    `<i>${host ? `${escapeHtml(host)} · ` : ''}Период: ${periodLabel} · ${formatMskTime()} МСК</i>`,
     '',
   ];
 
-  // 1. Live radio block
-  if (radio?.status === 'ok') {
-    const chLines = (radio.channels || [])
-      .map((c) => `${escapeHtml(c.name)}: <b>${formatNumber(c.listenersCount)}</b> (${escapeHtml(c.shortCode || c.code || '—')})`)
-      .join(' · ');
-    lines.push(
-      `<b>📻 Эфир сейчас:</b> 🟢 онлайн · слушателей: <b>${formatNumber(radio.totalListeners)}</b> · сетов: <b>${formatNumber(radio.setsTotal)}</b>`
-    );
-    if (chLines) lines.push(`   ${chLines}`);
-    if (radio.db?.status === 'ok') {
+  // 1. Live radio block (only for radio projects)
+  if (showRadio) {
+    if (radio?.status === 'ok') {
+      const chLines = (radio.channels || [])
+        .map((c) => `${escapeHtml(c.name)}: <b>${formatNumber(c.listenersCount)}</b> (${escapeHtml(c.shortCode || c.code || '—')})`)
+        .join(' · ');
       lines.push(
-        `   Чат 24ч: <b>${formatNumber(radio.db.chat.last24h)}</b> · Моменты 24ч: <b>${formatNumber(radio.db.moments.last24h)}</b> · Участников: <b>${formatNumber(radio.db.users.total)}</b>`
+        `<b>📻 Эфир сейчас:</b> 🟢 онлайн · слушателей: <b>${formatNumber(radio.totalListeners)}</b> · сетов: <b>${formatNumber(radio.setsTotal)}</b>`
       );
+      if (chLines) lines.push(`   ${chLines}`);
+      if (radio.db?.status === 'ok') {
+        lines.push(
+          `   Чат 24ч: <b>${formatNumber(radio.db.chat.last24h)}</b> · Моменты 24ч: <b>${formatNumber(radio.db.moments.last24h)}</b> · Участников: <b>${formatNumber(radio.db.users.total)}</b>`
+        );
+      }
+    } else {
+      lines.push(`<b>📻 Эфир сейчас:</b> 🔴 API радио недоступен (${escapeHtml(radio?.api?.error || 'нет ответа')})`);
     }
-  } else {
-    lines.push(`<b>📻 Эфир сейчас:</b> 🔴 API радио недоступен (${escapeHtml(radio?.api?.error || 'нет ответа')})`);
+    lines.push('');
   }
-  lines.push('');
 
   // 2. SEO technical score
   if (seo?.status === 'ok') {
@@ -254,23 +308,30 @@ export function renderSummaryReport({
   }
   lines.push('');
 
-  // 3. Traffic snapshot (GA4 + Metrika)
+  // 3. Traffic snapshot (GA4 + optional Metrika)
   lines.push(`<b>📈 Трафик (${periodLabel}):</b>`);
   if (ga4?.status === 'ok') {
     const rt = ga4Realtime?.status === 'ok' ? ` · онлайн 30м: <b>${formatNumber(ga4Realtime.activeUsers30m)}</b>` : '';
+    const goalKey = project?.funnelConversion?.to || (showRadio ? 'radio_play' : null);
+    const goalLabel = goalKey === 'radio_play' ? 'Play' : goalKey;
+    const goalPart = goalKey && ga4.funnel && Object.prototype.hasOwnProperty.call(ga4.funnel, goalKey)
+      ? ` · ${escapeHtml(goalLabel)}: <b>${formatNumber(ga4.funnel[goalKey])}</b>`
+      : '';
     lines.push(
-      `   • <b>GA4:</b> <b>${formatNumber(ga4.summary.activeUsers)}</b> юзеров · <b>${formatNumber(ga4.summary.sessions)}</b> сессий · вовлечение <b>${formatPercent(ga4.summary.engagementRate)}</b> · Play: <b>${formatNumber(ga4.funnel?.radio_play || 0)}</b>${rt}`
+      `   • <b>GA4:</b> <b>${formatNumber(ga4.summary.activeUsers)}</b> юзеров · <b>${formatNumber(ga4.summary.sessions)}</b> сессий · вовлечение <b>${formatPercent(ga4.summary.engagementRate)}</b>${goalPart}${rt}`
     );
   } else {
     lines.push(`   • ${formatSourceUnavailable('GA4', ga4)}`);
   }
 
-  if (metrika?.status === 'ok') {
-    lines.push(
-      `   • <b>Яндекс Метрика:</b> <b>${formatNumber(metrika.summary.visits)}</b> визитов · <b>${formatNumber(metrika.summary.users)}</b> юзеров · отказы <b>${formatPercent(metrika.summary.bounceRate, true)}</b> · ср. время <b>${formatDuration(metrika.summary.avgDurationSec)}</b>`
-    );
-  } else {
-    lines.push(`   • ${formatSourceUnavailable('Яндекс Метрика', metrika)}`);
+  if (showMetrika) {
+    if (metrika?.status === 'ok') {
+      lines.push(
+        `   • <b>Яндекс Метрика:</b> <b>${formatNumber(metrika.summary.visits)}</b> визитов · <b>${formatNumber(metrika.summary.users)}</b> юзеров · отказы <b>${formatPercent(metrika.summary.bounceRate, true)}</b> · ср. время <b>${formatDuration(metrika.summary.avgDurationSec)}</b>`
+      );
+    } else {
+      lines.push(`   • ${formatSourceUnavailable('Яндекс Метрика', metrika)}`);
+    }
   }
   lines.push('');
 
@@ -284,33 +345,35 @@ export function renderSummaryReport({
     lines.push(`   • ${formatSourceUnavailable('Google Search Console', gsc)}`);
   }
 
-  if (yandexWm?.status === 'ok') {
-    if (yandexWm.limitedScope) {
-      lines.push(
-        `   • <b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 права подтверждены' : '🟡 ждёт подтверждения'} (базовый API-доступ)`
-      );
+  if (showYandexWm) {
+    if (yandexWm?.status === 'ok') {
+      if (yandexWm.limitedScope) {
+        lines.push(
+          `   • <b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 права подтверждены' : '🟡 ждёт подтверждения'} (базовый API-доступ)`
+        );
+      } else {
+        lines.push(
+          `   • <b>Яндекс Вебмастер:</b> ИКС <b>${formatNumber(yandexWm.sqi)}</b> · в поиске <b>${formatNumber(yandexWm.searchablePages)}</b> стр. · проблем <b>${formatNumber(yandexWm.activeProblems?.length || 0)}</b>`
+        );
+      }
     } else {
-      lines.push(
-        `   • <b>Яндекс Вебмастер:</b> ИКС <b>${formatNumber(yandexWm.sqi)}</b> · в поиске <b>${formatNumber(yandexWm.searchablePages)}</b> стр. · проблем <b>${formatNumber(yandexWm.activeProblems?.length || 0)}</b>`
-      );
+      lines.push(`   • ${formatSourceUnavailable('Яндекс Вебмастер', yandexWm)}`);
     }
-  } else {
-    lines.push(`   • ${formatSourceUnavailable('Яндекс Вебмастер', yandexWm)}`);
   }
 
   // 5. Actionable recommendations
-  const tips = buildRecommendations({ seo, radio, ga4, metrika, tone });
+  const tips = buildRecommendations({ project, seo, radio, ga4, metrika, tone });
   lines.push('');
   lines.push(`<b>${isLive(tone) ? '💡 Что делать дальше:' : '💡 Рекомендации:'}</b>`);
   lines.push(`<blockquote>${tips.map((t) => `• ${escapeHtml(t)}`).join('\n')}</blockquote>`);
 
   const snapshotParts = [
-    `ToniVecherRadio (${period})`,
+    `${project?.shortName || name} (${period})`,
     `SEO:${seo?.score ?? '?'}`,
-    `Live:${radio?.status === 'ok' ? radio.totalListeners : 'DOWN'}`,
   ];
-  if (ga4?.status === 'ok') snapshotParts.push(`GA4:${ga4.summary.activeUsers}u/${ga4.funnel?.radio_play || 0}play`);
-  if (metrika?.status === 'ok') snapshotParts.push(`YM:${metrika.summary.visits}v`);
+  if (showRadio) snapshotParts.push(`Live:${radio?.status === 'ok' ? radio.totalListeners : 'DOWN'}`);
+  if (ga4?.status === 'ok') snapshotParts.push(`GA4:${ga4.summary.activeUsers}u/${ga4.summary.sessions}s`);
+  if (showMetrika && metrika?.status === 'ok') snapshotParts.push(`YM:${metrika.summary.visits}v`);
   if (gsc?.status === 'ok') snapshotParts.push(`GSC:${gsc.totals.clicks}c/${gsc.totals.impressions}i`);
 
   return {
@@ -319,12 +382,17 @@ export function renderSummaryReport({
   };
 }
 
-export function renderRadioLiveReport({ radio, tone = 'live' }) {
+export function renderRadioLiveReport({ project = null, radio, tone = 'live' }) {
   const lines = [
-    '<b>📻 Живой эфир · ToniVecherRadio</b>',
+    `<b>📻 Живой эфир · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>Срез на ${formatMskTime()} МСК</i>`,
     '',
   ];
+
+  if (radio?.status === 'not_configured') {
+    lines.push(formatSourceUnavailable('Радио API', radio));
+    return lines.join('\n');
+  }
 
   if (!radio || radio.status !== 'ok') {
     lines.push(`🔴 <b>Локальный сервер радио не отвечает.</b>`);
@@ -392,9 +460,9 @@ export function renderRadioLiveReport({ radio, tone = 'live' }) {
   return lines.join('\n');
 }
 
-export function renderRadioChatReport({ radio, tone = 'live' }) {
+export function renderRadioChatReport({ project = null, radio, tone = 'live' }) {
   const lines = [
-    '<b>💬 Чат эфира · ToniVecherRadio</b>',
+    `<b>💬 Чат эфира · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>Срез на ${formatMskTime()} МСК</i>`,
     '',
   ];
@@ -431,9 +499,9 @@ export function renderRadioChatReport({ radio, tone = 'live' }) {
   return lines.join('\n');
 }
 
-export function renderRadioMomentsReport({ radio, tone = 'live' }) {
+export function renderRadioMomentsReport({ project = null, radio, tone = 'live' }) {
   const lines = [
-    '<b>✨ Отметки на волне · ToniVecherRadio</b>',
+    `<b>✨ Отметки на волне · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>Срез на ${formatMskTime()} МСК</i>`,
     '',
   ];
@@ -478,10 +546,11 @@ export function renderRadioMomentsReport({ radio, tone = 'live' }) {
   return lines.join('\n');
 }
 
-export function renderTrafficOverview({ period = '7d', tone = 'live', ga4, ga4Realtime, metrika }) {
+export function renderTrafficOverview({ project = null, period = '7d', tone = 'live', ga4, ga4Realtime, metrika }) {
   const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
+  const showMetrika = project ? Boolean(project.yandexMetrikaId || project.yandexOauthToken) : true;
   const lines = [
-    `<b>📈 Трафик и вовлечение (${periodLabel})</b>`,
+    `<b>📈 Трафик и вовлечение · ${escapeHtml(projectTitle(project))} (${periodLabel})</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
   ];
@@ -512,45 +581,46 @@ export function renderTrafficOverview({ period = '7d', tone = 'live', ga4, ga4Re
     lines.push(formatSourceUnavailable('GA4', ga4));
   }
 
-  lines.push('');
-
-  if (metrika?.status === 'ok') {
-    const m = metrika.summary;
-    lines.push('<b>Яндекс Метрика:</b>');
-    lines.push(
-      `• Визиты: <b>${formatNumber(m.visits)}</b> · Посетители: <b>${formatNumber(m.users)}</b> · Глубина: <b>${formatDecimal(m.pageDepth, 2)}</b>`
-    );
-    lines.push(
-      `• Отказы: <b>${formatPercent(m.bounceRate, true)}</b> · Средний визит: <b>${formatDuration(m.avgDurationSec)}</b>`
-    );
-    if (metrika.sources?.length > 0) {
+  if (showMetrika) {
+    lines.push('');
+    if (metrika?.status === 'ok') {
+      const m = metrika.summary;
+      lines.push('<b>Яндекс Метрика:</b>');
       lines.push(
-        `• Источники Метрики: ${metrika.sources
-          .slice(0, 4)
-          .map((s) => `${escapeHtml(s.name)} (${formatNumber(s.visits)})`)
-          .join(', ')}`
+        `• Визиты: <b>${formatNumber(m.visits)}</b> · Посетители: <b>${formatNumber(m.users)}</b> · Глубина: <b>${formatDecimal(m.pageDepth, 2)}</b>`
       );
+      lines.push(
+        `• Отказы: <b>${formatPercent(m.bounceRate, true)}</b> · Средний визит: <b>${formatDuration(m.avgDurationSec)}</b>`
+      );
+      if (metrika.sources?.length > 0) {
+        lines.push(
+          `• Источники Метрики: ${metrika.sources
+            .slice(0, 4)
+            .map((s) => `${escapeHtml(s.name)} (${formatNumber(s.visits)})`)
+            .join(', ')}`
+        );
+      }
+    } else {
+      lines.push(formatSourceUnavailable('Яндекс Метрика', metrika));
     }
-  } else {
-    lines.push(formatSourceUnavailable('Яндекс Метрика', metrika));
   }
 
   lines.push('');
   lines.push(
     `<blockquote>${
       isLive(tone)
-        ? 'Хорошее радио видно по длине сессии и нажатиям Play, а не просто по заходам. Открой "GA4 воронка" и "Каналы/DSP", чтобы увидеть глубину.'
-        : 'Для детального анализа взаимодействия с плеером перейдите во вкладки "GA4 воронка" и "Каналы/DSP".'
+        ? 'Открой "GA4 воронка" и вкладку параметров, чтобы видеть реальные целевые действия пользователей.'
+        : 'Для детального анализа целевых действий перейдите во вкладку "GA4 воронка".'
     }</blockquote>`
   );
 
   return lines.join('\n');
 }
 
-export function renderGa4FunnelReport({ period = '7d', tone = 'live', ga4 }) {
+export function renderGa4FunnelReport({ project = null, period = '7d', tone = 'live', ga4 }) {
   const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
   const lines = [
-    `<b>🎛 Воронка событий GA4 (${periodLabel})</b>`,
+    `<b>🎛 Воронка событий GA4 · ${escapeHtml(projectTitle(project))} (${periodLabel})</b>`,
     '',
   ];
 
@@ -560,15 +630,24 @@ export function renderGa4FunnelReport({ period = '7d', tone = 'live', ga4 }) {
   }
 
   const funnel = ga4.funnel || {};
-  for (const [eventKey, label] of Object.entries(EVENT_LABELS)) {
-    lines.push(`• ${escapeHtml(label)}: <b>${formatNumber(funnel[eventKey])}</b>`);
+  const eventList = Array.isArray(project?.funnelEvents) && project.funnelEvents.length > 0
+    ? project.funnelEvents
+    : RADIO_DEFAULT_FUNNEL_EVENTS;
+
+  for (const ev of eventList) {
+    lines.push(`• ${escapeHtml(ev.label)}: <b>${formatNumber(funnel[ev.key])}</b>`);
   }
 
-  const enter = finiteNumber(funnel.enter_ether, null);
-  const play = finiteNumber(funnel.radio_play, null);
-  if (enter > 0 && play !== null) {
-    lines.push('');
-    lines.push(`Конверсия "Вход в эфир → Play": <b>${formatPercent(play / enter)}</b>`);
+  const conversion = project?.funnelConversion !== undefined
+    ? project.funnelConversion
+    : RADIO_DEFAULT_FUNNEL_CONVERSION;
+  if (conversion?.from && conversion?.to) {
+    const fromCount = finiteNumber(funnel[conversion.from], null);
+    const toCount = finiteNumber(funnel[conversion.to], null);
+    if (fromCount > 0 && toCount !== null) {
+      lines.push('');
+      lines.push(`Конверсия "${escapeHtml(conversion.label || `${conversion.from} -> ${conversion.to}`)}": <b>${formatPercent(toCount / fromCount)}</b>`);
+    }
   }
 
   if (ga4.countries?.length > 0) {
@@ -583,18 +662,21 @@ export function renderGa4FunnelReport({ period = '7d', tone = 'live', ga4 }) {
   lines.push(
     `<blockquote>${
       isLive(tone)
-        ? 'Если много "enter_ether", но мало "radio_play", значит люди заходят на экран, но не включают звук — стоит усилить призыв на входе.'
-        : 'Соотношение событий входа и старта воспроизведения отражает эффективность первого экрана.'
+        ? 'Смотри на провалы между шагами воронки — там обычно лежит самый быстрый рост конверсии.'
+        : 'Соотношение ключевых событий отражает эффективность прохождения пользовательской воронки.'
     }</blockquote>`
   );
 
   return lines.join('\n');
 }
 
-export function renderGa4ChannelsReport({ period = '7d', ga4 }) {
+export function renderGa4ChannelsReport({ project = null, period = '7d', ga4 }) {
   const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
+  const title = project?.hasRadio
+    ? `🎚 Каналы, экраны и пресеты DSP · ${projectTitle(project)}`
+    : `🧩 Кастомные параметры GA4 · ${projectTitle(project)}`;
   const lines = [
-    `<b>🎚 Каналы, экраны и пресеты DSP (${periodLabel})</b>`,
+    `<b>${escapeHtml(title)} (${periodLabel})</b>`,
     '',
   ];
 
@@ -604,8 +686,13 @@ export function renderGa4ChannelsReport({ period = '7d', ga4 }) {
   }
 
   const dims = ga4.customDimensions || {};
-  const renderBlock = (title, items) => {
-    lines.push(`<b>${title}:</b>`);
+  const specs = Array.isArray(project?.customDimensions) && project.customDimensions.length > 0
+    ? project.customDimensions
+    : RADIO_DEFAULT_CUSTOM_DIMENSIONS;
+
+  for (const spec of specs) {
+    lines.push(`<b>${escapeHtml(spec.title)}:</b>`);
+    const items = dims[spec.key];
     if (!items || items.length === 0) {
       lines.push('• Пока нет данных (либо кастомный параметр ещё не накопился в GA4)');
     } else {
@@ -614,19 +701,15 @@ export function renderGa4ChannelsReport({ period = '7d', ga4 }) {
       }
     }
     lines.push('');
-  };
-
-  renderBlock('Популярные каналы (channel_id)', dims.channels);
-  renderBlock('Экраны интерфейса (view)', dims.views);
-  renderBlock('Пресеты DSP эквалайзера (preset_id)', dims.presets);
+  }
 
   return lines.join('\n').trim();
 }
 
-export function renderMetrikaReport({ period = '7d', metrika }) {
+export function renderMetrikaReport({ project = null, period = '7d', metrika }) {
   const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
   const lines = [
-    `<b>🟡 Яндекс Метрика (${periodLabel})</b>`,
+    `<b>🟡 Яндекс Метрика · ${escapeHtml(projectTitle(project))} (${periodLabel})</b>`,
     '',
   ];
 
@@ -672,9 +755,11 @@ export function renderMetrikaReport({ period = '7d', metrika }) {
   return lines.join('\n');
 }
 
-export function renderSeoOverviewReport({ seo, gsc, yandexWm, bing, tone = 'live' }) {
+export function renderSeoOverviewReport({ project = null, seo, gsc, yandexWm, bing, tone = 'live' }) {
+  const showYandexWm = project ? Boolean(project.yandexWebmasterHost || project.yandexOauthToken) : true;
+  const showBing = project ? Boolean(project.bingApiKey) : true;
   const lines = [
-    '<b>🔍 Поиск и SEO · Обзор</b>',
+    `<b>🔍 Поиск и SEO · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
   ];
@@ -699,45 +784,49 @@ export function renderSeoOverviewReport({ seo, gsc, yandexWm, bing, tone = 'live
     lines.push(formatSourceUnavailable('Google Search Console', gsc));
   }
 
-  if (yandexWm?.status === 'ok') {
-    if (yandexWm.limitedScope) {
+  if (showYandexWm) {
+    if (yandexWm?.status === 'ok') {
+      if (yandexWm.limitedScope) {
+        lines.push(
+          `<b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 сайт подтверждён' : '🟡 не подтверждён'} (<code>${escapeHtml(yandexWm.hostUrl || '')}</code>)`
+        );
+      } else {
+        lines.push(
+          `<b>Яндекс Вебмастер:</b> ИКС <b>${formatNumber(yandexWm.sqi)}</b> · В поиске <b>${formatNumber(yandexWm.searchablePages)}</b> · Исключено <b>${formatNumber(yandexWm.excludedPages)}</b> · Проблем <b>${formatNumber(yandexWm.activeProblems?.length || 0)}</b>`
+        );
+      }
+    } else {
+      lines.push(formatSourceUnavailable('Яндекс Вебмастер', yandexWm));
+    }
+  }
+
+  if (showBing) {
+    if (bing?.status === 'ok') {
       lines.push(
-        `<b>Яндекс Вебмастер:</b> ${yandexWm.verified ? '🟢 сайт подтверждён' : '🟡 не подтверждён'} (<code>${escapeHtml(yandexWm.hostUrl || '')}</code>)`
+        `<b>Bing Webmaster (28д):</b> <b>${formatNumber(bing.clicks28d)}</b> кликов · <b>${formatNumber(bing.impressions28d)}</b> показов · В индексе <b>${formatNumber(bing.crawl?.inIndex)}</b>`
       );
     } else {
-      lines.push(
-        `<b>Яндекс Вебмастер:</b> ИКС <b>${formatNumber(yandexWm.sqi)}</b> · В поиске <b>${formatNumber(yandexWm.searchablePages)}</b> · Исключено <b>${formatNumber(yandexWm.excludedPages)}</b> · Проблем <b>${formatNumber(yandexWm.activeProblems?.length || 0)}</b>`
-      );
+      lines.push(formatSourceUnavailable('Bing Webmaster', bing));
     }
-  } else {
-    lines.push(formatSourceUnavailable('Яндекс Вебмастер', yandexWm));
   }
 
-  if (bing?.status === 'ok') {
-    lines.push(
-      `<b>Bing Webmaster (28д):</b> <b>${formatNumber(bing.clicks28d)}</b> кликов · <b>${formatNumber(bing.impressions28d)}</b> показов · В индексе <b>${formatNumber(bing.crawl?.inIndex)}</b>`
-    );
-  } else {
-    lines.push(formatSourceUnavailable('Bing Webmaster', bing));
-  }
-
-  const tips = buildRecommendations({ seo, tone });
+  const tips = buildRecommendations({ project, seo, tone });
   lines.push('');
   lines.push(`<b>${isLive(tone) ? '💡 Что делать дальше:' : '💡 Рекомендации:'}</b>`);
   lines.push(`<blockquote>${tips.map((t) => `• ${escapeHtml(t)}`).join('\n')}</blockquote>`);
 
   const snapshot = makeCopyableSnapshot(
-    `SEO ${seo?.score ?? '?'}/100 | TTFB ${seo?.ttfbMs ?? '?'}ms | SSL ${seo?.tls?.daysRemaining ?? '?'}d | GSC ${gsc?.status === 'ok' ? gsc.totals.clicks + 'c' : 'n/a'}`,
+    `${project?.shortName || projectTitle(project)} SEO ${seo?.score ?? '?'}/100 | TTFB ${seo?.ttfbMs ?? '?'}ms | SSL ${seo?.tls?.daysRemaining ?? '?'}d | GSC ${gsc?.status === 'ok' ? gsc.totals.clicks + 'c' : 'n/a'}`,
     256
   );
 
   return { html: lines.join('\n'), snapshotText: snapshot };
 }
 
-export function renderSeoAuditReport({ seo, tone = 'live' }) {
+export function renderSeoAuditReport({ project = null, seo, tone = 'live' }) {
   const lines = [
-    '<b>🧪 Полный технический SEO-аудит</b>',
-    `<i>${escapeHtml(seo?.siteUrl || '')} · ${formatMskTime()} МСК</i>`,
+    `<b>🧪 Полный технический SEO-аудит · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${escapeHtml(seo?.siteUrl || project?.siteUrl || '')} · ${formatMskTime()} МСК</i>`,
     '',
   ];
 
@@ -770,16 +859,16 @@ export function renderSeoAuditReport({ seo, tone = 'live' }) {
   );
 
   const snapshot = makeCopyableSnapshot(
-    `SEO Audit: ${seo.score}/100 (ok:${seo.counts.ok}, warn:${seo.counts.warn}, fail:${seo.counts.fail}, TTFB:${seo.ttfbMs}ms)`,
+    `${project?.shortName || 'SEO'} Audit: ${seo.score}/100 (ok:${seo.counts.ok}, warn:${seo.counts.warn}, fail:${seo.counts.fail}, TTFB:${seo.ttfbMs}ms)`,
     256
   );
 
   return { html: lines.join('\n'), snapshotText: snapshot };
 }
 
-export function renderGscReport({ gsc }) {
+export function renderGscReport({ project = null, gsc }) {
   const lines = [
-    '<b>🔎 Google Search Console (28 дней)</b>',
+    `<b>🔎 Google Search Console · ${escapeHtml(projectTitle(project))} (28 дней)</b>`,
     '',
   ];
 
@@ -823,9 +912,9 @@ export function renderGscReport({ gsc }) {
   return lines.join('\n');
 }
 
-export function renderSearchEnginesReport({ yandexWm, bing }) {
+export function renderSearchEnginesReport({ project = null, yandexWm, bing }) {
   const lines = [
-    '<b>🧭 Яндекс Вебмастер и Bing</b>',
+    `<b>🧭 Яндекс Вебмастер и Bing · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
   ];
@@ -880,9 +969,9 @@ export function renderSearchEnginesReport({ yandexWm, bing }) {
   return lines.join('\n');
 }
 
-export function renderIndexNowReport({ result, tone = 'live' }) {
+export function renderIndexNowReport({ project = null, result, tone = 'live' }) {
   const lines = [
-    '<b>🚀 Результат отправки в IndexNow</b>',
+    `<b>🚀 Результат отправки в IndexNow · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
     ...(result.urls?.length ? ['<b>Отправленные URL:</b>'] : [escapeHtml(result.reason || 'Не удалось отправить URL')]),
@@ -904,9 +993,9 @@ export function renderIndexNowReport({ result, tone = 'live' }) {
   return lines.join('\n');
 }
 
-export function renderClarityReport({ clarity, tone = 'live' }) {
+export function renderClarityReport({ project = null, clarity, tone = 'live' }) {
   const lines = [
-    '<b>🎯 Microsoft Clarity (последние 3 дня)</b>',
+    `<b>🎯 Microsoft Clarity · ${escapeHtml(projectTitle(project))} (последние 3 дня)</b>`,
     '',
   ];
 
@@ -945,16 +1034,16 @@ export function renderClarityReport({ clarity, tone = 'live' }) {
     );
   }
 
-  const tips = buildRecommendations({ clarity, tone });
+  const tips = buildRecommendations({ project, clarity, tone });
   lines.push('');
   lines.push(`<blockquote>${tips.map((t) => `• ${escapeHtml(t)}`).join('\n')}</blockquote>`);
 
   return lines.join('\n');
 }
 
-export function renderPageSpeedReport({ psi, tone = 'live' }) {
+export function renderPageSpeedReport({ project = null, psi, tone = 'live' }) {
   const lines = [
-    '<b>⚡ Скорость и Core Web Vitals (PageSpeed)</b>',
+    `<b>⚡ Скорость и Core Web Vitals · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>${formatMskTime()} МСК${psi?.fromCache ? ' · кэш 1ч' : ''}</i>`,
     '',
   ];
@@ -992,13 +1081,13 @@ export function renderPageSpeedReport({ psi, tone = 'live' }) {
   renderStrategy('📱 Mobile', psi.mobile);
   renderStrategy('🖥 Desktop', psi.desktop);
 
-  const tips = buildRecommendations({ psi, tone });
+  const tips = buildRecommendations({ project, psi, tone });
   lines.push(`<blockquote>${tips.map((t) => `• ${escapeHtml(t)}`).join('\n')}</blockquote>`);
 
   return lines.join('\n');
 }
 
-export function renderSettingsReport({ settings, tone = 'live' }) {
+export function renderSettingsReport({ project = null, settings, tone = 'live' }) {
   const hour = String(settings.digest_hour_msk ?? 9).padStart(2, '0');
   const min = String(settings.digest_minute_msk ?? 30).padStart(2, '0');
   const toneLabel = settings.tone === 'business' ? '💼 Деловой' : '🔥 Живой свой';
@@ -1006,6 +1095,7 @@ export function renderSettingsReport({ settings, tone = 'live' }) {
   return [
     '<b>⚙️ Автоотчёты и настройки</b>',
     '',
+    ...(project ? [`• Активный проект: <b>${escapeHtml(project.name)}</b> (<code>${escapeHtml(projectHost(project))}</code>)`] : []),
     `• Утренний дайджест: <b>${settings.digest_enabled ? `Включён (${hour}:${min} МСК)` : 'Выключен'}</b>`,
     `• Итоги недели (Пн 10:00 МСК): <b>${settings.weekly_enabled ? 'Включены' : 'Выключены'}</b>`,
     `• 24/7 Watchdog-алерты: <b>${settings.alerts_enabled ? 'Включены' : 'Выключены'}</b>`,
@@ -1013,33 +1103,48 @@ export function renderSettingsReport({ settings, tone = 'live' }) {
     '',
     `<blockquote>${
       isLive(tone)
-        ? 'Watchdog каждые 10 минут проверяет сайт, локальный API радио, SSL и теги аналитики. При сбое прилетит красный сигнал, а после починки — зелёное подтверждение.'
-        : 'Мониторинг выполняет проверку доступности сайта, API радио, сертификата TLS и тегов аналитики каждые 10 минут.'
+        ? 'Watchdog каждые 10 минут проверяет все подключённые сайты, API, SSL и теги аналитики. При сбое прилетит красный сигнал, а после починки — зелёное подтверждение.'
+        : 'Мониторинг выполняет проверку доступности всех подключённых сайтов, API, сертификатов TLS и тегов аналитики каждые 10 минут.'
     }</blockquote>`,
   ].join('\n');
 }
 
 export function renderSourcesReport(config) {
   const flag = (ok) => (ok ? '🟢 настроен' : '⚪ не настроен');
-  return [
-    '<b>🔌 Подключённые источники данных</b>',
+  const googleAuthOk = isGoogleAuthConfigured(config);
+  const googleAuthNote = googleAuthOk
+    ? '🟢 ключ Google API активен'
+    : '🟡 ID задан, но не найден ключ Google SA JSON / OAuth';
+
+  const lines = [
+    `<b>🔌 Подключённые источники · ${escapeHtml(projectTitle(config))}</b>`,
     '',
-    `• <b>Сайт и SEO-сканер:</b> 🟢 активен (<code>${escapeHtml(config.siteUrl)}</code>)`,
-    `• <b>Радио API:</b> 🟢 настроен · SQLite: ${flag(Boolean(config.radioDbPath))}`,
-    `• <b>Google Analytics 4:</b> ${flag(Boolean(config.googleSaJsonPath && config.ga4PropertyId))}`,
-    `• <b>Google Search Console:</b> ${flag(Boolean(config.googleSaJsonPath))}`,
+    `• <b>Сайт и SEO-сканер:</b> 🟢 активен (<code>${escapeHtml(config.siteUrl || '—')}</code>)`,
+  ];
+
+  if (config.hasRadio) {
+    lines.push(`• <b>Радио API:</b> 🟢 настроен · SQLite: ${flag(Boolean(config.radioDbPath))}`);
+  }
+
+  lines.push(
+    `• <b>Google Analytics 4:</b> ${config.ga4PropertyId ? `${googleAuthOk ? '🟢' : '🟡'} Property <code>${escapeHtml(config.ga4PropertyId)}</code>${config.gaMeasurementId ? ` (${escapeHtml(config.gaMeasurementId)})` : ''}` : '⚪ не настроен'}`,
+    `• <b>Google Tag Manager:</b> ${config.gtmId ? `🟢 <code>${escapeHtml(config.gtmId)}</code>` : '⚪ не настроен'}`,
+    `• <b>Google Search Console:</b> ${config.gscSiteUrl ? `${googleAuthOk ? '🟢' : '🟡'} <code>${escapeHtml(config.gscSiteUrl)}</code>` : '⚪ не настроен'}`,
+    `• <b>Авторизация Google API:</b> ${googleAuthNote}`,
     `• <b>Яндекс Метрика:</b> ${flag(Boolean(config.yandexOauthToken && config.yandexMetrikaId))}`,
     `• <b>Яндекс Вебмастер:</b> ${flag(Boolean(config.yandexOauthToken && config.yandexWebmasterHost))}`,
     `• <b>Microsoft Clarity:</b> ${flag(Boolean(config.clarityApiToken))}`,
     `• <b>Bing Webmaster:</b> ${flag(Boolean(config.bingApiKey))}`,
     `• <b>PageSpeed Insights:</b> 🟢 работает ${config.psiApiKey ? '(с ключом)' : '(без ключа, базовый лимит)'}`,
-    `• <b>IndexNow:</b> ${flag(Boolean(getIndexNowPayload(config)))}`,
-  ].join('\n');
+    `• <b>IndexNow:</b> ${flag(Boolean(getIndexNowPayload(config)))}`
+  );
+
+  return lines.join('\n');
 }
 
-export function renderWatchdogAlert({ checkLabel, detail, tone = 'live' }) {
+export function renderWatchdogAlert({ projectName = 'Сайт', checkLabel, detail, tone = 'live' }) {
   return [
-    '<b>🚨 Тревога Watchdog · ToniVecherRadio</b>',
+    `<b>🚨 Тревога Watchdog · ${escapeHtml(projectName)}</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
     `🔴 Сбой проверки: <b>${escapeHtml(checkLabel)}</b>`,
@@ -1053,9 +1158,9 @@ export function renderWatchdogAlert({ checkLabel, detail, tone = 'live' }) {
   ].join('\n');
 }
 
-export function renderWatchdogRecovery({ checkLabel, detail }) {
+export function renderWatchdogRecovery({ projectName = 'Сайт', checkLabel, detail }) {
   return [
-    '<b>✅ Восстановлено · ToniVecherRadio</b>',
+    `<b>✅ Восстановлено · ${escapeHtml(projectName)}</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
     `🟢 Проверка снова в норме: <b>${escapeHtml(checkLabel)}</b>`,

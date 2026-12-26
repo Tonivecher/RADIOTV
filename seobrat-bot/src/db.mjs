@@ -86,7 +86,8 @@ export class BotDatabase {
         weekly_enabled INTEGER DEFAULT 1,
         alerts_enabled INTEGER DEFAULT 1,
         last_digest_date TEXT DEFAULT '',
-        last_weekly_key TEXT DEFAULT ''
+        last_weekly_key TEXT DEFAULT '',
+        active_project TEXT DEFAULT ''
       );
 
       CREATE TABLE IF NOT EXISTS nav_stack (
@@ -109,6 +110,11 @@ export class BotDatabase {
         updated_at INTEGER NOT NULL
       );
     `);
+
+    const cols = this.db.prepare('PRAGMA table_info(chat_settings)').all();
+    if (!cols.some((c) => c.name === 'active_project')) {
+      this.db.exec("ALTER TABLE chat_settings ADD COLUMN active_project TEXT DEFAULT ''");
+    }
   }
 
   close() {
@@ -313,6 +319,7 @@ export class BotDatabase {
       'alerts_enabled',
       'last_digest_date',
       'last_weekly_key',
+      'active_project',
     ];
     const next = { ...current };
     for (const key of allowed) {
@@ -330,7 +337,8 @@ export class BotDatabase {
              weekly_enabled = ?,
              alerts_enabled = ?,
              last_digest_date = ?,
-             last_weekly_key = ?
+             last_weekly_key = ?,
+             active_project = ?
          WHERE chat_id = ?`
       )
       .run(
@@ -342,6 +350,7 @@ export class BotDatabase {
         next.alerts_enabled ? 1 : 0,
         String(next.last_digest_date || ''),
         String(next.last_weekly_key || ''),
+        String(next.active_project || ''),
         Number(chatId)
       );
     return this.getSettings(chatId);

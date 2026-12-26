@@ -1,0 +1,308 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { loadConfig } from '../src/config.mjs';
+import { BotDatabase } from '../src/db.mjs';
+import { SeoBratBot } from '../src/bot.mjs';
+import { BotScheduler } from '../src/scheduler.mjs';
+import { collectSeoHealth } from '../src/collectors/seoHealth.mjs';
+import { collectGa4Report, getGoogleAccessToken } from '../src/collectors/google.mjs';
+import { buildExternalLinks, buildSummaryKeyboard } from '../src/keyboards.mjs';
+
+globalThis.fetch = () => { throw new Error('Tests require an injected fetch'); };
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SRC_ROOT = path.resolve(__dirname, '..', 'src');
+
+function temp(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'seobrat-multi-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function listJsFiles(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listJsFiles(full));
+    else if (entry.name.endsWith('.mjs')) out.push(full);
+  }
+  return out;
+}
+
+test('src/ contains zero hardcoded production domains, project brands, or bot handles', () => {
+  const forbidden = [
+    /tonivecher/i,
+    /radiotv/i,
+    /toniminus/i,
+    /seobratkabot/i,
+    /og-cover\.jpg/i,
+    /127\.0\.0\.1:4321/,
+  ];
+  for (const file of listJsFiles(SRC_ROOT)) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const pattern of forbidden) {
+      assert.equal(
+        pattern.test(content),
+        false,
+        `Forbidden hardcoded pattern ${pattern} found in ${path.relative(SRC_ROOT, file)}`
+      );
+    }
+  }
+});
+
+test('multi-project config loads from PROJECTS_CONFIG_PATH, resolves *Env secrets, and switches projects cleanly', async (t) => {
+  const dir = temp(t);
+  const cfgPath = join(dir, 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [
+      {
+        id: 'radio',
+        name: 'Radio One',
+        shortName: 'Radio',
+        icon: '📻',
+        siteUrl: 'https://radio.example.invalid',
+        radioApiBaseEnv: 'RADIO_API_BASE',
+        ga4PropertyId: '111111111',
+        gscSiteUrl: 'https://radio.example.invalid/',
+        gtmId: 'GTM-AAA111',
+        yandexMetrikaId: '222222',
+        yandexOauthTokenEnv: 'YM_TOKEN',
+      },
+      {
+        id: 'web',
+        name: 'Web App Two',
+        shortName: 'WebApp',
+        icon: '🎵',
+        siteUrl: 'https://app.example.invalid',
+        ga4PropertyId: '571685157',
+        gaMeasurementId: 'G-9QDTZET7RR',
+        gtmId: 'GTM-5SFJPKLL',
+        gscSiteUrl: 'sc-domain:app.example.invalid',
+        analyticsMode: 'gtag',
+        funnelEvents: [
+          { key: 'file_uploaded', label: 'Загружен файл' },
+          { key: 'purchase', label: 'Покупка' },
+          { key: 'job_started', label: 'Запуск задачи' },
+        ],
+        funnelConversion: { from: 'file_uploaded', to: 'purchase', label: 'Файл → Покупка', minFrom: 5, minRate: 0.1 },
+        customDimensions: [
+          { key: 'tool_id', dimension: 'customEvent:tool_id', title: 'Инструменты (tool_id)' },
+          { key: 'method', dimension: 'customEvent:method', title: 'Способы оплаты (method)' },
+        ],
+        seo: {
+          defaultLocale: 'ru',
+          alternateLocales: [],
+          healthPath: '/api/health',
+          requireApiNoindex: false,
+          requireLlmsTxt: false,
+          googleDnsVerification: 'dns-verif-token',
+        },
+      },
+    ],
+  }));
+
+  const config = loadConfig({
+    OWNER_IDS: '100001',
+    TELEGRAM_BOT_TOKEN: 'synthetic-token',
+    PROJECTS_CONFIG_PATH: cfgPath,
+    RADIO_API_BASE: 'http://127.0.0.1:4321',
+    YM_TOKEN: 'secret-ym-token',
+  }, { loadEnvFile: false });
+
+  assert.equal(config.projects.length, 2);
+  assert.equal(config.projects[0].hasRadio, true);
+  assert.equal(config.projects[0].yandexOauthToken, 'secret-ym-token');
+  assert.equal(config.projects[1].hasRadio, false);
+  assert.equal(config.projects[1].ga4PropertyId, '571685157');
+  assert.equal(config.projects[1].gscSiteUrl, 'sc-domain:app.example.invalid');
+
+  // External links omit unconfigured providers on web project
+  const webLinks = buildExternalLinks(config.projects[1]);
+  assert.match(webLinks.ga4, /p571685157/);
+  assert.match(webLinks.gsc, /sc-domain%3Aapp\.example\.invalid/);
+  assert.equal(webLinks.metrika, null);
+  assert.equal(webLinks.clarity, null);
+  assert.equal(webLinks.bing, null);
+
+  // Summary keyboard has project switcher and replaces Radio Live button with Sources on non-radio project
+  const webKb = buildSummaryKeyboard(config.projects[1], { period: '7d', projects: config.projects });
+  assert.deepEqual(
+    webKb.inline_keyboard[0].map((b) => b.callback_data),
+    ['project:set:radio', 'project:set:web']
+  );
+  assert.equal(webKb.inline_keyboard.flat().some((b) => b.callback_data === 'radio:live'), false);
+
+  // Switch active project via callback
+  const db = new BotDatabase(':memory:');
+  const sent = [];
+  const api = {
+    async sendMessage(chatId, text, extra) { sent.push({ method: 'send', chatId, text, extra }); return { message_id: 1 }; },
+    async editMessageText(chatId, msgId, text, extra) { sent.push({ method: 'edit', chatId, text, extra }); return { message_id: msgId }; },
+    async answerCallbackQuery() { return true; },
+    async sendChatAction() { return true; },
+    async setMessageReaction() { return true; },
+  };
+  const seenProjects = [];
+  const bot = new SeoBratBot({
+    config, db, api, username: 'seobrat_test',
+    collectors: {
+      collectRadioStats: async (proj) => { seenProjects.push(`radio:${proj.id}`); return { status: 'ok', totalListeners: 1, channels: [], setsTotal: 1 }; },
+      collectSeoHealth: async (proj) => { seenProjects.push(`seo:${proj.id}`); return { status: 'ok', siteUrl: proj.siteUrl, score: 100, ttfbMs: 50, counts: { ok: 8, warn: 0, fail: 0 }, checks: [] }; },
+      collectGa4Report: async (proj) => { seenProjects.push(`ga4:${proj.id}`); return { status: 'ok', summary: { activeUsers: 12, sessions: 15, engagedSessions: 10, engagementRate: 0.66, avgSessionDurationSec: 90, pageViews: 30 }, funnel: { file_uploaded: 8, purchase: 2, job_started: 5 }, customDimensions: { tool_id: [{ key: 'stems', count: 5 }] } }; },
+      collectGa4Realtime: async () => ({ status: 'ok', activeUsers30m: 2, eventCount30m: 9 }),
+      collectGscReport: async () => ({ status: 'ok', totals: { clicks: 3, impressions: 40, ctr: 0.075, position: 6.2 }, topQueries: [], sitemaps: [] }),
+      collectYandexMetrika: async () => ({ status: 'not_configured', reason: 'no key' }),
+      collectYandexWebmaster: async () => ({ status: 'not_configured', reason: 'no key' }),
+    },
+  });
+
+  await bot.handleUpdate({
+    callback_query: {
+      id: 'cb-switch',
+      from: { id: 100001 },
+      data: 'project:set:web',
+      message: { message_id: 77, chat: { id: 100001, type: 'private' } },
+    },
+  });
+
+  assert.equal(db.getSettings(100001).active_project, 'web');
+  assert.ok(seenProjects.includes('seo:web'));
+  assert.ok(seenProjects.includes('ga4:web'));
+  assert.equal(seenProjects.includes('radio:web'), false);
+  assert.match(sent.at(-1).text, /Web App Two/);
+  assert.doesNotMatch(sent.at(-1).text, /Эфир сейчас/);
+
+  // GA4 funnel and custom dimensions render TONIMINUS-style events
+  const funnelScreen = await bot.buildScreen('traffic:ga4:7d', 100001);
+  assert.match(funnelScreen.html, /Загружен файл: <b>8<\/b>/);
+  assert.match(funnelScreen.html, /Покупка: <b>2<\/b>/);
+  assert.match(funnelScreen.html, /Файл → Покупка.*25%/);
+
+  const dimsScreen = await bot.buildScreen('traffic:channels:7d', 100001);
+  assert.match(dimsScreen.html, /Инструменты \(tool_id\)/);
+  assert.match(dimsScreen.html, /stems.*5/);
+
+  db.close();
+});
+
+test('collectSeoHealth scores 100 on single-locale direct gtag.js site with WebApplication JSON-LD and DNS TXT verification', async () => {
+  const site = 'https://app.example.invalid';
+  const project = loadConfig({
+    OWNER_IDS: '101',
+    SITE_URL: site,
+    GA_MEASUREMENT_ID: 'G-9QDTZET7RR',
+    ANALYTICS_MODE: 'gtag',
+    GOOGLE_DNS_VERIFICATION: 'vvqljCWhZGoLsGCSYHELlUD1IeYSfEzFwl1YEjytdLU',
+    SEO_REQUIRE_LLMS_TXT: '0',
+    SEO_REQUIRE_API_NOINDEX: '0',
+  }, { loadEnvFile: false });
+
+  const html = `<!doctype html><html lang="ru"><head>
+    <link rel="canonical" href="${site}" />
+    <meta property="og:image" content="${site}/icon-512.png" />
+    <meta name="twitter:card" content="summary" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"App"}</script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-9QDTZET7RR"></script>
+  </head><body></body></html>`;
+
+  const res = await collectSeoHealth(project, {
+    fetchImpl: async (url) => {
+      if (url === `${site}/`) return new Response(html, { status: 200 });
+      if (url === `${site}/icon-512.png`) return new Response('', { status: 200, headers: { 'content-type': 'image/png', 'content-length': '12000' } });
+      if (url === `${site}/robots.txt`) return new Response(`User-agent: *\nSitemap: ${site}/sitemap.xml`, { status: 200 });
+      if (url === `${site}/sitemap.xml`) return new Response(`<urlset><url><loc>${site}</loc></url></urlset>`, { status: 200 });
+      if (url === `${site}/api/health`) return new Response('{"ok":true}', { status: 200 });
+      if (url === 'https://www.googletagmanager.com/gtag/js?id=G-9QDTZET7RR') return new Response('', { status: 200 });
+      return new Response('', { status: 404 });
+    },
+    tlsChecker: async () => ({ status: 'ok', daysRemaining: 80, detail: '80 дн.' }),
+  });
+
+  assert.equal(res.score, 100, JSON.stringify(res.checks));
+  assert.equal(res.counts.fail, 0);
+});
+
+test('Google OAuth2 refresh token works alongside dynamic GA4 funnel and custom dimensions', async () => {
+  const project = {
+    ga4PropertyId: '571685157',
+    googleOauthClientId: 'cid',
+    googleOauthClientSecret: 'csec',
+    googleOauthRefreshToken: 'rtok',
+    funnelEvents: [{ key: 'file_uploaded', label: 'Upload' }, { key: 'purchase', label: 'Purchase' }],
+    customDimensions: [{ key: 'tool_id', dimension: 'customEvent:tool_id', title: 'Tools' }],
+  };
+  const gaBodies = [];
+  const fetchImpl = async (url, opts) => {
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const form = new URLSearchParams(opts.body);
+      assert.equal(form.get('grant_type'), 'refresh_token');
+      return Response.json({ access_token: 'oauth-tok-1', expires_in: 3600 });
+    }
+    const body = JSON.parse(opts.body);
+    gaBodies.push(body);
+    if (body.dimensions?.[0]?.name === 'customEvent:tool_id') {
+      return Response.json({ rows: [{ dimensionValues: [{ value: 'stems' }], metricValues: [{ value: '14' }] }] });
+    }
+    if (body.dimensions?.[0]?.name === 'eventName') {
+      return Response.json({
+        rows: [
+          { dimensionValues: [{ value: 'file_uploaded' }], metricValues: [{ value: '20' }] },
+          { dimensionValues: [{ value: 'purchase' }], metricValues: [{ value: '4' }] },
+        ],
+      });
+    }
+    return Response.json({ rows: [{ metricValues: [{ value: '30' }, { value: '40' }, { value: '25' }, { value: '0.62' }, { value: '120' }, { value: '80' }] }] });
+  };
+
+  const auth = await getGoogleAccessToken(project, { fetchImpl });
+  assert.equal(auth.status, 'ok');
+  const report = await collectGa4Report(project, '7d', { fetchImpl });
+  assert.equal(report.status, 'ok');
+  assert.equal(report.funnel.file_uploaded, 20);
+  assert.equal(report.funnel.purchase, 4);
+  assert.deepEqual(report.customDimensions.tool_id, [{ key: 'stems', count: 14 }]);
+  assert.ok(gaBodies.some((b) => b.dimensions?.[0]?.name === 'customEvent:tool_id'));
+});
+
+test('multi-project watchdog monitors all projects independently without radio checks on web projects', async (t) => {
+  const dir = temp(t);
+  const cfgPath = join(dir, 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [
+      { id: 'radio', name: 'Radio One', siteUrl: 'https://radio.example.invalid', radioApiBase: 'http://127.0.0.1:4321' },
+      { id: 'web', name: 'Web App', siteUrl: 'https://app.example.invalid', seo: { healthPath: '/api/health', requireApiNoindex: false } },
+    ],
+  }));
+  const config = loadConfig({ OWNER_IDS: '100001', PROJECTS_CONFIG_PATH: cfgPath }, { loadEnvFile: false });
+  const db = new BotDatabase(':memory:');
+  const sent = [];
+  const scheduler = new BotScheduler({
+    config, db,
+    api: { async sendMessage(chatId, text) { sent.push({ chatId, text }); } },
+    sendDigestForChat: async () => true,
+    collectors: {
+      collectSeoHealth: async (proj) => ({
+        checks: [
+          { key: 'home_en', status: proj.id === 'web' ? 'fail' : 'ok', detail: proj.id === 'web' ? 'HTTP 502' : 'HTTP 200' },
+        ],
+      }),
+      collectRadioStats: async (proj) => {
+        assert.equal(proj.id, 'radio');
+        return { status: 'ok', api: { ttfbMs: 10 }, channelsAvailable: true };
+      },
+    },
+  });
+
+  const events = await scheduler.runWatchdog(1_760_000_000_000);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].key, 'web:site_home');
+  assert.match(sent[0].text, /Web App/);
+  assert.match(sent[0].text, /app\.example\.invalid/);
+  db.close();
+});

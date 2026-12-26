@@ -56,6 +56,8 @@ export function evaluateWatchdogTransitions(db, checks, nowMs = Date.now(), chat
       key: check.key,
       label: check.label,
       detail: check.detail,
+      projectName: check.projectName,
+      project: check.project,
       nextState: {
         checkKey,
         status: check.ok ? 'ok' : 'fail',
@@ -66,6 +68,14 @@ export function evaluateWatchdogTransitions(db, checks, nowMs = Date.now(), chat
     });
   }
   return events;
+}
+
+function projectHost(project) {
+  try {
+    return new URL(project.siteUrl).hostname;
+  } catch {
+    return project.siteUrl || project.name || 'site';
+  }
 }
 
 export class BotScheduler {
@@ -167,30 +177,61 @@ export class BotScheduler {
   async _runWatchdog(nowMs) {
     const recipients = this.config.ownerIds.filter((id) => this.db.getSettings(id).alerts_enabled);
     if (!recipients.length) return [];
-    const [seo, radio] = await Promise.all([
-      collectSafely(this.collectors.collectSeoHealth, this.config),
-      collectSafely(this.collectors.collectRadioStats, this.config),
-    ]);
-    const home = seo.checks?.find((check) => check.key === 'home_en');
-    const checks = [
-      {
-        key: 'site_home',
-        label: 'Доступность radio.tonivecher.online',
+
+    const projects = Array.isArray(this.config.projects) && this.config.projects.length > 0
+      ? this.config.projects
+      : [this.config];
+    const primaryId = this.config.defaultProjectId || projects[0].id;
+    const checks = [];
+
+    for (const project of projects) {
+      const prefix = project.id === primaryId ? '' : `${project.id}:`;
+      const host = projectHost(project);
+      const [seo, radio] = await Promise.all([
+        collectSafely(this.collectors.collectSeoHealth, project),
+        project.hasRadio
+          ? collectSafely(this.collectors.collectRadioStats, project)
+          : Promise.resolve({ status: 'not_configured' }),
+      ]);
+
+      const home = seo.checks?.find((check) => check.key === 'home_en');
+      checks.push({
+        key: `${prefix}site_home`,
+        label: `Доступность ${host}`,
         ok: home ? home.status !== 'fail' : false,
         detail: home?.detail || 'Сайт не ответил',
-      },
-      {
-        key: 'radio_api',
-        label: 'Локальный API радио',
-        ok: radio.status === 'ok' && radio.channelsAvailable !== false,
-        detail: radio.status === 'ok'
-          ? (radio.channelsAvailable === false ? 'Список каналов недоступен' : `HTTP 200 · ${radio.api?.ttfbMs ?? '—'} мс`)
-          : radio.api?.error || 'API недоступен',
-      },
-    ];
-    for (const key of ['tls_cert', 'analytics_tags']) {
-      const check = seo.checks?.find((item) => item.key === key);
-      if (check) checks.push({ ...check, ok: check.status !== 'fail' });
+        projectName: project.name,
+        project,
+      });
+
+      if (project.hasRadio) {
+        checks.push({
+          key: `${prefix}radio_api`,
+          label: 'Локальный API радио',
+          ok: radio.status === 'ok' && radio.channelsAvailable !== false,
+          detail: radio.status === 'ok'
+            ? (radio.channelsAvailable === false ? 'Список каналов недоступен' : `HTTP 200 · ${radio.api?.ttfbMs ?? '—'} мс`)
+            : radio.api?.error || 'API недоступен',
+          projectName: project.name,
+          project,
+        });
+      }
+
+      const trackedSeoKeys = project.hasRadio
+        ? ['tls_cert', 'analytics_tags']
+        : ['tls_cert', 'analytics_tags', 'api_noindex'];
+      for (const key of trackedSeoKeys) {
+        const check = seo.checks?.find((item) => item.key === key);
+        if (check) {
+          checks.push({
+            ...check,
+            key: `${prefix}${key}`,
+            ok: check.status !== 'fail',
+            projectName: project.name,
+            project,
+          });
+        }
+      }
     }
 
     const events = new Map();
@@ -210,10 +251,10 @@ export class BotScheduler {
         const settings = this.db.getSettings(chatId);
         if (this.stopping || !settings.alerts_enabled || !this._hasAccess(chatId)) break;
         const text = ev.type === 'alert'
-          ? renderWatchdogAlert({ checkLabel: ev.label, detail: ev.detail, tone: settings.tone })
-          : renderWatchdogRecovery({ checkLabel: ev.label, detail: ev.detail });
+          ? renderWatchdogAlert({ projectName: ev.projectName, checkLabel: ev.label, detail: ev.detail, tone: settings.tone })
+          : renderWatchdogRecovery({ projectName: ev.projectName, checkLabel: ev.label, detail: ev.detail });
         try {
-          await this.api.sendMessage(chatId, text, { reply_markup: buildWatchdogAlertKeyboard() });
+          await this.api.sendMessage(chatId, text, { reply_markup: buildWatchdogAlertKeyboard(ev.project) });
           this.db.setWatchdogState(ev.nextState);
           events.set(ev.key, ev);
         } catch {
@@ -221,6 +262,7 @@ export class BotScheduler {
         }
       }
     }
+
     return [...events.values()];
   }
 }

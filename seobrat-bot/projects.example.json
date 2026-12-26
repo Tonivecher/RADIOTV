@@ -1,0 +1,88 @@
+{
+  "projects": [
+    {
+      "id": "radio",
+      "name": "Example Radio",
+      "shortName": "Radio",
+      "icon": "📻",
+      "siteUrl": "https://radio.example.com",
+      "radioApiBaseEnv": "RADIO_API_BASE",
+      "radioDbPathEnv": "RADIO_DB_PATH",
+      "ga4PropertyId": "100000001",
+      "gaMeasurementId": "G-EXAMPLE001",
+      "gtmId": "GTM-EXAMPLE1",
+      "gscSiteUrl": "https://radio.example.com/",
+      "googleSaJsonPathEnv": "GOOGLE_SA_JSON_PATH",
+      "analyticsMode": "gtm",
+      "yandexMetrikaIdEnv": "YANDEX_METRIKA_ID",
+      "yandexOauthTokenEnv": "YANDEX_OAUTH_TOKEN",
+      "yandexWebmasterHostEnv": "YANDEX_WEBMASTER_HOST",
+      "clarityProjectIdEnv": "CLARITY_PROJECT_ID",
+      "clarityApiTokenEnv": "CLARITY_API_TOKEN",
+      "bingApiKeyEnv": "BING_API_KEY",
+      "indexNowKeyEnv": "INDEXNOW_KEY",
+      "indexNowUrls": [
+        "https://radio.example.com/",
+        "https://radio.example.com/?lang=ru"
+      ],
+      "seo": {
+        "defaultLocale": "en",
+        "alternateLocales": [
+          { "lang": "ru", "path": "/?lang=ru", "ogLocale": "ru_RU" }
+        ],
+        "ogImagePath": "/brand/og-cover.jpg",
+        "expectedTwitterCards": ["summary_large_image"],
+        "jsonLdRequireGraph": true,
+        "consentMetaName": "radiotv-analytics",
+        "healthPath": "/api/health",
+        "requireApiNoindex": true,
+        "requireLlmsTxt": true,
+        "expectedGoogleVerificationEnv": "EXPECTED_GOOGLE_VERIFICATION",
+        "expectedYandexVerificationsEnv": "EXPECTED_YANDEX_VERIFICATIONS",
+        "expectedBingVerificationEnv": "EXPECTED_BING_VERIFICATION"
+      }
+    },
+    {
+      "id": "web-app",
+      "name": "Example Web App",
+      "shortName": "WebApp",
+      "icon": "🎵",
+      "siteUrl": "https://app.example.com",
+      "ga4PropertyId": "100000002",
+      "gaMeasurementId": "G-EXAMPLE002",
+      "gtmId": "GTM-EXAMPLE2",
+      "gscSiteUrl": "sc-domain:app.example.com",
+      "googleSaJsonPathEnv": "GOOGLE_SA_JSON_PATH",
+      "analyticsMode": "gtag",
+      "funnelEvents": [
+        { "key": "file_uploaded", "label": "Загружен файл" },
+        { "key": "auth_completed", "label": "Авторизация" },
+        { "key": "topup_initiated", "label": "Переход к оплате" },
+        { "key": "purchase", "label": "Покупка (purchase)" },
+        { "key": "job_started", "label": "Запуск обработки" }
+      ],
+      "funnelConversion": {
+        "from": "file_uploaded",
+        "to": "purchase",
+        "label": "Файл → Покупка",
+        "minFrom": 10,
+        "minRate": 0.05
+      },
+      "customDimensions": [
+        { "key": "tool_id", "dimension": "customEvent:tool_id", "title": "Инструменты (tool_id)" },
+        { "key": "method", "dimension": "customEvent:method", "title": "Способы оплаты (method)" }
+      ],
+      "seo": {
+        "defaultLocale": "ru",
+        "alternateLocales": [],
+        "expectedTwitterCards": ["summary_large_image", "summary"],
+        "jsonLdRequireGraph": false,
+        "healthPath": "/api/health",
+        "requireApiNoindex": false,
+        "requireLlmsTxt": false,
+        "requireIndexNow": false,
+        "googleDnsVerification": "example-dns-token"
+      }
+    }
+  ]
+}

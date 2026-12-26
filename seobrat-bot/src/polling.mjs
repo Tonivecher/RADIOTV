@@ -56,7 +56,8 @@ export async function pollTelegram({ api, botId, bot, db, signal, logger = conso
         if (pollSignal.aborted) break;
         if (error instanceof TelegramError && [401, 403, 409].includes(error.code)) throw error;
         const retryAfter = error instanceof TelegramError ? error.retryAfterMs : 0;
-        logger.warn?.('[seobrat-bot] Polling failed, retry scheduled');
+        const reason = error instanceof TelegramError ? `${error.kind}/${error.code}` : 'unexpected';
+        logger.warn?.(`[seobrat-bot] Polling failed (${reason}), retry scheduled`);
         await wait(Math.max(backoffMs, retryAfter), undefined, { signal: pollSignal }).catch(() => {});
         backoffMs = Math.min(backoffMs * 2, 30_000);
         continue;

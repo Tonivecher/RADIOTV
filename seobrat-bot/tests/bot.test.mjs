@@ -65,6 +65,11 @@ function makeTestConfig(overrides = {}) {
       TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN',
       OWNER_IDS: '100001',
       BOT_DB_PATH: ':memory:',
+      PROJECT_NAME: 'TestRadio',
+      SITE_URL: 'https://radio.example.invalid',
+      RADIO_API_BASE: 'http://127.0.0.1:4321',
+      SEO_RU_PATH: '/?lang=ru',
+      SEO_JSONLD_REQUIRE_GRAPH: '1',
       GTM_ID: 'GTM-TEST01',
       YANDEX_METRIKA_ID: '100002',
       CLARITY_PROJECT_ID: 'clarity-test',
@@ -732,32 +737,32 @@ test('SEO health check detects all tags & Clarity honors 4-hour SQLite cache', a
   const db = new BotDatabase(':memory:');
 
   const enHtml = `<!doctype html><html lang="en"><head>
-    <link rel="canonical" href="https://radio.tonivecher.online/" />
-    <link rel="alternate" hreflang="en" href="https://radio.tonivecher.online/" />
-    <link rel="alternate" hreflang="ru" href="https://radio.tonivecher.online/?lang=ru" />
-    <link rel="alternate" hreflang="x-default" href="https://radio.tonivecher.online/" />
-    <meta property="og:image" content="https://radio.tonivecher.online/brand/og-cover.jpg" />
+    <link rel="canonical" href="https://radio.example.invalid/" />
+    <link rel="alternate" hreflang="en" href="https://radio.example.invalid/" />
+    <link rel="alternate" hreflang="ru" href="https://radio.example.invalid/?lang=ru" />
+    <link rel="alternate" hreflang="x-default" href="https://radio.example.invalid/" />
+    <meta property="og:image" content="https://radio.example.invalid/brand/og-cover.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="google-site-verification" content="${config.expectedGoogleVerification}" />
     <meta name="yandex-verification" content="ym-test-one" />
     <meta name="yandex-verification" content="ym-test-two" />
     <meta name="msvalidate.01" content="${config.expectedBingVerification}" />
-    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"RadioStation","name":"ToniVecherRadio"}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"RadioStation","name":"TestRadio"}]}</script>
     <script>/* ${config.gtmId} ${config.yandexMetrikaId} ${config.clarityProjectId} */</script>
   </head><body></body></html>`;
 
   const ruHtml = `<!doctype html><html lang="ru"><head>
-    <link rel="canonical" href="https://radio.tonivecher.online/?lang=ru" />
+    <link rel="canonical" href="https://radio.example.invalid/?lang=ru" />
     <meta property="og:locale" content="ru_RU" />
   </head><body></body></html>`;
 
   const mockSeoFetch = async (url) => {
     const mk = (status, text = '', headers = {}) => new Response(text, { status, headers });
-    if (url === 'https://radio.tonivecher.online/') return mk(200, enHtml);
-    if (url === 'https://radio.tonivecher.online/?lang=ru') return mk(200, ruHtml);
-    if (url.endsWith('/robots.txt')) return mk(200, 'User-agent: *\nSitemap: https://radio.tonivecher.online/sitemap.xml');
-    if (url.endsWith('/sitemap.xml')) return mk(200, '<urlset><url><loc>https://radio.tonivecher.online/</loc></url></urlset>');
-    if (url.endsWith('/llms.txt')) return mk(200, 'ToniVecherRadio 24/7 deep-tech and deep house live online radio station.');
+    if (url === 'https://radio.example.invalid/') return mk(200, enHtml);
+    if (url === 'https://radio.example.invalid/?lang=ru') return mk(200, ruHtml);
+    if (url.endsWith('/robots.txt')) return mk(200, 'User-agent: *\nSitemap: https://radio.example.invalid/sitemap.xml');
+    if (url.endsWith('/sitemap.xml')) return mk(200, '<urlset><url><loc>https://radio.example.invalid/</loc></url></urlset>');
+    if (url.endsWith('/llms.txt')) return mk(200, 'TestRadio 24/7 deep-tech and deep house live online radio station.');
     if (url.endsWith('/brand/og-cover.jpg')) return mk(200, '', { 'content-type': 'image/jpeg', 'content-length': '84200' });
     if (url.endsWith(`/${config.indexNowKey}.txt`)) return mk(200, config.indexNowKey);
     if (url.endsWith('/api/health')) return mk(200, '{"ok":true}', { 'x-robots-tag': 'noindex, nofollow' });

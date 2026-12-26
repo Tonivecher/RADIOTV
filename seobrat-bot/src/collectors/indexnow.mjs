@@ -3,6 +3,30 @@ const INDEXNOW_ENDPOINTS = [
   { name: 'IndexNow Global (Bing/Seznam)', url: 'https://api.indexnow.org/indexnow' },
 ];
 
+function buildIndexNowUrls(site, config) {
+  if (Array.isArray(config.indexNowUrls) && config.indexNowUrls.length > 0) {
+    const valid = [];
+    for (const raw of config.indexNowUrls) {
+      try {
+        const resolved = new URL(raw, site.origin);
+        if (resolved.origin === site.origin) valid.push(resolved.href);
+      } catch {
+        // skip invalid entries
+      }
+    }
+    if (valid.length > 0) return [...new Set(valid)];
+  }
+
+  const urls = [`${site.origin}/`];
+  const alternateLocales = config.seo?.alternateLocales;
+  if (Array.isArray(alternateLocales)) {
+    for (const loc of alternateLocales) {
+      if (loc?.path) urls.push(`${site.origin}${loc.path}`);
+    }
+  }
+  return [...new Set(urls)];
+}
+
 export function getIndexNowPayload(config) {
   const key = config.indexNowKey;
   if (!/^[a-z0-9-]{8,128}$/i.test(key ?? '')) return null;
@@ -18,7 +42,7 @@ export function getIndexNowPayload(config) {
     host: site.hostname,
     key,
     keyLocation: `${site.origin}/${key}.txt`,
-    urlList: [`${site.origin}/`, `${site.origin}/?lang=ru`],
+    urlList: buildIndexNowUrls(site, config),
   };
 }
 
