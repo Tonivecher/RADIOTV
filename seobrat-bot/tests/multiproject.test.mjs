@@ -268,6 +268,19 @@ test('Google OAuth2 refresh token works alongside dynamic GA4 funnel and custom 
   assert.equal(report.funnel.purchase, 4);
   assert.deepEqual(report.customDimensions.tool_id, [{ key: 'stems', count: 14 }]);
   assert.ok(gaBodies.some((b) => b.dimensions?.[0]?.name === 'customEvent:tool_id'));
+
+  // Fresh GA4 property returns 200 with kind="analyticsData#runReport" and no rows/metricHeaders
+  const emptyReport = await collectGa4Report(project, '1d', {
+    fetchImpl: async (url) => {
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return Response.json({ access_token: 'oauth-tok-2', expires_in: 3600 });
+      }
+      return Response.json({ metadata: { currencyCode: 'USD' }, kind: 'analyticsData#runReport' });
+    },
+  });
+  assert.equal(emptyReport.status, 'ok');
+  assert.equal(emptyReport.summary.activeUsers, 0);
+  assert.equal(emptyReport.funnel.file_uploaded, 0);
 });
 
 test('multi-project watchdog monitors all projects independently without radio checks on web projects', async (t) => {

@@ -185,7 +185,8 @@ async function requestGoogleApi(fetchImpl, url, token, { method = 'GET', body } 
         (data.rows !== undefined && (!Array.isArray(data.rows) || data.rows.some((row) => !row || typeof row !== 'object'))) ||
         (data.sitemap !== undefined && !Array.isArray(data.sitemap)) ||
         (url.startsWith('https://analyticsdata.googleapis.com/') &&
-          !Array.isArray(data.metricHeaders) && !Array.isArray(data.rows))) {
+          !Array.isArray(data.metricHeaders) && !Array.isArray(data.rows) &&
+          !(typeof data.kind === 'string' && data.kind.startsWith('analyticsData#')))) {
       return { ok: false, malformed: true, status: res.status, error: 'Некорректный ответ Google API', data: null };
     }
     return { ok: true, status: res.status, data };
