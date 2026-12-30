@@ -458,6 +458,13 @@ export class BotDatabase {
       .run(String(cacheKey), JSON.stringify(payload), nowMs, Number(ttlSec));
   }
 
+  deleteCacheByPrefix(prefix) {
+    const escaped = String(prefix || '').replace(/[\\%_]/g, '\\$&');
+    this.db
+      .prepare("DELETE FROM api_cache WHERE cache_key LIKE ? ESCAPE '\\'")
+      .run(`${escaped}%`);
+  }
+
   // --- Watchdog State ---
 
   getWatchdogState(checkKey) {

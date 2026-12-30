@@ -134,12 +134,18 @@ function stripStylesFromMarkup(markup) {
   return changed ? clean : null;
 }
 
+function safeNetworkCode(err) {
+  const raw = err?.cause?.code || err?.code || '';
+  return /^[A-Z0-9_]{2,32}$/i.test(String(raw)) ? String(raw) : '';
+}
+
 export class TelegramError extends Error {
-  constructor(kind, code = 0, retryAfterMs = 0) {
+  constructor(kind, code = 0, retryAfterMs = 0, causeCode = '') {
     super(`Telegram request failed (${kind}${code ? ` / ${code}` : ''})`);
     this.kind = kind;
     this.code = code;
     this.retryAfterMs = retryAfterMs;
+    this.causeCode = causeCode;
   }
 }
 
@@ -167,6 +173,7 @@ export class TelegramApi {
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       let res;
       let data;
+      let causeCode = '';
       try {
         res = await this.fetch(this._url(method), {
           method: 'POST',
@@ -177,8 +184,9 @@ export class TelegramApi {
             : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
         });
         data = await res.json().catch(() => null);
-      } catch {
+      } catch (err) {
         if (signal?.aborted) throw new TelegramError('cancelled');
+        causeCode = safeNetworkCode(err);
       }
       if (signal?.aborted) throw new TelegramError('cancelled');
       if (res?.ok && data?.ok === true) return data.result;
@@ -211,7 +219,9 @@ export class TelegramApi {
       }
       throw new TelegramError(
         code === 409 ? 'conflict' : timeout.aborted ? 'timeout' : !res ? 'network' : 'api',
-        code
+        code,
+        0,
+        !res ? causeCode : ''
       );
     }
   }
@@ -349,6 +359,7 @@ export const BOT_COMMANDS = [
   { command: 'studio', description: 'Статус студии, очередь и A/B-тест' },
   { command: 'traffic', description: 'Трафик, цели GA4, Метрики и Директа' },
   { command: 'direct', description: 'Яндекс Директ: баланс, кампании, CPA' },
+  { command: 'campaigns', description: 'Управление кампаниями Директа' },
   { command: 'seo', description: 'Технический SEO-аудит и поиск' },
   { command: 'clarity', description: 'Поведение пользователей (Clarity)' },
   { command: 'speed', description: 'Скорость сайта (PageSpeed)' },

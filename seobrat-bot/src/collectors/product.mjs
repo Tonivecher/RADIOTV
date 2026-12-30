@@ -319,3 +319,73 @@ export async function collectProductStats(config, { fetchImpl = globalThis.fetch
     db: dbStats,
   };
 }
+
+function normalizeProductUserRow(r) {
+  const id = Number(r?.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const createdRaw = Number(r?.created_at);
+  return {
+    id,
+    externalId: r?.telegram_id !== undefined && r?.telegram_id !== null ? String(r.telegram_id) : '',
+    username: String(r?.username || '').trim().replace(/^@+/, ''),
+    firstName: String(r?.first_name || '').trim(),
+    lastName: String(r?.last_name || '').trim(),
+    accessStatus: String(r?.access_status || '').trim(),
+    referredBy: r?.referred_by_user_id ?? r?.referrer_user_id ?? null,
+    createdAtMs: Number.isFinite(createdRaw) && createdRaw > 0
+      ? (createdRaw > 1e12 ? createdRaw : createdRaw * 1000)
+      : Date.now(),
+  };
+}
+
+export function readProductUsersFromDb(dbPath) {
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    return { status: 'not_configured', users: [] };
+  }
+  let db;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    const cols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+    if (!cols.has('id')) return { status: 'error', reason: 'В таблице users нет колонки id', users: [] };
+    const selectCols = [
+      'id',
+      cols.has('telegram_id') ? 'telegram_id' : 'NULL AS telegram_id',
+      cols.has('username') ? 'username' : "'' AS username",
+      cols.has('first_name') ? 'first_name' : "'' AS first_name",
+      cols.has('last_name') ? 'last_name' : "'' AS last_name",
+      cols.has('access_status') ? 'access_status' : "'' AS access_status",
+      cols.has('referrer_user_id') ? 'referrer_user_id' : 'NULL AS referrer_user_id',
+      cols.has('created_at') ? 'created_at' : '0 AS created_at',
+    ];
+    const rows = db
+      .prepare(`SELECT ${selectCols.join(', ')} FROM users ORDER BY id DESC LIMIT 50`)
+      .all();
+    const users = rows.map(normalizeProductUserRow).filter(Boolean).sort((a, b) => a.id - b.id);
+    return { status: 'ok', source: 'sqlite', users };
+  } catch {
+    return { status: 'error', reason: 'Ошибка чтения пользователей из SQLite', users: [] };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+export async function collectProductUsers(config, { fetchImpl = globalThis.fetch } = {}) {
+  const base = config.productApiBase;
+  const usersPath = config.productUsersPath || '/api/internal/admin/users';
+  if (base && config.productInternalSecret && usersPath) {
+    const res = await fetchJsonWithTimeout(
+      fetchImpl,
+      `${base}${usersPath}?page=0&per_page=50`,
+      { headers: { 'X-Internal-Secret': config.productInternalSecret } }
+    );
+    if (res.ok && Array.isArray(res.data?.items)) {
+      const users = res.data.items.map(normalizeProductUserRow).filter(Boolean).sort((a, b) => a.id - b.id);
+      return { status: 'ok', source: 'api', users };
+    }
+  }
+  return readProductUsersFromDb(config.productDbPath);
+}

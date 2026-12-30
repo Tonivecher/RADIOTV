@@ -13,8 +13,14 @@ import { SeoBratBot } from '../src/bot.mjs';
 import { BotScheduler } from '../src/scheduler.mjs';
 import { collectSeoHealth } from '../src/collectors/seoHealth.mjs';
 import { collectGa4Report, getGoogleAccessToken } from '../src/collectors/google.mjs';
-import { collectProductStats, computeSrmCheck } from '../src/collectors/product.mjs';
-import { collectYandexDirect, parseDirectReportTsv } from '../src/collectors/direct.mjs';
+import { collectProductStats, collectProductUsers, computeSrmCheck } from '../src/collectors/product.mjs';
+import {
+  collectYandexDirect,
+  parseDirectReportTsv,
+  setDirectCampaignAction,
+  updateDirectCampaignWeeklyBudget,
+} from '../src/collectors/direct.mjs';
+import { TelegramApi } from '../src/telegram.mjs';
 import { extractSitemapUrls, pingIndexNow } from '../src/collectors/indexnow.mjs';
 import { renderIndexNowReport } from '../src/reports.mjs';
 import { buildExternalLinks, buildSummaryKeyboard, MENU_LABELS } from '../src/keyboards.mjs';
@@ -712,4 +718,226 @@ test('pingIndexNow loads same-origin URLs from sitemap with fallback and report 
   });
   assert.match(report, /Отправленные URL \(70\)/);
   assert.match(report, /и ещё 50 URL/);
+});
+
+test('new-user watcher baselines silently on first run, alerts owners on new users, and batches spikes', async () => {
+  const cfgPath = join(mkdtempSync(join(tmpdir(), 'seobrat-users-')), 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [{
+      id: 'studio',
+      name: 'Studio',
+      siteUrl: 'https://app.example.invalid',
+      productApiBase: 'http://127.0.0.1:8710',
+      productInternalSecret: 'sec',
+      notifyNewUsers: true,
+    }],
+  }));
+  const config = loadConfig({ OWNER_IDS: '100001', PROJECTS_CONFIG_PATH: cfgPath }, { loadEnvFile: false });
+  rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+
+  const usersResp = await collectProductUsers(config.projects[0], {
+    fetchImpl: async (url, opts) => {
+      assert.match(url, /\/api\/internal\/admin\/users\?page=0&per_page=50$/);
+      assert.equal(opts.headers['X-Internal-Secret'], 'sec');
+      return Response.json({
+        items: [
+          { id: 15, telegram_id: 90015, first_name: 'Alice', username: 'alice', access_status: 'approved', created_at: 1798650000 },
+        ],
+      });
+    },
+  });
+  assert.equal(usersResp.status, 'ok');
+  assert.equal(usersResp.source, 'api');
+  assert.equal(usersResp.users[0].id, 15);
+
+  const db = new BotDatabase(':memory:');
+  const sent = [];
+  let userList = [
+    { id: 15, externalId: '90015', firstName: 'Alice', username: 'alice', accessStatus: 'approved', createdAtMs: 1798650000000 },
+  ];
+  const scheduler = new BotScheduler({
+    config, db,
+    api: { async sendMessage(chatId, text, extra) { sent.push({ chatId, text, extra }); } },
+    sendDigestForChat: async () => true,
+    collectors: {
+      collectProductUsers: async () => ({ status: 'ok', source: 'api', users: userList }),
+    },
+  });
+
+  // First run sets cursor silently
+  assert.equal((await scheduler.checkNewUsers()).length, 0);
+  assert.equal(sent.length, 0);
+  assert.equal(db.getState('product_last_user_id:studio'), '15');
+
+  // Single new user triggers alert
+  userList = [
+    ...userList,
+    { id: 16, externalId: '90016', firstName: 'Bob', username: 'bob', accessStatus: 'approved', createdAtMs: 1798651000000 },
+  ];
+  assert.equal((await scheduler.checkNewUsers()).length, 1);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Новый пользователь/);
+  assert.match(sent[0].text, /Bob/);
+  assert.match(sent[0].text, /@bob/);
+  assert.equal(db.getState('product_last_user_id:studio'), '16');
+
+  // Repeat poll sends nothing
+  assert.equal((await scheduler.checkNewUsers()).length, 0);
+  assert.equal(sent.length, 1);
+
+  // Spike of 6 users sends one batch alert
+  userList = Array.from({ length: 6 }, (_, i) => ({
+    id: 17 + i, externalId: String(90017 + i), firstName: `U${i}`, username: '', accessStatus: 'approved', createdAtMs: 1798652000000,
+  }));
+  assert.equal((await scheduler.checkNewUsers()).length, 6);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].text, /Новые пользователи \(6\)/);
+  assert.equal(db.getState('product_last_user_id:studio'), '22');
+  db.close();
+});
+
+test('Direct campaign control validates owner, uses one-shot nonce confirmation, preserves BiddingStrategy, and clears cache', async () => {
+  const actPayloads = [];
+  const resSuspend = await setDirectCampaignAction(
+    { yandexDirectLogin: 'acct', yandexDirectToken: 'tok' },
+    718048995,
+    'suspend',
+    {
+      fetchImpl: async (_url, opts) => {
+        actPayloads.push(JSON.parse(opts.body));
+        return Response.json({ result: { SuspendResults: [{ Id: 718048995 }] } });
+      },
+    }
+  );
+  assert.equal(resSuspend.ok, true);
+  assert.deepEqual(actPayloads[0], { method: 'suspend', params: { SelectionCriteria: { Ids: [718048995] } } });
+
+  const badAction = await setDirectCampaignAction({ yandexDirectLogin: 'acct', yandexDirectToken: 'tok' }, 1, 'delete');
+  assert.equal(badAction.ok, false);
+
+  const budgetBodies = [];
+  const resBudget = await updateDirectCampaignWeeklyBudget(
+    { yandexDirectLogin: 'acct', yandexDirectToken: 'tok' },
+    718049726,
+    2500,
+    {
+      fetchImpl: async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        budgetBodies.push(body);
+        if (body.method === 'get') {
+          return Response.json({
+            result: {
+              Campaigns: [{
+                Id: 718049726,
+                Type: 'UNIFIED_CAMPAIGN',
+                UnifiedCampaign: {
+                  BiddingStrategy: {
+                    Search: { BiddingStrategyType: 'SERVING_OFF' },
+                    Network: {
+                      BiddingStrategyType: 'WB_MAXIMUM_CLICKS',
+                      WbMaximumClicks: { WeeklySpendLimit: 1500000000, BudgetType: 'WEEKLY_BUDGET', BidCeiling: 20000000 },
+                    },
+                  },
+                },
+              }],
+            },
+          });
+        }
+        return Response.json({ result: { UpdateResults: [{ Id: 718049726 }] } });
+      },
+    }
+  );
+  assert.equal(resBudget.ok, true);
+  assert.equal(budgetBodies[1].method, 'update');
+  const updatedNet = budgetBodies[1].params.Campaigns[0].UnifiedCampaign.BiddingStrategy.Network.WbMaximumClicks;
+  assert.equal(updatedNet.WeeklySpendLimit, 2500000000);
+  assert.equal(updatedNet.BidCeiling, 20000000);
+  assert.equal(updatedNet.BudgetType, 'WEEKLY_BUDGET');
+
+  // Bot flow: owner confirmation + non-owner blocked + cache invalidated
+  const cfgPath = join(mkdtempSync(join(tmpdir(), 'seobrat-dc-')), 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [{
+      id: 'app',
+      name: 'App',
+      siteUrl: 'https://app.example.invalid',
+      yandexDirectLogin: 'acct',
+      yandexDirectToken: 'tok',
+      yandexDirectCampaignIds: [718048995],
+    }],
+  }));
+  const config = loadConfig({ OWNER_IDS: '100001', PROJECTS_CONFIG_PATH: cfgPath }, { loadEnvFile: false });
+  rmSync(path.dirname(cfgPath), { recursive: true, force: true });
+
+  const db = new BotDatabase(':memory:');
+  db.upsertUser({ userId: 200002, role: 'approved', notified: 1 });
+  db.setCache('ydirect:acct:718048995:v3:7d', { cached: true }, 600);
+
+  const edits = [];
+  const answers = [];
+  const executed = [];
+  const api = {
+    async sendMessage(chatId, text, extra) { edits.push({ chatId, text, extra }); return { message_id: 1 }; },
+    async editMessageText(chatId, msgId, text, extra) { edits.push({ chatId, msgId, text, extra }); return { message_id: msgId }; },
+    async answerCallbackQuery(_id, opts) { answers.push(opts || {}); return true; },
+    async sendChatAction() { return true; },
+    async setMessageReaction() { return true; },
+  };
+  const campaignObj = {
+    id: 718048995, name: 'Search Top', state: 'ON', status: 'ACCEPTED',
+    statusClarification: 'Активна', strategyType: 'HIGHEST_POSITION',
+    budgetPlacement: 'Search', budgetStrategyKey: 'HighestPosition',
+    weeklyBudgetRub: 1000, dailyBudget: 143, bidCeilingRub: null,
+    impressions: 10, clicks: 1, cost: 20, conversions: 0,
+  };
+  const bot = new SeoBratBot({
+    config, db, api,
+    collectors: {
+      collectYandexDirect: async () => ({
+        status: 'ok', login: 'acct', account: { available: true, balance: 8000, availableBalance: 7700, reservedAmount: 300, currency: 'RUB' },
+        campaigns: [campaignObj],
+      }),
+      setDirectCampaignAction: async (_p, cid, act) => { executed.push([cid, act]); return { ok: true, id: cid, errors: [], warnings: [] }; },
+      updateDirectCampaignWeeklyBudget: async (_p, cid, amt) => { executed.push([cid, `budget:${amt}`]); return { ok: true, id: cid, errors: [], warnings: [] }; },
+    },
+  });
+
+  // Non-owner blocked
+  await bot.handleUpdate({
+    callback_query: { id: 'c1', from: { id: 200002 }, data: 'dm:p:718048995:s', message: { message_id: 5, chat: { id: 200002, type: 'private' } } },
+  });
+  assert.equal(executed.length, 0);
+  assert.match(answers.at(-1).text, /только владелец/);
+
+  // Owner requests pause -> gets confirmation nonce -> confirms -> executed once -> replay rejected
+  await bot.handleUpdate({
+    callback_query: { id: 'c2', from: { id: 100001 }, data: 'dm:p:718048995:s', message: { message_id: 5, chat: { id: 100001, type: 'private' } } },
+  });
+  assert.equal(executed.length, 0);
+  const confirmCb = edits.at(-1).extra.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.match(confirmCb, /^dm:ok:[0-9a-f]{24}$/);
+  assert.ok(Buffer.byteLength(confirmCb) <= 64);
+
+  await bot.handleUpdate({
+    callback_query: { id: 'c3', from: { id: 100001 }, data: confirmCb, message: { message_id: 5, chat: { id: 100001, type: 'private' } } },
+  });
+  assert.deepEqual(executed, [[718048995, 'suspend']]);
+  assert.equal(db.getCache('ydirect:acct:718048995:v3:7d'), null);
+
+  await bot.handleUpdate({
+    callback_query: { id: 'c4', from: { id: 100001 }, data: confirmCb, message: { message_id: 5, chat: { id: 100001, type: 'private' } } },
+  });
+  assert.equal(executed.length, 1);
+  assert.match(answers.at(-1).text, /устарело/);
+
+  // TelegramApi extracts safe network causeCode without leaking secret/url
+  const tg = new TelegramApi('secret-tok', {
+    fetchImpl: async () => {
+      const e = new TypeError('fetch failed https://api.telegram.org/botsecret-tok/getUpdates');
+      e.cause = { code: 'ECONNRESET' };
+      throw e;
+    },
+  });
+  await assert.rejects(tg.getUpdates(), (err) => err.kind === 'network' && err.causeCode === 'ECONNRESET' && !err.message.includes('secret-tok'));
+  db.close();
 });

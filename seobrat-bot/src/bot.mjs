@@ -14,6 +14,10 @@ import {
   buildSourcesKeyboard,
   buildProjectsKeyboard,
   buildApprovalKeyboard,
+  buildDirectManageKeyboard,
+  buildDirectCampaignKeyboard,
+  buildDirectBudgetKeyboard,
+  buildDirectConfirmKeyboard,
 } from './keyboards.mjs';
 import {
   renderWelcome,
@@ -29,6 +33,8 @@ import {
   renderGa4ChannelsReport,
   renderMetrikaReport,
   renderDirectReport,
+  renderDirectManageReport,
+  renderDirectCampaignReport,
   renderSeoOverviewReport,
   renderSeoAuditReport,
   renderGscReport,
@@ -52,7 +58,11 @@ import {
   collectYandexMetrika,
   collectYandexWebmaster,
 } from './collectors/yandex.mjs';
-import { collectYandexDirect } from './collectors/direct.mjs';
+import {
+  collectYandexDirect,
+  setDirectCampaignAction,
+  updateDirectCampaignWeeklyBudget,
+} from './collectors/direct.mjs';
 import { collectClarity } from './collectors/clarity.mjs';
 import { collectBingWebmaster } from './collectors/bing.mjs';
 import { collectPageSpeed } from './collectors/pagespeed.mjs';
@@ -72,6 +82,7 @@ export class SeoBratBot {
     this.username = username.toLowerCase();
     this.botHandle = username ? `@${username}` : 'SEOBRAT';
     this.indexNowConfirmations = new Map();
+    this.directConfirmations = new Map();
     const sources = {
       collectRadioStats,
       collectProductStats,
@@ -83,6 +94,8 @@ export class SeoBratBot {
       collectYandexMetrika,
       collectYandexWebmaster,
       collectYandexDirect,
+      setDirectCampaignAction,
+      updateDirectCampaignWeeklyBudget,
       collectClarity,
       collectBingWebmaster,
       collectPageSpeed,
@@ -378,6 +391,175 @@ export class SeoBratBot {
     );
   }
 
+  async handleDirectControl(callback, chatId, data, msg) {
+    if (!this.isOwner(chatId)) {
+      await this.api.answerCallbackQuery(callback.id, {
+        text: 'Управлять кампаниями может только владелец.',
+        showAlert: true,
+      });
+      return;
+    }
+    const project = this.getActiveProject(chatId);
+    const directProject = project.hasDirect ? project : (this.getProjects().find((p) => p.hasDirect) || project);
+    if (!directProject?.hasDirect) {
+      await this.api.answerCallbackQuery(callback.id, {
+        text: 'Яндекс Директ не подключён.',
+        showAlert: true,
+      });
+      return;
+    }
+
+    const actionMap = { s: 'suspend', r: 'resume', m: 'moderate' };
+    const actionLabels = {
+      suspend: 'поставить на паузу',
+      resume: 'запустить показы',
+      moderate: 'отправить черновик на модерацию',
+    };
+
+    const actionMatch = /^dm:p:(\d+):([srm])$/.exec(data);
+    if (actionMatch) {
+      const campaignId = Number(actionMatch[1]);
+      const action = actionMap[actionMatch[2]];
+      const direct = await this.collectors.collectYandexDirect(directProject, '7d', { db: this.db });
+      const campaign = direct.campaigns?.find((c) => c.id === campaignId);
+      if (!campaign) {
+        await this.api.answerCallbackQuery(callback.id, { text: 'Кампания не найдена.', showAlert: true });
+        return;
+      }
+      const nonce = randomBytes(12).toString('hex');
+      this.directConfirmations.set(chatId, {
+        nonce,
+        projectId: directProject.id,
+        campaignId,
+        campaignName: campaign.name,
+        type: 'action',
+        action,
+        deadline: Date.now() + 60_000,
+      });
+      await this.api.answerCallbackQuery(callback.id);
+      const confirmText = [
+        `<b>Подтверждение действия · Директ</b>`,
+        '',
+        `Кампания: <b>${escapeHtml(campaign.name)}</b> (<code>#${campaignId}</code>)`,
+        `Текущий статус: <code>${escapeHtml(campaign.state)}/${escapeHtml(campaign.status)}</code>`,
+        `Действие: <b>${escapeHtml(actionLabels[action])}</b>`,
+      ].join('\n');
+      await this.api.editMessageText(msg.chat.id, msg.message_id, confirmText, {
+        reply_markup: buildDirectConfirmKeyboard(nonce, campaignId, action !== 'resume'),
+      });
+      return;
+    }
+
+    const budgetMenuMatch = /^dm:b:(\d+)$/.exec(data);
+    if (budgetMenuMatch) {
+      const campaignId = Number(budgetMenuMatch[1]);
+      const direct = await this.collectors.collectYandexDirect(directProject, '7d', { db: this.db });
+      const campaign = direct.campaigns?.find((c) => c.id === campaignId);
+      if (!campaign) {
+        await this.api.answerCallbackQuery(callback.id, { text: 'Кампания не найдена.', showAlert: true });
+        return;
+      }
+      await this.api.answerCallbackQuery(callback.id);
+      const text = [
+        `<b>💵 Недельный бюджет · #${campaign.id}</b>`,
+        `<b>${escapeHtml(campaign.name)}</b>`,
+        `Сейчас: <b>${campaign.weeklyBudgetRub ? `${campaign.weeklyBudgetRub} ₽/нед` : '—'}</b>`,
+        '',
+        'Выбери новый недельный бюджет:',
+      ].join('\n');
+      await this.api.editMessageText(msg.chat.id, msg.message_id, text, {
+        reply_markup: buildDirectBudgetKeyboard(campaign),
+      });
+      return;
+    }
+
+    const setBudgetMatch = /^dm:sb:(\d+):(\d+)$/.exec(data);
+    if (setBudgetMatch) {
+      const campaignId = Number(setBudgetMatch[1]);
+      const amount = Number(setBudgetMatch[2]);
+      const direct = await this.collectors.collectYandexDirect(directProject, '7d', { db: this.db });
+      const campaign = direct.campaigns?.find((c) => c.id === campaignId);
+      if (!campaign || amount < 300 || amount > 100_000) {
+        await this.api.answerCallbackQuery(callback.id, { text: 'Некорректные параметры бюджета.', showAlert: true });
+        return;
+      }
+      const nonce = randomBytes(12).toString('hex');
+      this.directConfirmations.set(chatId, {
+        nonce,
+        projectId: directProject.id,
+        campaignId,
+        campaignName: campaign.name,
+        type: 'budget',
+        amount,
+        deadline: Date.now() + 60_000,
+      });
+      await this.api.answerCallbackQuery(callback.id);
+      const text = [
+        `<b>Подтверждение бюджета · Директ</b>`,
+        '',
+        `Кампания: <b>${escapeHtml(campaign.name)}</b> (<code>#${campaignId}</code>)`,
+        `Было: <b>${campaign.weeklyBudgetRub ? `${campaign.weeklyBudgetRub} ₽/нед` : '—'}</b>`,
+        `Станет: <b>${amount} ₽/нед</b>`,
+      ].join('\n');
+      await this.api.editMessageText(msg.chat.id, msg.message_id, text, {
+        reply_markup: buildDirectConfirmKeyboard(nonce, campaignId, true),
+      });
+      return;
+    }
+
+    const confirmMatch = /^dm:ok:([0-9a-f]{24})$/.exec(data);
+    if (confirmMatch) {
+      const pending = this.directConfirmations.get(chatId);
+      if (!pending || Date.now() >= pending.deadline || pending.nonce !== confirmMatch[1]) {
+        await this.api.answerCallbackQuery(callback.id, {
+          text: 'Подтверждение устарело. Повтори действие.',
+          showAlert: true,
+        });
+        return;
+      }
+      this.directConfirmations.delete(chatId);
+      const targetProject = this.getProjects().find((p) => p.id === pending.projectId) || directProject;
+      await this.api.answerCallbackQuery(callback.id, { text: 'Выполняю запрос в Яндекс Директ…' });
+
+      const result = pending.type === 'budget'
+        ? await this.collectors.updateDirectCampaignWeeklyBudget(targetProject, pending.campaignId, pending.amount)
+        : await this.collectors.setDirectCampaignAction(targetProject, pending.campaignId, pending.action);
+
+      this.db.deleteCacheByPrefix('ydirect:');
+      this.logger.log?.(
+        `[direct-admin] actor=${chatId} project=${targetProject.id} campaign=${pending.campaignId} ` +
+        `action=${pending.type === 'budget' ? `budget:${pending.amount}` : pending.action} ok=${Boolean(result.ok)}`
+      );
+
+      if (result.ok) {
+        const refreshed = await this.collectors.collectYandexDirect(targetProject, '7d', { db: this.db, force: true });
+        const updatedCamp = refreshed.campaigns?.find((c) => c.id === pending.campaignId);
+        const warnLine = result.warnings?.length
+          ? `\nПредупреждения: <i>${escapeHtml(result.warnings.join('; '))}</i>`
+          : '';
+        const body = updatedCamp
+          ? `✅ <b>Выполнено</b>${warnLine}\n\n${renderDirectCampaignReport({ project: targetProject, campaign: updatedCamp, account: refreshed.account })}`
+          : `✅ <b>Выполнено</b> для кампании <code>#${pending.campaignId}</code>.${warnLine}`;
+        await this.api.editMessageText(msg.chat.id, msg.message_id, body, {
+          reply_markup: updatedCamp
+            ? buildDirectCampaignKeyboard(updatedCamp)
+            : buildDirectManageKeyboard(targetProject, refreshed.campaigns || []),
+        });
+      } else {
+        const errText = (result.errors || ['Неизвестная ошибка']).join('; ');
+        await this.api.editMessageText(
+          msg.chat.id,
+          msg.message_id,
+          `🔴 <b>Не удалось выполнить действие</b> для <code>#${pending.campaignId}</code>:\n<code>${escapeHtml(errText)}</code>`,
+          { reply_markup: buildDirectManageKeyboard(targetProject, []) }
+        );
+      }
+      return;
+    }
+
+    await this.api.answerCallbackQuery(callback.id);
+  }
+
   async buildScreen(route, chatId, { forceRefresh = false, summaryCache, project: explicitProject = null } = {}) {
     const settings = this.db.getSettings(chatId);
     const tone = settings.tone || 'live';
@@ -508,7 +690,12 @@ export class SeoBratBot {
         });
         return {
           html: renderDirectReport({ project, period, direct, tone }),
-          replyMarkup: buildTrafficKeyboard(project, { period, tab: 'direct', projects }),
+          replyMarkup: buildTrafficKeyboard(project, {
+            period,
+            tab: 'direct',
+            projects,
+            isOwner: this.isOwner(chatId),
+          }),
         };
       }
 
@@ -520,6 +707,35 @@ export class SeoBratBot {
       return {
         html: renderTrafficOverview({ project, period, tone, ga4, ga4Realtime, metrika }),
         replyMarkup: buildTrafficKeyboard(project, { period, tab: 'overview', projects }),
+      };
+    }
+
+    // 3b. Yandex Direct campaign management (owner-only)
+    if (route === 'direct:manage' || route.startsWith('direct:c:')) {
+      if (!this.isOwner(chatId)) {
+        return {
+          html: '<b>Доступ ограничен</b>\nУправлять кампаниями может только владелец.',
+          replyMarkup: buildTrafficKeyboard(project, { period: '7d', tab: 'direct', projects, isOwner: false }),
+        };
+      }
+      const directProject = project.hasDirect ? project : (projects.find((p) => p.hasDirect) || project);
+      const direct = await this.collectors.collectYandexDirect(directProject, '7d', {
+        db: this.db,
+        force: forceRefresh,
+      });
+      if (route.startsWith('direct:c:')) {
+        const campaignId = Number(route.slice('direct:c:'.length));
+        const campaign = direct.campaigns?.find((c) => c.id === campaignId);
+        if (campaign) {
+          return {
+            html: renderDirectCampaignReport({ project: directProject, campaign, account: direct.account }),
+            replyMarkup: buildDirectCampaignKeyboard(campaign),
+          };
+        }
+      }
+      return {
+        html: renderDirectManageReport({ project: directProject, direct }),
+        replyMarkup: buildDirectManageKeyboard(directProject, direct.campaigns || []),
       };
     }
 
@@ -718,6 +934,15 @@ export class SeoBratBot {
       return;
     }
 
+    if (cmd === '/campaigns') {
+      if (!this.isOwner(chatId)) {
+        await this.api.sendMessage(chatId, 'Управлять кампаниями может только владелец.');
+        return;
+      }
+      await this.openRouteInNewMessage(chatId, 'direct:manage');
+      return;
+    }
+
     if (cmd === '/traffic' || rawText === MENU_LABELS.TRAFFIC) {
       await this.openRouteInNewMessage(chatId, 'traffic:7d');
       return;
@@ -751,7 +976,7 @@ export class SeoBratBot {
     // Friendly hint for free-form text
     await this.api.sendMessage(
       chatId,
-      'Используй кнопки внизу или команды: /project, /report, /live, /studio, /traffic, /direct, /seo, /clarity, /speed, /digest, /settings.',
+      'Используй кнопки внизу или команды: /project, /report, /live, /studio, /traffic, /direct, /campaigns, /seo, /clarity, /speed, /digest, /settings.',
       { reply_markup: buildMainReplyKeyboard() }
     );
   }
@@ -809,7 +1034,9 @@ export class SeoBratBot {
         nextRoute = target.hasRadio ? 'radio:live' : 'summary:7d';
       }
       if (!target.yandexMetrikaId && nextRoute.startsWith('traffic:metrika:')) nextRoute = 'traffic:7d';
-      if (!target.hasDirect && nextRoute.startsWith('traffic:direct:')) nextRoute = 'traffic:7d';
+      if (!target.hasDirect && (nextRoute.startsWith('traffic:direct:') || nextRoute.startsWith('direct:'))) {
+        nextRoute = 'traffic:7d';
+      }
       await this._renderCallbackRoute(chatId, msg, nextRoute, { push: false });
       return;
     }
@@ -898,6 +1125,11 @@ export class SeoBratBot {
 
     if (data === 'seo:indexnow' || data.startsWith('seo:indexnow:')) {
       await this.handleIndexNow(callbackQuery, chatId, data);
+      return;
+    }
+
+    if (data.startsWith('dm:')) {
+      await this.handleDirectControl(callbackQuery, chatId, data, msg);
       return;
     }
 

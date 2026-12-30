@@ -51,6 +51,7 @@
       "productApiBase": "http://127.0.0.1:8710",
       "productDbPath": "/opt/app/data/app.db",
       "productInternalSecretEnv": "APP_INTERNAL_API_SECRET",
+      "notifyNewUsers": true,
       "ga4PropertyId": "100000002",
       "gaMeasurementId": "G-EXAMPLE002",
       "gtmId": "GTM-EXAMPLE2",

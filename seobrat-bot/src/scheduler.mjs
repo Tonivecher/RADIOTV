@@ -1,12 +1,14 @@
 import { collectSeoHealth } from './collectors/seoHealth.mjs';
 import { collectRadioStats } from './collectors/radio.mjs';
-import { collectProductStats } from './collectors/product.mjs';
+import { collectProductStats, collectProductUsers } from './collectors/product.mjs';
 import { collectYandexDirect } from './collectors/direct.mjs';
 import {
   renderWatchdogAlert,
   renderWatchdogRecovery,
+  renderNewUserAlert,
+  renderNewUsersBatchAlert,
 } from './reports.mjs';
-import { buildWatchdogAlertKeyboard } from './keyboards.mjs';
+import { buildWatchdogAlertKeyboard, buildNewUserAlertKeyboard } from './keyboards.mjs';
 import { collectSafely } from './reliability.mjs';
 
 const ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours debounce while broken
@@ -90,13 +92,16 @@ export class BotScheduler {
       collectSeoHealth: collectors.collectSeoHealth || collectSeoHealth,
       collectRadioStats: collectors.collectRadioStats || collectRadioStats,
       collectProductStats: collectors.collectProductStats || collectProductStats,
+      collectProductUsers: collectors.collectProductUsers || collectProductUsers,
       collectYandexDirect: collectors.collectYandexDirect || collectYandexDirect,
     };
     this.logger = logger;
     this.digestTimer = null;
     this.watchdogTimer = null;
+    this.userWatchTimer = null;
     this.digestTask = null;
     this.watchdogTask = null;
+    this.userWatchTask = null;
     this.stopping = false;
     this.lastPrunedDate = null;
   }
@@ -113,15 +118,25 @@ export class BotScheduler {
       this.watchdogTimer = setInterval(watchdog, 10 * 60_000);
       watchdog();
     }
+    if (!this.userWatchTimer) {
+      const projects = Array.isArray(this.config.projects) ? this.config.projects : [this.config];
+      if (projects.some((p) => p.hasProduct && p.notifyNewUsers)) {
+        const usersTick = () => this.checkNewUsers().catch(() => this.logger.warn?.('[scheduler] New-user check failed'));
+        this.userWatchTimer = setInterval(usersTick, 60_000);
+        usersTick();
+      }
+    }
   }
 
   async stop() {
     this.stopping = true;
     clearInterval(this.digestTimer);
     clearInterval(this.watchdogTimer);
+    clearInterval(this.userWatchTimer);
     this.digestTimer = null;
     this.watchdogTimer = null;
-    await Promise.allSettled([this.digestTask, this.watchdogTask]);
+    this.userWatchTimer = null;
+    await Promise.allSettled([this.digestTask, this.watchdogTask, this.userWatchTask]);
   }
 
   _targetChatIds() {
@@ -312,5 +327,79 @@ export class BotScheduler {
     }
 
     return [...events.values()];
+  }
+
+  checkNewUsers() {
+    if (this.stopping) return Promise.resolve([]);
+    this.userWatchTask ??= this._checkNewUsers().finally(() => { this.userWatchTask = null; });
+    return this.userWatchTask;
+  }
+
+  async _checkNewUsers() {
+    const projects = Array.isArray(this.config.projects) && this.config.projects.length > 0
+      ? this.config.projects
+      : [this.config];
+    const sentUsers = [];
+
+    for (const project of projects) {
+      if (this.stopping || !project.hasProduct || !project.notifyNewUsers) continue;
+      const res = await collectSafely(this.collectors.collectProductUsers, project);
+      if (res.status !== 'ok' || !Array.isArray(res.users)) continue;
+      if (res.users.length === 0) continue;
+
+      const maxId = Math.max(...res.users.map((u) => Number(u.id) || 0));
+      if (maxId <= 0) continue;
+
+      const stateKey = `product_last_user_id:${project.id}`;
+      const rawCursor = this.db.getState(stateKey);
+      if (rawCursor === null) {
+        // First run: baseline cursor without spamming historical users.
+        this.db.setState(stateKey, maxId);
+        continue;
+      }
+
+      const cursor = Number(rawCursor);
+      const fresh = res.users.filter((u) => u.id > (Number.isFinite(cursor) ? cursor : 0));
+      if (fresh.length === 0) continue;
+
+      const recipients = this.config.ownerIds.filter((id) => this.db.getSettings(id).alerts_enabled);
+      if (recipients.length === 0) {
+        this.db.setState(stateKey, maxId);
+        continue;
+      }
+
+      const kb = buildNewUserAlertKeyboard(project);
+      let deliveredAny = false;
+      if (fresh.length <= 5) {
+        for (const user of fresh) {
+          const text = renderNewUserAlert({ project, user });
+          for (const chatId of recipients) {
+            if (this.stopping || !this._hasAccess(chatId)) continue;
+            try {
+              await this.api.sendMessage(chatId, text, { reply_markup: kb });
+              deliveredAny = true;
+            } catch {
+              this.logger.warn?.('[users] New-user notification failed');
+            }
+          }
+        }
+      } else {
+        const text = renderNewUsersBatchAlert({ project, users: fresh });
+        for (const chatId of recipients) {
+          if (this.stopping || !this._hasAccess(chatId)) continue;
+          try {
+            await this.api.sendMessage(chatId, text, { reply_markup: kb });
+            deliveredAny = true;
+          } catch {
+            this.logger.warn?.('[users] New-user batch notification failed');
+          }
+        }
+      }
+      if (deliveredAny) {
+        this.db.setState(stateKey, maxId);
+        sentUsers.push(...fresh.map((u) => ({ projectId: project.id, userId: u.id })));
+      }
+    }
+    return sentUsers;
   }
 }

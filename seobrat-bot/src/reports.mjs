@@ -1212,7 +1212,7 @@ export function renderSettingsReport({ project = null, settings, tone = 'live' }
     ...(project ? [`• Активный проект: <b>${escapeHtml(project.name)}</b> (<code>${escapeHtml(projectHost(project))}</code>)`] : []),
     `• Утренний дайджест: <b>${settings.digest_enabled ? `Включён (${hour}:${min} МСК)` : 'Выключен'}</b>`,
     `• Итоги недели (Пн 10:00 МСК): <b>${settings.weekly_enabled ? 'Включены' : 'Выключены'}</b>`,
-    `• 24/7 Watchdog-алерты: <b>${settings.alerts_enabled ? 'Включены' : 'Выключены'}</b>`,
+    `• 24/7 Watchdog-алерты: <b>${settings.alerts_enabled ? 'Включены' : 'Выключены'}</b>${project?.notifyNewUsers ? ' (включая новых пользователей)' : ''}`,
     `• Тон отчётов: <b>${toneLabel}</b>`,
     '',
     `<blockquote>${
@@ -1429,7 +1429,9 @@ export function renderDirectReport({ project = null, period = '7d', direct, tone
     lines.push('<b>Кампании:</b>');
     for (const c of direct.campaigns.slice(0, 10)) {
       const badge = directCampaignBadge(c.state, c.status);
-      const budgetPart = c.dailyBudget ? ` · бюджет ${formatNumber(c.dailyBudget)} ₽/д` : '';
+      const budgetPart = c.weeklyBudgetRub
+        ? ` · ${formatNumber(c.weeklyBudgetRub)} ₽/нед${c.dailyBudget ? ` (~${formatNumber(c.dailyBudget)} ₽/д)` : ''}`
+        : c.dailyBudget ? ` · бюджет ${formatNumber(c.dailyBudget)} ₽/д` : '';
       const clarPart = c.statusClarification && (c.status === 'MODERATION' || c.statusClarification !== 'Кампания остановлена')
         ? `\n   <i>${escapeHtml(c.statusClarification)}</i>`
         : '';
@@ -1514,4 +1516,94 @@ export function renderWatchdogRecovery({ projectName = 'Сайт', checkLabel, d
     `🟢 Проверка снова в норме: <b>${escapeHtml(checkLabel)}</b>`,
     `Статус: <code>${escapeHtml(detail)}</code>`,
   ].join('\n');
+}
+
+export function renderNewUserAlert({ project = null, user }) {
+  const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ').trim() || 'Без имени';
+  const handle = user.username ? ` (@${escapeHtml(user.username)})` : '';
+  const refNote = user.referredBy ? `\n• Пригласил: <code>user #${escapeHtml(user.referredBy)}</code>` : '';
+  const idPart = user.externalId
+    ? `<code>${escapeHtml(user.externalId)}</code> (user #${formatNumber(user.id)})`
+    : `user #${formatNumber(user.id)}`;
+  return [
+    `<b>🆕 Новый пользователь · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime(user.createdAtMs)} МСК</i>`,
+    '',
+    `• Имя: <b>${escapeHtml(fullName)}</b>${handle}`,
+    `• ID: ${idPart}`,
+    `• Доступ: <code>${escapeHtml(user.accessStatus || '—')}</code>${refNote}`,
+  ].join('\n');
+}
+
+export function renderNewUsersBatchAlert({ project = null, users = [] }) {
+  const preview = users.slice(-5).map((u) => {
+    const label = u.username ? `@${escapeHtml(u.username)}` : escapeHtml(u.firstName || `user #${u.id}`);
+    return `• <b>${label}</b> (<code>#${formatNumber(u.id)}</code> · ${escapeHtml(u.accessStatus || '—')})`;
+  });
+  return [
+    `<b>🆕 Новые пользователи (${formatNumber(users.length)}) · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime()} МСК</i>`,
+    '',
+    ...preview,
+  ].join('\n');
+}
+
+export function renderDirectManageReport({ project = null, direct }) {
+  const lines = [
+    `<b>🎛 Управление кампаниями · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime()} МСК</i>`,
+    '',
+  ];
+  if (!direct || direct.status !== 'ok') {
+    lines.push(formatSourceUnavailable('Яндекс Директ', direct));
+    return lines.join('\n');
+  }
+  if (direct.account?.available) {
+    const reserve = direct.account.reservedAmount > 0
+      ? ` (доступно: <b>${formatNumber(direct.account.availableBalance)}</b>, резерв: <b>${formatNumber(direct.account.reservedAmount)}</b>)`
+      : '';
+    lines.push(`Баланс: <b>${formatNumber(direct.account.balance)} ${escapeHtml(direct.account.currency)}</b>${reserve}`);
+    lines.push('');
+  }
+  for (const c of direct.campaigns || []) {
+    const budget = c.weeklyBudgetRub ? `${formatNumber(c.weeklyBudgetRub)} ₽/нед` : (c.dailyBudget ? `${formatNumber(c.dailyBudget)} ₽/д` : '—');
+    lines.push(
+      `${directCampaignBadge(c.state, c.status)} <b>${escapeHtml(c.name)}</b> (<code>#${c.id}</code>)\n   <code>${escapeHtml(c.state)}/${escapeHtml(c.status)}</code> · ${budget}`
+    );
+  }
+  lines.push('');
+  lines.push('<blockquote>Выбери кампанию кнопкой ниже. Все изменения запрашивают подтверждение.</blockquote>');
+  return lines.join('\n');
+}
+
+export function renderDirectCampaignReport({ project = null, campaign, account = null }) {
+  const lines = [
+    `${directCampaignBadge(campaign.state, campaign.status)} <b>${escapeHtml(campaign.name)}</b>`,
+    `<i>${escapeHtml(projectTitle(project))} · #${campaign.id} · ${formatMskTime()} МСК</i>`,
+    '',
+    `• Статус: <code>${escapeHtml(campaign.state)}/${escapeHtml(campaign.status)}</code>`,
+  ];
+  if (campaign.statusClarification) {
+    lines.push(`• Пояснение: <i>${escapeHtml(campaign.statusClarification)}</i>`);
+  }
+  if (campaign.strategyType) {
+    lines.push(`• Стратегия (${escapeHtml(campaign.budgetPlacement)}): <code>${escapeHtml(campaign.strategyType)}</code>`);
+  }
+  if (campaign.weeklyBudgetRub !== null && campaign.weeklyBudgetRub !== undefined) {
+    lines.push(`• Недельный бюджет: <b>${formatNumber(campaign.weeklyBudgetRub)} ₽/нед</b>${campaign.dailyBudget ? ` (~${formatNumber(campaign.dailyBudget)} ₽/д)` : ''}`);
+  } else if (campaign.dailyBudget) {
+    lines.push(`• Дневной бюджет: <b>${formatNumber(campaign.dailyBudget)} ₽/д</b>`);
+  }
+  if (campaign.bidCeilingRub) {
+    lines.push(`• Потолок ставки: <b>${formatNumber(campaign.bidCeilingRub)} ₽</b>`);
+  }
+  lines.push(
+    `• За 7д: показы <b>${formatNumber(campaign.impressions)}</b> · клики <b>${formatNumber(campaign.clicks)}</b> · расход <b>${formatNumber(campaign.cost)} ₽</b> · конв. <b>${formatNumber(campaign.conversions)}</b>`
+  );
+  if (account?.available) {
+    lines.push(`• Баланс аккаунта: <b>${formatNumber(account.balance)} ${escapeHtml(account.currency)}</b>`);
+  }
+  lines.push('');
+  lines.push('<blockquote>Нажми действие ниже — бот сначала покажет подтверждение.</blockquote>');
+  return lines.join('\n');
 }

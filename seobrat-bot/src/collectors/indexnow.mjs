@@ -125,9 +125,11 @@ export async function pingIndexNow(config, { fetchImpl = globalThis.fetch } = {}
         : res.status === 200 ? 'HTTP 200 (принято)' : `HTTP ${res.status}`;
       return { name, ok, status: res.status, detail };
     } catch (error) {
+      const rawCode = error?.cause?.code || error?.code || '';
+      const safeCode = /^[A-Z0-9_]{2,32}$/i.test(String(rawCode)) ? ` (${rawCode})` : '';
       return {
         name, ok: false, status: 0,
-        detail: error.name === 'TimeoutError' ? 'таймаут' : 'Ошибка запроса',
+        detail: error.name === 'TimeoutError' ? 'таймаут' : `Ошибка запроса${safeCode}`,
       };
     }
   }));

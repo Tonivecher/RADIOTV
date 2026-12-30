@@ -196,7 +196,7 @@ export function buildProductKeyboard(config, { tab = 'status', projects = null }
   return { inline_keyboard: rows };
 }
 
-export function buildTrafficKeyboard(config, { period = '7d', tab = 'overview', projects = null } = {}) {
+export function buildTrafficKeyboard(config, { period = '7d', tab = 'overview', projects = null, isOwner = false } = {}) {
   const links = buildExternalLinks(config);
   const periodPrefix = tab === 'overview' ? 'traffic' : `traffic:${tab}`;
   const hasCustomDims = Array.isArray(config.customDimensions) && config.customDimensions.length > 0;
@@ -251,6 +251,12 @@ export function buildTrafficKeyboard(config, { period = '7d', tab = 'overview', 
   }
   rows.push(tabRow2);
 
+  if (tab === 'direct' && isOwner && config.hasDirect) {
+    rows.push([
+      inlineButton('🎛 Управление кампаниями', { callbackData: 'direct:manage', style: 'primary' }),
+    ]);
+  }
+
   const extRow = [];
   if (links.ga4) extRow.push(inlineButton('📊 GA4', { url: links.ga4 }));
   if (links.metrika) extRow.push(inlineButton('🟡 Метрика', { url: links.metrika }));
@@ -259,6 +265,91 @@ export function buildTrafficKeyboard(config, { period = '7d', tab = 'overview', 
 
   rows.push(buildNavFooterRow({ includeBack: true }));
   return { inline_keyboard: rows };
+}
+
+function campaignBtnBadge(c) {
+  if (c.state === 'ON' && c.status === 'ACCEPTED') return '🟢';
+  if (c.state === 'ON' && c.status === 'MODERATION') return '⏳';
+  if (c.state === 'ON') return '🟡';
+  if (c.status === 'DRAFT') return '📝';
+  return '⏸';
+}
+
+export function buildDirectManageKeyboard(config, campaigns = []) {
+  const rows = campaigns.slice(0, 10).map((c) => {
+    const short = String(c.name || `#${c.id}`).slice(0, 34);
+    return [inlineButton(`${campaignBtnBadge(c)} ${short}`, { callbackData: `direct:c:${c.id}` })];
+  });
+  rows.push([
+    inlineButton('🔄 Обновить', { callbackData: 'direct:manage', style: 'success' }),
+    inlineButton('💰 К отчёту', { callbackData: 'traffic:direct:7d' }),
+  ]);
+  rows.push(buildNavFooterRow({ includeBack: true }));
+  return { inline_keyboard: rows };
+}
+
+export function buildDirectCampaignKeyboard(campaign) {
+  const rows = [];
+  const actions = [];
+  if (campaign.state === 'ON') {
+    actions.push(inlineButton('⏸ На паузу', { callbackData: `dm:p:${campaign.id}:s`, style: 'danger' }));
+  } else if (campaign.status === 'DRAFT') {
+    actions.push(inlineButton('📤 На модерацию', { callbackData: `dm:p:${campaign.id}:m`, style: 'primary' }));
+  } else {
+    actions.push(inlineButton('▶️ Запустить', { callbackData: `dm:p:${campaign.id}:r`, style: 'success' }));
+  }
+  if (campaign.budgetPlacement && campaign.budgetStrategyKey) {
+    actions.push(inlineButton('💵 Бюджет/нед', { callbackData: `dm:b:${campaign.id}` }));
+  }
+  rows.push(actions);
+  rows.push([
+    inlineButton('🔄 Обновить', { callbackData: `direct:c:${campaign.id}`, style: 'success' }),
+    inlineButton('← К кампаниям', { callbackData: 'direct:manage' }),
+  ]);
+  rows.push(buildNavFooterRow({ includeBack: false }));
+  return { inline_keyboard: rows };
+}
+
+const WEEKLY_BUDGET_PRESETS = [1000, 1500, 2500, 5000, 10000];
+
+export function buildDirectBudgetKeyboard(campaign) {
+  const cur = Number(campaign.weeklyBudgetRub || 0);
+  const presets = WEEKLY_BUDGET_PRESETS.map((amount) =>
+    inlineButton(amount === cur ? `● ${amount} ₽` : `${amount} ₽`, {
+      callbackData: `dm:sb:${campaign.id}:${amount}`,
+      style: amount === cur ? 'primary' : null,
+    })
+  );
+  return {
+    inline_keyboard: [
+      presets.slice(0, 3),
+      presets.slice(3),
+      [inlineButton('← Отмена', { callbackData: `direct:c:${campaign.id}` })],
+    ],
+  };
+}
+
+export function buildDirectConfirmKeyboard(nonce, campaignId, danger = true) {
+  return {
+    inline_keyboard: [
+      [
+        inlineButton('✅ Подтвердить', {
+          callbackData: `dm:ok:${nonce}`,
+          style: danger ? 'danger' : 'success',
+        }),
+        inlineButton('Отмена', { callbackData: `direct:c:${campaignId}` }),
+      ],
+    ],
+  };
+}
+
+export function buildNewUserAlertKeyboard(project = null) {
+  const row = [];
+  if (project?.hasProduct) {
+    row.push(inlineButton('🎛 Открыть студию', { callbackData: 'product:status', style: 'primary' }));
+  }
+  row.push(inlineButton('✖ Скрыть', { callbackData: 'msg:hide' }));
+  return { inline_keyboard: [row] };
 }
 
 export function buildSeoKeyboard(config, { tab = 'overview', snapshotText = '', projects = null } = {}) {
