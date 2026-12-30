@@ -15,6 +15,8 @@ import { collectSeoHealth } from '../src/collectors/seoHealth.mjs';
 import { collectGa4Report, getGoogleAccessToken } from '../src/collectors/google.mjs';
 import { collectProductStats, computeSrmCheck } from '../src/collectors/product.mjs';
 import { collectYandexDirect, parseDirectReportTsv } from '../src/collectors/direct.mjs';
+import { extractSitemapUrls, pingIndexNow } from '../src/collectors/indexnow.mjs';
+import { renderIndexNowReport } from '../src/reports.mjs';
 import { buildExternalLinks, buildSummaryKeyboard, MENU_LABELS } from '../src/keyboards.mjs';
 
 globalThis.fetch = () => { throw new Error('Tests require an injected fetch'); };
@@ -497,4 +499,217 @@ test('bot routes /studio, /direct, product:ab and watchdog alerts on dead worker
   const keys = events.map((e) => e.key).sort();
   assert.deepEqual(keys, ['direct_balance', 'product_worker']);
   db.close();
+});
+
+test('collectSeoHealth supports bilingual xDefaultLocale and partially deferred analytics providers', async () => {
+  const site = 'https://app.example.invalid';
+  const tmpDir = mkdtempSync(join(tmpdir(), 'seobrat-seo-'));
+  const cfgPath = join(tmpDir, 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [{
+      id: 'bilingual',
+      name: 'Bilingual App',
+      siteUrl: site,
+      gaMeasurementId: 'G-EXAMPLE999',
+      yandexMetrikaId: '123456789',
+      clarityProjectId: 'abc123def',
+      analyticsMode: 'gtag',
+      indexNowKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+      seo: {
+        defaultLocale: 'ru',
+        xDefaultLocale: 'en',
+        alternateLocales: [{ lang: 'en', path: '/en', ogLocale: 'en_US' }],
+        deferredAnalyticsProviders: ['ga4', 'clarity'],
+        ogImagePath: '/og-image.png',
+        expectedTwitterCards: ['summary_large_image'],
+        jsonLdRequireGraph: false,
+        healthPath: '/api/health',
+        requireApiNoindex: false,
+        requireLlmsTxt: true,
+        requireIndexNow: true,
+        googleDnsVerification: 'dns-tok',
+      },
+    }],
+  }));
+  const config = loadConfig({ OWNER_IDS: '101', PROJECTS_CONFIG_PATH: cfgPath }, { loadEnvFile: false });
+  const project = config.projects[0];
+  rmSync(tmpDir, { recursive: true, force: true });
+
+  const ruHtml = `<!doctype html><html lang="ru"><head>
+    <link rel="canonical" href="${site}" />
+    <link rel="alternate" hreflang="ru" href="${site}" />
+    <link rel="alternate" hreflang="en" href="${site}/en" />
+    <link rel="alternate" hreflang="x-default" href="${site}/en" />
+    <meta property="og:locale" content="ru_RU" />
+    <meta property="og:image" content="${site}/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">{"@type":"WebApplication","name":"App"}</script>
+    <script src="https://mc.yandex.ru/metrika/tag.js?id=123456789"></script>
+    <script>window.__GA4__ = "G-EXAMPLE999"; window.__CLARITY__ = "abc123def";</script>
+  </head><body></body></html>`;
+  const enHtml = `<!doctype html><html lang="en"><head>
+    <link rel="canonical" href="${site}/en" />
+    <meta property="og:locale" content="en_US" />
+  </head><body></body></html>`;
+
+  const makeFetch = (homeBody) => async (url) => {
+    if (url === `${site}/`) return new Response(homeBody, { status: 200 });
+    if (url === `${site}/en`) return new Response(enHtml, { status: 200 });
+    if (url === `${site}/og-image.png`) return new Response('', { status: 200, headers: { 'content-type': 'image/png', 'content-length': '2048' } });
+    if (url === `${site}/robots.txt`) return new Response(`User-agent: *\nSitemap: ${site}/sitemap.xml`, { status: 200 });
+    if (url === `${site}/sitemap.xml`) return new Response(`<urlset><url><loc>${site}</loc></url></urlset>`, { status: 200 });
+    if (url === `${site}/llms.txt`) return new Response('Detailed AI description for the application exceeding forty chars.', { status: 200 });
+    if (url === `${site}/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6.txt`) return new Response('a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6', { status: 200 });
+    if (url === `${site}/api/health`) return new Response('{"ok":true}', { status: 200 });
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const okRes = await collectSeoHealth(project, {
+    fetchImpl: makeFetch(ruHtml),
+    tlsChecker: async () => ({ status: 'ok', daysRemaining: 80, detail: '80 дн.' }),
+  });
+  assert.equal(okRes.score, 100, JSON.stringify(okRes.checks));
+  assert.equal(okRes.checks.filter((c) => c.key === 'home_en').length, 1);
+  assert.ok(okRes.checks.some((c) => c.key === 'home_alt_en' && c.status === 'ok'));
+
+  const prematureHtml = ruHtml.replace('</head>', '<script src="https://www.googletagmanager.com/gtag/js?id=G-EXAMPLE999"></script></head>');
+  const badRes = await collectSeoHealth(project, {
+    fetchImpl: makeFetch(prematureHtml),
+    tlsChecker: async () => ({ status: 'ok', daysRemaining: 80, detail: '80 дн.' }),
+  });
+  const analyticsChk = badRes.checks.find((c) => c.key === 'analytics_tags');
+  assert.equal(analyticsChk.status, 'warn');
+  assert.match(analyticsChk.detail, /ранний запуск gtag\/js/);
+});
+
+test('product collector surfaces activeProviders, midiEngine, byProvider, and sheetUnlocks; Direct surfaces MODERATION and reserved funds', async (t) => {
+  const dir = temp(t);
+  const dbPath = join(dir, 'product-v2.db');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pdb = new DatabaseSync(dbPath);
+  pdb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, access_status TEXT, created_at REAL, last_seen_at REAL);
+    CREATE TABLE jobs (token TEXT PRIMARY KEY, tool_id TEXT, status TEXT, created_at REAL);
+    CREATE TABLE platega_payments (id INTEGER PRIMARY KEY, user_id INTEGER, provider_mode TEXT, amount_kopeks INTEGER, status TEXT, is_paid INTEGER, paid_at REAL, created_at REAL);
+    CREATE TABLE sheet_unlocks (id INTEGER PRIMARY KEY, user_id INTEGER, feature TEXT, price_kopeks INTEGER, created_at REAL);
+    INSERT INTO users VALUES (1, 'approved', ${nowSec - 10}, ${nowSec - 5});
+    INSERT INTO jobs VALUES ('j1', 'audio_to_sheet', 'done', ${nowSec - 10});
+    INSERT INTO platega_payments VALUES
+      (1, 1, 'platega', 11000, 'CONFIRMED', 1, ${nowSec - 5}, ${nowSec - 10}),
+      (2, 1, 'rollypay', 2000, 'PENDING', 0, NULL, ${nowSec - 10}),
+      (3, 1, 'mock', 99000, 'CONFIRMED', 1, ${nowSec - 5}, ${nowSec - 10});
+    INSERT INTO sheet_unlocks VALUES (1, 1, 'pdf_unlock', 39000, ${nowSec - 5});
+  `);
+  pdb.close();
+
+  const prodRes = await collectProductStats(
+    { name: 'App', productApiBase: 'http://127.0.0.1:8710', productDbPath: dbPath },
+    {
+      fetchImpl: async () => Response.json({
+        ok: true, service: 'APP', worker_alive: true, queue_paused: false,
+        queued_count: 0, running_count: 0, tools_count: 44, midi_engine: 'onnx',
+        payment_provider_mode: 'platega', active_providers: ['platega', 'rollypay', '2328'],
+        access_control_mode: 'open',
+      }),
+    }
+  );
+  assert.equal(prodRes.midiEngine, 'onnx');
+  assert.deepEqual(prodRes.activeProviders, ['platega', 'rollypay', '2328']);
+  assert.equal(prodRes.db.payments.byProvider.length, 2);
+  assert.equal(prodRes.db.sheetUnlocks.total, 1);
+  assert.equal(prodRes.db.sheetUnlocks.revenueTotalRub, 390);
+
+  const directRes = await collectYandexDirect(
+    { yandexDirectLogin: 'acct', yandexDirectToken: 'tok', yandexDirectCampaignIds: [718048995] },
+    '7d',
+    {
+      fetchImpl: async (url) => {
+        if (url.includes('/v501/campaigns')) {
+          return Response.json({
+            result: {
+              Campaigns: [{
+                Id: 718048995, Name: 'Top-10', State: 'ON', Status: 'MODERATION',
+                StatusClarification: 'Нет активных объявлений', Currency: 'RUB',
+                DailyBudget: { Amount: 142857143 },
+              }],
+            },
+          });
+        }
+        if (url.includes('/live/v4/json/')) {
+          return Response.json({ data: { Accounts: [{ Amount: '8000', AmountAvailableForTransfer: '7700', Currency: 'RUB' }] } });
+        }
+        return new Response('CampaignId\tCampaignName\tImpressions\tClicks\tCtr\tAvgCpc\tCost\tConversions\n', { status: 200 });
+      },
+    }
+  );
+  assert.equal(directRes.account.availableBalance, 7700);
+  assert.equal(directRes.account.reservedAmount, 300);
+  assert.equal(directRes.campaigns[0].statusClarification, 'Нет активных объявлений');
+
+  const db = new BotDatabase(':memory:');
+  const cfg = loadConfig({
+    OWNER_IDS: '100001',
+    SITE_URL: 'https://app.example.invalid',
+    YANDEX_OAUTH_TOKEN: 'tok',
+  }, { loadEnvFile: false });
+  const bot = new SeoBratBot({
+    config: cfg,
+    db,
+    api: {},
+    collectors: {
+      collectProductStats: async () => prodRes,
+      collectYandexDirect: async () => directRes,
+    },
+  });
+  const directHtml = (await bot.buildScreen('traffic:direct:7d', 100001, {
+    project: { ...cfg.projects[0], hasDirect: true, yandexDirectLogin: 'acct', yandexDirectToken: 'tok' },
+  })).html;
+  assert.match(directHtml, /резерв: <b>300<\/b>/);
+  assert.match(directHtml, /Нет активных объявлений/);
+  assert.match(directHtml, /MODERATION/);
+  const studioHtml = (await bot.buildScreen('product:status', 100001, {
+    project: { ...cfg.projects[0], hasProduct: true },
+  })).html;
+  assert.match(studioHtml, /platega, rollypay, 2328/);
+  assert.match(studioHtml, /onnx/);
+  assert.match(studioHtml, /Разблокировки нот/);
+  db.close();
+});
+
+test('pingIndexNow loads same-origin URLs from sitemap with fallback and report truncates long lists', async () => {
+  const site = 'https://app.example.invalid';
+  const xml = `<urlset>
+    <url><loc>${site}</loc></url>
+    <url><loc>${site}/en</loc></url>
+    <url><loc>https://evil.example.invalid/bad</loc></url>
+  </urlset>`;
+  assert.deepEqual(extractSitemapUrls(xml, site), [`${site}/`, `${site}/en`]);
+
+  const posted = [];
+  const res = await pingIndexNow(
+    {
+      siteUrl: site,
+      indexNowKey: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
+      indexNowSitemapUrl: `${site}/sitemap.xml`,
+      indexNowUrls: [`${site}/fallback`],
+    },
+    {
+      fetchImpl: async (url, opts) => {
+        if (url === `${site}/sitemap.xml`) return new Response(xml, { status: 200 });
+        posted.push({ url, body: JSON.parse(opts.body) });
+        return new Response('', { status: 202 });
+      },
+    }
+  );
+  assert.equal(res.status, 'ok');
+  assert.equal(posted.length, 2);
+  assert.deepEqual(posted[0].body.urlList, [`${site}/`, `${site}/en`]);
+
+  const manyUrls = Array.from({ length: 70 }, (_, i) => `${site}/p${i}`);
+  const report = renderIndexNowReport({
+    project: { name: 'App' },
+    result: { status: 'ok', urls: manyUrls, results: [{ name: 'Yandex', ok: true, detail: 'HTTP 202' }] },
+  });
+  assert.match(report, /Отправленные URL \(70\)/);
+  assert.match(report, /и ещё 50 URL/);
 });

@@ -153,6 +153,13 @@ function buildRecommendations({ project, seo, radio, product, direct, ga4, metri
       `Низкий баланс Яндекс Директа: ${formatNumber(direct.account.balance)} ${direct.account.currency} (порог ${formatNumber(project.yandexDirectLowBalanceRub)}).`
     );
   }
+  if (direct?.status === 'ok' && Array.isArray(direct.campaigns)) {
+    const modCampaigns = direct.campaigns.filter((c) => c.state === 'ON' && c.status === 'MODERATION');
+    for (const c of modCampaigns.slice(0, 2)) {
+      const clar = c.statusClarification ? `: ${c.statusClarification}` : '';
+      tips.push(`В Директе включена кампания #${c.id} в статусе MODERATION${clar}. Проверь объявления перед показом.`);
+    }
+  }
 
   if (seo?.status === 'ok') {
     const failed = (seo.checks || []).filter((c) => c.status === 'fail');
@@ -334,8 +341,14 @@ export function renderSummaryReport({
       lines.push(
         `<b>🎛 Студия сейчас:</b> ${workerBadge}${pauseNote} · очередь: <b>${formatNumber(product.queuedCount)}</b> / в работе: <b>${formatNumber(product.runningCount)}</b>`
       );
+      const providersNote = product.activeProviders?.length > 0
+        ? product.activeProviders.join(', ')
+        : (product.paymentProviderMode || '—');
+      const toolsNote = product.toolsCount !== null && product.toolsCount !== undefined
+        ? ` · Инструменты: <b>${formatNumber(product.toolsCount)}</b>`
+        : '';
       lines.push(
-        `   Доступ: <code>${escapeHtml(product.accessControlMode || '—')}</code> · Оплата: <code>${escapeHtml(product.paymentProviderMode || '—')}</code>`
+        `   Доступ: <code>${escapeHtml(product.accessControlMode || '—')}</code> · Оплата: <code>${escapeHtml(providersNote)}</code>${toolsNote}`
       );
       if (product.db?.status === 'ok') {
         lines.push(
@@ -402,10 +415,12 @@ export function renderSummaryReport({
       const bal = direct.account?.available
         ? `баланс <b>${formatNumber(direct.account.balance)} ${escapeHtml(direct.account.currency)}</b> · `
         : '';
-      const activeCount = (direct.campaigns || []).filter((c) => c.state === 'ON').length;
+      const activeCount = (direct.campaigns || []).filter((c) => c.state === 'ON' && c.status === 'ACCEPTED').length;
+      const modCount = (direct.campaigns || []).filter((c) => c.state === 'ON' && c.status === 'MODERATION').length;
       const totalCamps = (direct.campaigns || []).length;
+      const modPart = modCount > 0 ? ` · на модерации <b>${modCount}</b>` : '';
       lines.push(
-        `   • <b>Яндекс Директ:</b> ${bal}кампаний активных <b>${activeCount}/${totalCamps}</b> · расход <b>${formatNumber(direct.totals.cost)} ₽</b> · кликов <b>${formatNumber(direct.totals.clicks)}</b> · конв. <b>${formatNumber(direct.totals.conversions)}</b>`
+        `   • <b>Яндекс Директ:</b> ${bal}кампаний активных <b>${activeCount}/${totalCamps}</b>${modPart} · расход <b>${formatNumber(direct.totals.cost)} ₽</b> · кликов <b>${formatNumber(direct.totals.clicks)}</b> · конв. <b>${formatNumber(direct.totals.conversions)}</b>`
       );
     } else {
       lines.push(`   • ${formatSourceUnavailable('Яндекс Директ', direct)}`);
@@ -1065,12 +1080,16 @@ export function renderSearchEnginesReport({ project = null, yandexWm, bing }) {
 }
 
 export function renderIndexNowReport({ project = null, result, tone = 'live' }) {
+  const allUrls = Array.isArray(result.urls) ? result.urls : [];
+  const visibleUrls = allUrls.slice(0, 20);
+  const hiddenCount = allUrls.length - visibleUrls.length;
   const lines = [
     `<b>🚀 Результат отправки в IndexNow · ${escapeHtml(projectTitle(project))}</b>`,
     `<i>${formatMskTime()} МСК</i>`,
     '',
-    ...(result.urls?.length ? ['<b>Отправленные URL:</b>'] : [escapeHtml(result.reason || 'Не удалось отправить URL')]),
-    ...(result.urls || []).map((u) => `• <code>${escapeHtml(u)}</code>`),
+    ...(allUrls.length ? [`<b>Отправленные URL (${allUrls.length}):</b>`] : [escapeHtml(result.reason || 'Не удалось отправить URL')]),
+    ...visibleUrls.map((u) => `• <code>${escapeHtml(u)}</code>`),
+    ...(hiddenCount > 0 ? [`<i>… и ещё ${hiddenCount} URL</i>`] : []),
     '',
     '<b>Ответ поисковиков:</b>',
     ...(result.results || []).map(
@@ -1228,8 +1247,12 @@ export function renderProductStatusReport({ project = null, product, tone = 'liv
   lines.push(
     `• Очередь: <b>${formatNumber(product.queuedCount)}</b> · В работе: <b>${formatNumber(product.runningCount)}</b>${product.toolsCount !== null ? ` · Инструментов: <b>${formatNumber(product.toolsCount)}</b>` : ''}`
   );
+  const providersText = product.activeProviders?.length > 0
+    ? `${product.paymentProviderMode || '—'} (активны: ${product.activeProviders.join(', ')})`
+    : (product.paymentProviderMode || '—');
+  const midiText = product.midiEngine ? ` · MIDI: <code>${escapeHtml(product.midiEngine)}</code>` : '';
   lines.push(
-    `• Режим доступа: <code>${escapeHtml(product.accessControlMode || '—')}</code> · Оплата: <code>${escapeHtml(product.paymentProviderMode || '—')}</code>`
+    `• Режим доступа: <code>${escapeHtml(product.accessControlMode || '—')}</code> · Оплата: <code>${escapeHtml(providersText)}</code>${midiText}`
   );
 
   if (product.db?.status === 'ok') {
@@ -1254,6 +1277,18 @@ export function renderProductStatusReport({ project = null, product, tone = 'liv
     lines.push(
       `• 7д: <b>${formatNumber(payments.paid7d)}</b> опл. на <b>${formatNumber(payments.revenue7dRub)} ₽</b> · Всего: <b>${formatNumber(payments.revenueTotalRub)} ₽</b> (в ожидании: <b>${formatNumber(payments.pendingCount)}</b>)`
     );
+    if (payments.byProvider?.length > 0) {
+      const breakdown = payments.byProvider
+        .map((p) => `${escapeHtml(p.provider)}: ${formatNumber(p.paid)}/${formatNumber(p.invoices)} (${formatNumber(p.revenueRub)} ₽)`)
+        .join(' · ');
+      lines.push(`• По провайдерам: ${breakdown}`);
+    }
+    if (product.db.sheetUnlocks) {
+      const sh = product.db.sheetUnlocks;
+      lines.push(
+        `• Разблокировки нот: <b>${formatNumber(sh.last7d)}</b> за 7д / <b>${formatNumber(sh.total)}</b> всего (<b>${formatNumber(sh.revenueTotalRub)} ₽</b>)`
+      );
+    }
 
     if (jobs.topTools7d?.length > 0) {
       lines.push('');
@@ -1341,7 +1376,9 @@ export function renderProductAbReport({ project = null, product, tone = 'live' }
 }
 
 function directCampaignBadge(state, status) {
-  if (state === 'ON') return '🟢';
+  if (state === 'ON' && status === 'ACCEPTED') return '🟢';
+  if (state === 'ON' && status === 'MODERATION') return '⏳';
+  if (state === 'ON') return '🟡';
   if (status === 'DRAFT') return '📝';
   if (state === 'SUSPENDED' || state === 'OFF') return '⏸';
   return '⚪';
@@ -1362,8 +1399,11 @@ export function renderDirectReport({ project = null, period = '7d', direct, tone
 
   if (direct.account?.available) {
     const pauseFlag = direct.account.pausedByDayBudget ? ' · 🟡 пауза по дневному бюджету' : '';
+    const reserveNote = direct.account.reservedAmount > 0
+      ? ` (доступно для перевода: <b>${formatNumber(direct.account.availableBalance)}</b>, резерв: <b>${formatNumber(direct.account.reservedAmount)}</b>)`
+      : '';
     lines.push(
-      `<b>Баланс (${escapeHtml(direct.login)}):</b> <b>${formatNumber(direct.account.balance)} ${escapeHtml(direct.account.currency)}</b>${pauseFlag}`
+      `<b>Баланс (${escapeHtml(direct.login)}):</b> <b>${formatNumber(direct.account.balance)} ${escapeHtml(direct.account.currency)}</b>${reserveNote}${pauseFlag}`
     );
   }
 
@@ -1387,13 +1427,17 @@ export function renderDirectReport({ project = null, period = '7d', direct, tone
   if (direct.campaigns?.length > 0) {
     lines.push('');
     lines.push('<b>Кампании:</b>');
-    for (const c of direct.campaigns.slice(0, 8)) {
+    for (const c of direct.campaigns.slice(0, 10)) {
       const badge = directCampaignBadge(c.state, c.status);
+      const budgetPart = c.dailyBudget ? ` · бюджет ${formatNumber(c.dailyBudget)} ₽/д` : '';
+      const clarPart = c.statusClarification && (c.status === 'MODERATION' || c.statusClarification !== 'Кампания остановлена')
+        ? `\n   <i>${escapeHtml(c.statusClarification)}</i>`
+        : '';
       lines.push(
         `${badge} <b>${escapeHtml(c.name)}</b> (<code>#${c.id}</code>)`
       );
       lines.push(
-        `   Статус: <code>${escapeHtml(c.state)}/${escapeHtml(c.status)}</code> · клики: <b>${formatNumber(c.clicks)}</b> · расход: <b>${formatNumber(c.cost)} ₽</b> · конв.: <b>${formatNumber(c.conversions)}</b>`
+        `   Статус: <code>${escapeHtml(c.state)}/${escapeHtml(c.status)}</code>${budgetPart} · клики: <b>${formatNumber(c.clicks)}</b> · расход: <b>${formatNumber(c.cost)} ₽</b> · конв.: <b>${formatNumber(c.conversions)}</b>${clarPart}`
       );
     }
   }
@@ -1425,6 +1469,10 @@ export function renderSourcesReport(config) {
     lines.push(`• <b>Студия API:</b> 🟢 настроен · A/B API: ${flag(Boolean(config.productInternalSecret))} · SQLite: ${flag(Boolean(config.productDbPath))}`);
   }
 
+  const indexNowPayload = getIndexNowPayload(config);
+  const indexNowStatus = indexNowPayload
+    ? `🟢 настроен (${formatNumber(indexNowPayload.urlList.length)} URL${config.indexNowSitemapUrl ? ' + sitemap' : ''})`
+    : '⚪ не настроен';
   lines.push(
     `• <b>Google Analytics 4:</b> ${config.ga4PropertyId ? `${googleAuthOk ? '🟢' : '🟡'} Property <code>${escapeHtml(config.ga4PropertyId)}</code>${config.gaMeasurementId ? ` (${escapeHtml(config.gaMeasurementId)})` : ''}` : '⚪ не настроен'}`,
     `• <b>Google Tag Manager:</b> ${config.gtmId ? `🟢 <code>${escapeHtml(config.gtmId)}</code>` : '⚪ не настроен'}`,
@@ -1436,7 +1484,7 @@ export function renderSourcesReport(config) {
     `• <b>Microsoft Clarity:</b> ${flag(Boolean(config.clarityApiToken))}`,
     `• <b>Bing Webmaster:</b> ${flag(Boolean(config.bingApiKey))}`,
     `• <b>PageSpeed Insights:</b> 🟢 работает ${config.psiApiKey ? '(с ключом)' : '(без ключа, базовый лимит)'}`,
-    `• <b>IndexNow:</b> ${flag(Boolean(getIndexNowPayload(config)))}`
+    `• <b>IndexNow:</b> ${indexNowStatus}`
   );
 
   return lines.join('\n');

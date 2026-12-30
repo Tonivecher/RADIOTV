@@ -65,7 +65,8 @@
       "yandexDirectCampaignIds": [100001, 100002],
       "yandexDirectLowBalanceRub": 1500,
       "indexNowKey": "0123456789abcdef0123456789abcdef",
-      "indexNowUrls": ["https://app.example.com/"],
+      "indexNowSitemapUrl": "https://app.example.com/sitemap.xml",
+      "indexNowUrls": ["https://app.example.com", "https://app.example.com/en"],
       "analyticsMode": "gtag",
       "funnelEvents": [
         { "key": "file_uploaded", "label": "Загружен файл" },
@@ -87,7 +88,12 @@
       ],
       "seo": {
         "defaultLocale": "ru",
-        "alternateLocales": [],
+        "xDefaultLocale": "en",
+        "alternateLocales": [
+          { "lang": "en", "path": "/en", "ogLocale": "en_US" }
+        ],
+        "deferredAnalyticsProviders": ["ga4", "clarity"],
+        "ogImagePath": "/og-image.png",
         "expectedTwitterCards": ["summary_large_image", "summary"],
         "jsonLdRequireGraph": false,
         "healthPath": "/api/health",

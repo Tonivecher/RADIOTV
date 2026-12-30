@@ -91,9 +91,9 @@ export async function collectYandexMetrika(
     return { status: 'error', reason: 'В ответе Метрики нет итогов' };
   }
 
-  // Fetch reaches for up to 8 configured counter goals
+  // Fetch reaches for up to 12 configured counter goals
   let goals = [];
-  const rawGoals = Array.isArray(goalsListRes.data?.goals) ? goalsListRes.data.goals.slice(0, 8) : [];
+  const rawGoals = Array.isArray(goalsListRes.data?.goals) ? goalsListRes.data.goals.slice(0, 12) : [];
   if (rawGoals.length > 0) {
     const goalMetrics = rawGoals.map((g) => `ym:s:goal${g.id}reaches`).join(',');
     const goalsStatUrl =

@@ -168,7 +168,7 @@ export async function collectYandexDirect(
   const campaignIds = Array.isArray(config.yandexDirectCampaignIds)
     ? config.yandexDirectCampaignIds.map(Number).filter((n) => Number.isSafeInteger(n) && n > 0)
     : [];
-  const cacheKey = `ydirect:${login}:${campaignIds.join(',') || 'all'}:v1:${period}`;
+  const cacheKey = `ydirect:${login}:${campaignIds.join(',') || 'all'}:v2:${period}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -188,7 +188,7 @@ export async function collectYandexDirect(
         method: 'get',
         params: {
           SelectionCriteria: campaignIds.length > 0 ? { Ids: campaignIds } : {},
-          FieldNames: ['Id', 'Name', 'State', 'Status', 'StatusPayment', 'DailyBudget', 'Funds', 'Statistics', 'Currency'],
+          FieldNames: ['Id', 'Name', 'State', 'Status', 'StatusClarification', 'StatusPayment', 'DailyBudget', 'Funds', 'Statistics', 'Currency'],
         },
       },
       v5Headers
@@ -234,6 +234,7 @@ export async function collectYandexDirect(
       name: String(c.Name || `#${c.Id}`),
       state: String(c.State || 'UNKNOWN'),
       status: String(c.Status || 'UNKNOWN'),
+      statusClarification: String(c.StatusClarification || '').trim(),
       currency: String(c.Currency || 'RUB'),
       dailyBudget,
       impressions: perf ? perf.impressions : 0,
@@ -263,6 +264,10 @@ export async function collectYandexDirect(
     ? accountRes.data.data.Accounts[0]
     : null;
   const balance = accRow ? finiteNumber(accRow.Amount, null) : null;
+  const availableBalance = accRow ? finiteNumber(accRow.AmountAvailableForTransfer, null) : null;
+  const reservedAmount = balance !== null && availableBalance !== null && balance > availableBalance
+    ? Math.round((balance - availableBalance) * 100) / 100
+    : 0;
   const currency = String(accRow?.Currency || campaigns[0]?.currency || 'RUB');
 
   const result = {
@@ -273,6 +278,8 @@ export async function collectYandexDirect(
     account: {
       available: balance !== null,
       balance,
+      availableBalance,
+      reservedAmount,
       currency,
       pausedByDayBudget: accRow?.EmailNotification?.PausedByDayBudget === 'Yes',
     },

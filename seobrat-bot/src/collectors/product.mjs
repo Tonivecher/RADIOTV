@@ -77,15 +77,28 @@ function enrichVariant(raw) {
 }
 
 function openReadOnlySqlite(dbPath) {
+  let plain;
   try {
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA busy_timeout = 1500');
-    db.prepare('SELECT 1').get();
-    return db;
+    plain = new DatabaseSync(dbPath, { readOnly: true });
+    plain.exec('PRAGMA busy_timeout = 1500');
+    // Touch sqlite_master so WAL/SHM readonly errors fail here instead of on the first real query.
+    plain.prepare('SELECT name FROM sqlite_master LIMIT 1').get();
+    return plain;
   } catch {
+    try {
+      plain?.close();
+    } catch {
+      // ignore close errors
+    }
     const uri = `file:${encodeURI(dbPath)}?mode=ro&immutable=1`;
     return new DatabaseSync(uri, { readOnly: true });
   }
+}
+
+function tableExists(db, name) {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1").get(name)
+  );
 }
 
 export function readProductDbStats(dbPath, nowMs = Date.now()) {
@@ -155,6 +168,48 @@ export function readProductDbStats(dbPath, nowMs = Date.now()) {
       )
       .get(since24h, since7d, since24h, since7d);
 
+    const byProvider = db
+      .prepare(
+        `SELECT
+          provider_mode,
+          COUNT(*) AS invoices,
+          SUM(CASE WHEN is_paid = 1 THEN 1 ELSE 0 END) AS paid,
+          COALESCE(SUM(CASE WHEN is_paid = 1 THEN amount_kopeks ELSE 0 END), 0) AS rev
+         FROM platega_payments
+         WHERE provider_mode != 'mock'
+         GROUP BY provider_mode
+         ORDER BY paid DESC, invoices DESC`
+      )
+      .all()
+      .map((r) => ({
+        provider: String(r.provider_mode || 'unknown'),
+        invoices: Number(r.invoices || 0),
+        paid: Number(r.paid || 0),
+        revenueRub: Math.round(Number(r.rev || 0) / 100),
+      }));
+
+    let sheetUnlocks = null;
+    if (tableExists(db, 'sheet_unlocks')) {
+      const sheetRow = db
+        .prepare(
+          `SELECT
+            COUNT(*) AS total,
+            SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last24h,
+            SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last7d,
+            COALESCE(SUM(price_kopeks), 0) AS rev_total,
+            COALESCE(SUM(CASE WHEN created_at >= ? THEN price_kopeks ELSE 0 END), 0) AS rev7d
+           FROM sheet_unlocks`
+        )
+        .get(since24h, since7d, since7d);
+      sheetUnlocks = {
+        total: Number(sheetRow?.total || 0),
+        last24h: Number(sheetRow?.last24h || 0),
+        last7d: Number(sheetRow?.last7d || 0),
+        revenueTotalRub: Math.round(Number(sheetRow?.rev_total || 0) / 100),
+        revenue7dRub: Math.round(Number(sheetRow?.rev7d || 0) / 100),
+      };
+    }
+
     return {
       status: 'ok',
       users: {
@@ -184,7 +239,9 @@ export function readProductDbStats(dbPath, nowMs = Date.now()) {
         revenue24hRub: Math.round(Number(payRow?.rev24h || 0) / 100),
         revenue7dRub: Math.round(Number(payRow?.rev7d || 0) / 100),
         pendingCount: Number(payRow?.pending_count || 0),
+        byProvider,
       },
+      sheetUnlocks,
     };
   } catch {
     return { status: 'error', reason: 'Ошибка чтения SQLite продукта' };
@@ -252,7 +309,11 @@ export async function collectProductStats(config, { fetchImpl = globalThis.fetch
     queuedCount: apiOk ? finiteNumber(h.queued_count) : null,
     runningCount: apiOk ? finiteNumber(h.running_count) : null,
     toolsCount: apiOk ? finiteNumber(h.tools_count, null) : null,
+    midiEngine: apiOk ? String(h.midi_engine || '') : '',
     paymentProviderMode: apiOk ? String(h.payment_provider_mode || '') : '',
+    activeProviders: apiOk && Array.isArray(h.active_providers)
+      ? h.active_providers.map((p) => String(p || '').trim()).filter(Boolean)
+      : [],
     accessControlMode: apiOk ? String(h.access_control_mode || '') : '',
     abTest,
     db: dbStats,

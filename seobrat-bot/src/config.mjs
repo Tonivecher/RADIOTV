@@ -234,6 +234,10 @@ function normalizeProject(raw, env, index) {
   const indexNowUrls = Array.isArray(raw.indexNowUrls)
     ? raw.indexNowUrls.map((u) => String(u || '').trim()).filter(Boolean)
     : null;
+  const indexNowSitemapUrl = optionalServiceUrl(
+    resolveEnvField(raw, 'indexNowSitemapUrl', 'indexNowSitemapUrlEnv', env, ''),
+    `PROJECT[${index}].INDEXNOW_SITEMAP_URL`
+  );
 
   const funnelEvents = normalizeFunnelEvents(raw.funnelEvents, hasRadio);
   const funnelConversion = raw.funnelConversion !== undefined
@@ -329,6 +333,7 @@ function normalizeProject(raw, env, index) {
     psiApiKey: resolveEnvField(raw, 'psiApiKey', 'psiApiKeyEnv', env, env.PSI_API_KEY || ''),
     indexNowKey,
     indexNowUrls,
+    indexNowSitemapUrl,
 
     gtmId,
     gaMeasurementId,
@@ -343,7 +348,11 @@ function normalizeProject(raw, env, index) {
 
     seo: {
       defaultLocale,
+      xDefaultLocale: String(rawSeo.xDefaultLocale || defaultLocale).trim().toLowerCase(),
       alternateLocales,
+      deferredAnalyticsProviders: parseCsvList(rawSeo.deferredAnalyticsProviders ?? '')
+        .map((p) => p.toLowerCase())
+        .filter((p) => ['ga4', 'gtm', 'clarity'].includes(p)),
       ogImagePath: String(rawSeo.ogImagePath || '').trim(),
       expectedTwitterCards: Array.isArray(rawSeo.expectedTwitterCards) && rawSeo.expectedTwitterCards.length > 0
         ? rawSeo.expectedTwitterCards.map((c) => String(c).trim().toLowerCase())
@@ -400,12 +409,15 @@ function buildSingleProjectFromEnv(env) {
       psiApiKey: env.PSI_API_KEY || '',
       indexNowKey: env.INDEXNOW_KEY || '',
       indexNowUrls: env.INDEXNOW_URLS ? parseCsvList(env.INDEXNOW_URLS) : null,
+      indexNowSitemapUrl: env.INDEXNOW_SITEMAP_URL || '',
       gtmId: env.GTM_ID || '',
       gaMeasurementId: env.GA_MEASUREMENT_ID || '',
       analyticsMode: env.ANALYTICS_MODE || 'auto',
       seo: {
         defaultLocale: env.SEO_DEFAULT_LOCALE || (alternateLocales.length > 0 ? 'en' : ''),
+        xDefaultLocale: env.SEO_X_DEFAULT_LOCALE || '',
         alternateLocales,
+        deferredAnalyticsProviders: parseCsvList(env.SEO_DEFERRED_ANALYTICS_PROVIDERS || ''),
         ogImagePath: env.SEO_OG_IMAGE_PATH || '',
         jsonLdRequireGraph: env.SEO_JSONLD_REQUIRE_GRAPH === '1',
         consentMetaName: env.SEO_CONSENT_META_NAME || '',

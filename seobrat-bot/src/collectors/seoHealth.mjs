@@ -217,6 +217,14 @@ function canonicalMatchesHome(canonical, siteUrl) {
   return canonical === siteUrl || canonical === `${siteUrl}/`;
 }
 
+function canonicalMatchesUrl(actual, expected, siteUrl) {
+  if (!actual || !expected) return false;
+  if (expected === siteUrl || expected === `${siteUrl}/`) {
+    return canonicalMatchesHome(actual, siteUrl);
+  }
+  return actual === expected;
+}
+
 export async function collectSeoHealth(
   config,
   { fetchImpl = globalThis.fetch, tlsChecker = checkTlsCertificate } = {}
@@ -237,6 +245,12 @@ export async function collectSeoHealth(
   const seoCfg = config.seo || {};
   const alternateLocales = Array.isArray(seoCfg.alternateLocales) ? seoCfg.alternateLocales : [];
   const defaultLocale = seoCfg.defaultLocale || (alternateLocales.length > 0 ? 'en' : '');
+  const xDefaultLocale = String(seoCfg.xDefaultLocale || defaultLocale).trim().toLowerCase();
+  const deferredProviders = new Set(
+    Array.isArray(seoCfg.deferredAnalyticsProviders)
+      ? seoCfg.deferredAnalyticsProviders.map((p) => String(p || '').toLowerCase())
+      : []
+  );
   const hasIndexNowKey = /^[a-z0-9-]{8,128}$/i.test(config.indexNowKey ?? '');
   const requireLlmsTxt = seoCfg.requireLlmsTxt !== false;
   const requireIndexNow = Boolean(seoCfg.requireIndexNow || hasIndexNowKey);
@@ -291,15 +305,19 @@ export async function collectSeoHealth(
 
   if (alternateLocales.length > 0) {
     const hasAlternate = (lang, href) => homeLinks.some((link) =>
-      link.rel?.toLowerCase() === 'alternate' && link.hreflang?.toLowerCase() === lang && link.href === href);
-    const hasHrefDefault = hasAlternate('x-default', `${siteUrl}/`);
+      link.rel?.toLowerCase() === 'alternate' &&
+      link.hreflang?.toLowerCase() === lang &&
+      canonicalMatchesUrl(link.href, href, siteUrl));
+    const xDefaultAlt = alternateLocales.find((loc) => loc.lang === xDefaultLocale);
+    const expectedXDefault = xDefaultAlt ? `${siteUrl}${xDefaultAlt.path}` : `${siteUrl}/`;
+    const hasHrefDefault = hasAlternate('x-default', expectedXDefault);
     const hasHrefPrimary = defaultLocale ? hasAlternate(defaultLocale, `${siteUrl}/`) : true;
     const altStatus = alternateLocales.map((loc) => ({
       lang: loc.lang,
       ok: hasAlternate(loc.lang, `${siteUrl}${loc.path}`),
     }));
     const allAltOk = altStatus.every((a) => a.ok);
-    const canonicalOk = homeCanonical === `${siteUrl}/` && hasHrefPrimary && allAltOk && hasHrefDefault;
+    const canonicalOk = canonicalHomeOk && hasHrefPrimary && allAltOk && hasHrefDefault;
     addCheck(
       'canonical_hreflang',
       `Canonical + hreflang (${[defaultLocale, ...alternateLocales.map((l) => l.lang), 'x-default'].filter(Boolean).join('/')})`,
@@ -341,7 +359,7 @@ export async function collectSeoHealth(
       (!loc.ogLocale || ogLocale === loc.ogLocale) &&
       canonical === expectedCanonical;
     addCheck(
-      `home_${loc.lang}`,
+      loc.lang === 'en' ? 'home_alt_en' : `home_${loc.lang}`,
       `Локаль ${loc.lang.toUpperCase()} (${loc.path})`,
       ok ? 'ok' : res?.status === 200 ? 'warn' : 'fail',
       7,
@@ -439,11 +457,14 @@ export async function collectSeoHealth(
         'Счётчики аналитики не заданы в конфиге'
       );
     } else {
+      const gtmDeferred = deferredProviders.has('gtm');
+      const ga4Deferred = deferredProviders.has('ga4');
+      const clarityDeferred = deferredProviders.has('clarity');
       const [gtmRes, gtagRes] = await Promise.all([
-        expectGtm
+        expectGtm && !gtmDeferred
           ? fetchEndpoint(fetchImpl, `https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(config.gtmId)}`, reqOpts({ method: 'HEAD' }))
           : Promise.resolve(null),
-        expectGtag
+        expectGtag && !ga4Deferred
           ? fetchEndpoint(fetchImpl, `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(config.gaMeasurementId)}`, reqOpts({ method: 'HEAD' }))
           : Promise.resolve(null),
       ]);
@@ -453,20 +474,35 @@ export async function collectSeoHealth(
 
       if (expectGtm) {
         const hasGtm = homeHtml.includes(config.gtmId);
-        const hasDuplicateGtag = hasGtm && /googletagmanager\.com\/gtag\/js/i.test(homeHtml);
-        if (hasGtm && gtmRes?.status === 200 && !hasDuplicateGtag) {
-          found.push('GTM (HTTP 200)');
+        const hasGtmLoader = /googletagmanager\.com\/gtm\.js/i.test(homeHtml);
+        if (gtmDeferred) {
+          if (hasGtm && !hasGtmLoader) found.push('GTM (после согласия)');
+          else {
+            if (!hasGtm) problems.push('нет GTM');
+            if (hasGtmLoader) problems.push('ранний запуск gtm.js до согласия');
+          }
         } else {
-          if (!hasGtm) problems.push('нет GTM');
-          if (hasDuplicateGtag) problems.push('дубль gtag/js при активном GTM');
-          if (gtmRes && gtmRes.status !== 200) problems.push(`gtm.js HTTP ${gtmRes.status}`);
+          const hasDuplicateGtag = hasGtm && /googletagmanager\.com\/gtag\/js/i.test(homeHtml);
+          if (hasGtm && gtmRes?.status === 200 && !hasDuplicateGtag) {
+            found.push('GTM (HTTP 200)');
+          } else {
+            if (!hasGtm) problems.push('нет GTM');
+            if (hasDuplicateGtag) problems.push('дубль gtag/js при активном GTM');
+            if (gtmRes && gtmRes.status !== 200) problems.push(`gtm.js HTTP ${gtmRes.status}`);
+          }
         }
       }
 
       if (expectGtag) {
         const hasGtagId = homeHtml.includes(config.gaMeasurementId);
         const hasGtagScript = /googletagmanager\.com\/gtag\/js/i.test(homeHtml);
-        if (hasGtagId && hasGtagScript && gtagRes?.status === 200) {
+        if (ga4Deferred) {
+          if (hasGtagId && !hasGtagScript) found.push(`GA4 ${config.gaMeasurementId} (после согласия)`);
+          else {
+            if (!hasGtagId) problems.push(`нет ${config.gaMeasurementId}`);
+            if (hasGtagScript) problems.push('ранний запуск gtag/js до согласия');
+          }
+        } else if (hasGtagId && hasGtagScript && gtagRes?.status === 200) {
           found.push(`GA4 gtag (${config.gaMeasurementId}, HTTP 200)`);
         } else {
           if (!hasGtagId) problems.push(`нет ${config.gaMeasurementId}`);
@@ -481,8 +517,19 @@ export async function collectSeoHealth(
       }
 
       if (expectClarity) {
-        if (homeHtml.includes(config.clarityProjectId)) found.push('Clarity');
-        else problems.push('нет Clarity');
+        const hasClarityId = homeHtml.includes(config.clarityProjectId);
+        const hasClarityLoader = /clarity\.ms\/tag\//i.test(homeHtml);
+        if (clarityDeferred) {
+          if (hasClarityId && !hasClarityLoader) found.push('Clarity (после согласия)');
+          else {
+            if (!hasClarityId) problems.push('нет Clarity');
+            if (hasClarityLoader) problems.push('ранний запуск Clarity до согласия');
+          }
+        } else if (hasClarityId) {
+          found.push('Clarity');
+        } else {
+          problems.push('нет Clarity');
+        }
       }
 
       const analyticsOk = problems.length === 0;

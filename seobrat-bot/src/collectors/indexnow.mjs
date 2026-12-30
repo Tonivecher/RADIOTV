@@ -46,9 +46,71 @@ export function getIndexNowPayload(config) {
   };
 }
 
+const MAX_SITEMAP_BYTES = 1024 * 1024;
+const MAX_INDEXNOW_URLS = 500;
+
+function decodeXmlEntities(value) {
+  return String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+export function extractSitemapUrls(xmlText, expectedOrigin, maxUrls = MAX_INDEXNOW_URLS) {
+  if (typeof xmlText !== 'string' || !xmlText) return [];
+  const urls = [];
+  const locRe = /<loc>\s*([^<]+?)\s*<\/loc>/gi;
+  let match;
+  while ((match = locRe.exec(xmlText)) !== null) {
+    try {
+      const resolved = new URL(decodeXmlEntities(match[1].trim()), expectedOrigin);
+      if (resolved.protocol === 'https:' && resolved.origin === expectedOrigin) {
+        urls.push(resolved.href);
+        if (urls.length >= maxUrls) break;
+      }
+    } catch {
+      // skip invalid URLs
+    }
+  }
+  return [...new Set(urls)];
+}
+
+async function fetchSitemapUrls(fetchImpl, sitemapUrl, expectedOrigin) {
+  if (!sitemapUrl) return [];
+  let parsed;
+  try {
+    parsed = new URL(sitemapUrl);
+  } catch {
+    return [];
+  }
+  if (parsed.protocol !== 'https:' || parsed.origin !== expectedOrigin) return [];
+  try {
+    const res = await fetchImpl(parsed.href, {
+      redirect: 'error',
+      headers: { Accept: 'application/xml,text/xml,*/*' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return [];
+    const text = await res.text();
+    if (text.length > MAX_SITEMAP_BYTES) return [];
+    return extractSitemapUrls(text, expectedOrigin);
+  } catch {
+    return [];
+  }
+}
+
 export async function pingIndexNow(config, { fetchImpl = globalThis.fetch } = {}) {
   const payload = getIndexNowPayload(config);
   if (!payload) return { status: 'not_configured', reason: 'IndexNow не настроен' };
+  const expectedOrigin = `https://${payload.host}`;
+  if (config.indexNowSitemapUrl) {
+    const liveUrls = await fetchSitemapUrls(fetchImpl, config.indexNowSitemapUrl, expectedOrigin);
+    if (liveUrls.length > 0) {
+      payload.urlList = liveUrls;
+    }
+  }
   const results = await Promise.all(INDEXNOW_ENDPOINTS.map(async ({ name, url }) => {
     try {
       const res = await fetchImpl(url, {
