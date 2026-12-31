@@ -48,7 +48,7 @@ export async function collectYandexMetrika(
     return { status: 'not_configured', reason: 'Не задан YANDEX_METRIKA_ID' };
   }
 
-  const cacheKey = `ym:${config.yandexMetrikaId}:v2:${period}`;
+  const cacheKey = `ym:${config.yandexMetrikaId}:v3:${period}`;
   if (!force && db) {
     const cached = db.getCache(cacheKey);
     if (cached) return { ...cached.data, fromCache: true };
@@ -65,8 +65,8 @@ export async function collectYandexMetrika(
 
   const sourcesUrl =
     `https://api-metrika.yandex.net/stat/v1/data?ids=${id}` +
-    `&metrics=ym:s:visits,ym:s:users&dimensions=ym:s:lastsignTrafficSource` +
-    `&date1=${date1}&date2=${date2}&limit=6`;
+    `&metrics=ym:s:visits,ym:s:users,ym:s:bounceRate,ym:s:avgVisitDurationSeconds&dimensions=ym:s:lastsignTrafficSource` +
+    `&date1=${date1}&date2=${date2}&limit=8`;
 
   const devicesUrl =
     `https://api-metrika.yandex.net/stat/v1/data?ids=${id}` +
@@ -122,9 +122,12 @@ export async function collectYandexMetrika(
       avgDurationSec: finiteNumber(totals[4]),
     },
     sources: (Array.isArray(sourcesRes.data?.data) ? sourcesRes.data.data : []).map((row) => ({
+      id: String(row.dimensions?.[0]?.id || '').toLowerCase(),
       name: row.dimensions?.[0]?.name || 'Другое',
       visits: finiteNumber(row.metrics?.[0]),
       users: finiteNumber(row.metrics?.[1]),
+      bounceRate: finiteNumber(row.metrics?.[2], null),
+      avgDurationSec: finiteNumber(row.metrics?.[3], null),
     })),
     devices: (Array.isArray(devicesRes.data?.data) ? devicesRes.data.data : []).map((row) => ({
       name: row.dimensions?.[0]?.name || 'Другое',

@@ -286,7 +286,9 @@ function normalizeProject(raw, env, index) {
     productHealthPath: String(raw.productHealthPath || '/api/health').trim(),
     productAbStatsPath: String(raw.productAbStatsPath || '/api/internal/admin/ab-stats').trim(),
     productUsersPath: String(raw.productUsersPath || '/api/internal/admin/users').trim(),
+    productPaymentsPath: String(raw.productPaymentsPath || '/api/internal/admin/payments').trim(),
     notifyNewUsers: Boolean(raw.notifyNewUsers),
+    notifyNewPayments: Boolean(raw.notifyNewPayments),
 
     ga4PropertyId: resolveEnvField(raw, 'ga4PropertyId', 'ga4PropertyIdEnv', env, ''),
     gscSiteUrl,

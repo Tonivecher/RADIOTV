@@ -303,11 +303,26 @@ export function buildDirectCampaignKeyboard(campaign) {
   }
   rows.push(actions);
   rows.push([
+    inlineButton('🔎 Поисковые запросы', { callbackData: `direct:sq:${campaign.id}`, style: 'primary' }),
+  ]);
+  rows.push([
     inlineButton('🔄 Обновить', { callbackData: `direct:c:${campaign.id}`, style: 'success' }),
     inlineButton('← К кампаниям', { callbackData: 'direct:manage' }),
   ]);
   rows.push(buildNavFooterRow({ includeBack: false }));
   return { inline_keyboard: rows };
+}
+
+export function buildDirectSearchQueriesKeyboard(campaignId) {
+  return {
+    inline_keyboard: [
+      [
+        inlineButton('🔄 Обновить', { callbackData: `direct:sq:${campaignId}:refresh`, style: 'success' }),
+        inlineButton('← К кампании', { callbackData: `direct:c:${campaignId}` }),
+      ],
+      buildNavFooterRow({ includeBack: false }),
+    ],
+  };
 }
 
 const WEEKLY_BUDGET_PRESETS = [1000, 1500, 2500, 5000, 10000];

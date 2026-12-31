@@ -189,9 +189,23 @@ function buildRecommendations({ project, seo, radio, product, direct, ga4, metri
   }
 
   if (metrika?.status === 'ok' && metrika.summary.bounceRate > 45) {
-    tips.push(
-      `Отказы в Метрике ${formatPercent(metrika.summary.bounceRate, true)} — стоит посмотреть записи сессий в Clarity.`
-    );
+    const sources = Array.isArray(metrika.sources) ? metrika.sources : [];
+    const adSrc = sources.find((s) => s.id === 'ad' || /\b(ad traffic|реклам)/i.test(s.name || ''));
+    const directSrc = sources.find((s) => s.id === 'direct' || /\b(direct traffic|прям)/i.test(s.name || ''));
+    if (adSrc && adSrc.visits >= 5 && adSrc.bounceRate !== null && adSrc.bounceRate <= 35 &&
+        directSrc && directSrc.bounceRate !== null && directSrc.bounceRate > 45) {
+      tips.push(
+        `Общие отказы в Метрике ${formatPercent(metrika.summary.bounceRate, true)} завышены прямыми заходами (Direct: ${formatPercent(directSrc.bounceRate, true)}), с рекламы всё ровно (Ad: ${formatPercent(adSrc.bounceRate, true)}).`
+      );
+    } else if (adSrc && adSrc.visits >= 5 && adSrc.bounceRate !== null && adSrc.bounceRate > 45) {
+      tips.push(
+        `Высокие отказы с рекламы в Метрике (${formatPercent(adSrc.bounceRate, true)}) — проверь посадочные и записи Clarity.`
+      );
+    } else {
+      tips.push(
+        `Отказы в Метрике ${formatPercent(metrika.summary.bounceRate, true)} — стоит посмотреть записи сессий в Clarity.`
+      );
+    }
   }
 
   if (clarity?.status === 'ok') {
@@ -697,7 +711,10 @@ export function renderTrafficOverview({ project = null, period = '7d', tone = 'l
         lines.push(
           `• Источники Метрики: ${metrika.sources
             .slice(0, 4)
-            .map((s) => `${escapeHtml(s.name)} (${formatNumber(s.visits)})`)
+            .map((s) => {
+              const br = s.bounceRate !== null && s.bounceRate !== undefined ? `, отк. ${formatPercent(s.bounceRate, true)}` : '';
+              return `${escapeHtml(s.name)} (${formatNumber(s.visits)}${br})`;
+            })
             .join(', ')}`
         );
       }
@@ -831,7 +848,13 @@ export function renderMetrikaReport({ project = null, period = '7d', metrika }) 
     lines.push('');
     lines.push('<b>Источники трафика:</b>');
     for (const src of metrika.sources) {
-      lines.push(`• ${escapeHtml(src.name)}: <b>${formatNumber(src.visits)}</b> визитов (${formatNumber(src.users)} юзеров)`);
+      const brPart = src.bounceRate !== null && src.bounceRate !== undefined
+        ? ` · отказы <b>${formatPercent(src.bounceRate, true)}</b>`
+        : '';
+      const durPart = src.avgDurationSec !== null && src.avgDurationSec !== undefined
+        ? ` · ${formatDuration(src.avgDurationSec)}`
+        : '';
+      lines.push(`• ${escapeHtml(src.name)}: <b>${formatNumber(src.visits)}</b> визитов (${formatNumber(src.users)} юзеров)${brPart}${durPart}`);
     }
   }
 
@@ -1212,7 +1235,7 @@ export function renderSettingsReport({ project = null, settings, tone = 'live' }
     ...(project ? [`• Активный проект: <b>${escapeHtml(project.name)}</b> (<code>${escapeHtml(projectHost(project))}</code>)`] : []),
     `• Утренний дайджест: <b>${settings.digest_enabled ? `Включён (${hour}:${min} МСК)` : 'Выключен'}</b>`,
     `• Итоги недели (Пн 10:00 МСК): <b>${settings.weekly_enabled ? 'Включены' : 'Выключены'}</b>`,
-    `• 24/7 Watchdog-алерты: <b>${settings.alerts_enabled ? 'Включены' : 'Выключены'}</b>${project?.notifyNewUsers ? ' (включая новых пользователей)' : ''}`,
+    `• 24/7 Watchdog-алерты: <b>${settings.alerts_enabled ? 'Включены' : 'Выключены'}</b>${project?.notifyNewUsers || project?.notifyNewPayments ? ` (${[project.notifyNewUsers ? 'юзеры' : null, project.notifyNewPayments ? 'оплаты/ноты' : null].filter(Boolean).join(', ')})` : ''}`,
     `• Тон отчётов: <b>${toneLabel}</b>`,
     '',
     `<blockquote>${
@@ -1546,6 +1569,97 @@ export function renderNewUsersBatchAlert({ project = null, users = [] }) {
     '',
     ...preview,
   ].join('\n');
+}
+
+function formatActorLabel(item) {
+  if (item.username) return `@${escapeHtml(item.username)}`;
+  if (item.firstName) return escapeHtml(item.firstName);
+  if (item.emailMasked) return `<code>${escapeHtml(item.emailMasked)}</code>`;
+  return `user #${formatNumber(item.userId)}`;
+}
+
+export function renderNewPaymentAlert({ project = null, payment }) {
+  const bonusPart = payment.bonusRub > 0 ? ` (+${formatNumber(payment.bonusRub)} ₽ бонус)` : '';
+  const abPart = payment.abVariant ? ` · A/B <code>${escapeHtml(payment.abVariant)}</code>` : '';
+  const methodPart = payment.methodName ? ` (${escapeHtml(payment.methodName)})` : '';
+  return [
+    `<b>💳 Новая оплата · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime(payment.paidAtMs)} МСК</i>`,
+    '',
+    `• Сумма: <b>+${formatNumber(payment.amountRub)} ₽</b>${bonusPart}`,
+    `• Провайдер: <code>${escapeHtml(payment.provider)}</code>${methodPart}${abPart}`,
+    `• Пользователь: ${formatActorLabel(payment)} (<code>user #${formatNumber(payment.userId)}</code> · платёж #${formatNumber(payment.id)})`,
+  ].join('\n');
+}
+
+export function renderNewPaymentsBatchAlert({ project = null, payments = [] }) {
+  const totalRub = payments.reduce((sum, p) => sum + finiteNumber(p.amountRub), 0);
+  const preview = payments.slice(-5).map((p) =>
+    `• <b>+${formatNumber(p.amountRub)} ₽</b> via <code>${escapeHtml(p.provider)}</code> — ${formatActorLabel(p)}`
+  );
+  return [
+    `<b>💳 Новые оплаты (${formatNumber(payments.length)} на ${formatNumber(totalRub)} ₽) · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime()} МСК</i>`,
+    '',
+    ...preview,
+  ].join('\n');
+}
+
+export function renderNewSheetUnlockAlert({ project = null, unlock }) {
+  const instPart = unlock.instrument ? ` · инструмент: <code>${escapeHtml(unlock.instrument)}</code>` : '';
+  return [
+    `<b>🎼 Разблокировка нот · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime(unlock.createdAtMs)} МСК</i>`,
+    '',
+    `• Тариф: <code>${escapeHtml(unlock.feature)}</code> · <b>${formatNumber(unlock.priceRub)} ₽</b>${instPart}`,
+    `• Пользователь: ${formatActorLabel(unlock)} (<code>user #${formatNumber(unlock.userId)}</code> · #${formatNumber(unlock.id)})`,
+  ].join('\n');
+}
+
+export function renderNewSheetUnlocksBatchAlert({ project = null, unlocks = [] }) {
+  const totalRub = unlocks.reduce((sum, u) => sum + finiteNumber(u.priceRub), 0);
+  const preview = unlocks.slice(-5).map((u) =>
+    `• <code>${escapeHtml(u.feature)}</code> · <b>${formatNumber(u.priceRub)} ₽</b> — ${formatActorLabel(u)}`
+  );
+  return [
+    `<b>🎼 Новые разблокировки нот (${formatNumber(unlocks.length)} на ${formatNumber(totalRub)} ₽) · ${escapeHtml(projectTitle(project))}</b>`,
+    `<i>${formatMskTime()} МСК</i>`,
+    '',
+    ...preview,
+  ].join('\n');
+}
+
+export function renderDirectSearchQueriesReport({ project = null, campaignId, period = '7d', data }) {
+  const periodLabel = PERIOD_LABELS[period] || 'за 7 дней';
+  const lines = [
+    `<b>🔎 Поисковые запросы · #${escapeHtml(campaignId)} (${periodLabel})</b>`,
+    `<i>${escapeHtml(projectTitle(project))} · ${formatMskTime()} МСК${data?.fromCache ? ' · кэш 10м' : ''}</i>`,
+    '',
+  ];
+  if (!data || data.status === 'not_configured' || data.status === 'error') {
+    lines.push(formatSourceUnavailable('Отчёт поисковых запросов', data));
+    return lines.join('\n');
+  }
+  if (data.status === 'pending') {
+    lines.push(`⏳ ${escapeHtml(data.reason || 'Отчёт ещё готовится в Яндексе.')}`);
+    return lines.join('\n');
+  }
+  const t = data.totals || {};
+  lines.push(
+    `Всего фраз: <b>${formatNumber(data.totalQueries)}</b> · показы <b>${formatNumber(t.impressions)}</b> · клики <b>${formatNumber(t.clicks)}</b> · расход <b>${formatDecimal(t.cost, 2)} ₽</b> · конв. <b>${formatNumber(t.conversions)}</b>`
+  );
+  lines.push('');
+  if (!data.queries?.length) {
+    lines.push('Пока нет поисковых запросов с показами за выбранный период.');
+    return lines.join('\n');
+  }
+  for (const q of data.queries.slice(0, 15)) {
+    const br = q.bounceRate !== null && q.bounceRate !== undefined ? ` · отк. ${formatPercent(q.bounceRate, true)}` : '';
+    lines.push(
+      `• <b>${escapeHtml(q.query.slice(0, 90))}</b>\n   ${formatNumber(q.impressions)} пок. · ${formatNumber(q.clicks)} кл. · ${formatDecimal(q.cost, 2)} ₽${q.conversions > 0 ? ` · конв. ${formatNumber(q.conversions)}` : ''}${br}`
+    );
+  }
+  return lines.join('\n');
 }
 
 export function renderDirectManageReport({ project = null, direct }) {

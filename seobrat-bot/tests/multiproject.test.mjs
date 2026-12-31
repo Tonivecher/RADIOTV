@@ -13,16 +13,26 @@ import { SeoBratBot } from '../src/bot.mjs';
 import { BotScheduler } from '../src/scheduler.mjs';
 import { collectSeoHealth } from '../src/collectors/seoHealth.mjs';
 import { collectGa4Report, getGoogleAccessToken } from '../src/collectors/google.mjs';
-import { collectProductStats, collectProductUsers, computeSrmCheck } from '../src/collectors/product.mjs';
+import {
+  collectProductStats,
+  collectProductUsers,
+  collectProductPayments,
+  collectProductSheetUnlocks,
+  computeSrmCheck,
+} from '../src/collectors/product.mjs';
 import {
   collectYandexDirect,
+  collectDirectSearchQueries,
   parseDirectReportTsv,
+  parseDirectSearchQueryTsv,
   setDirectCampaignAction,
   updateDirectCampaignWeeklyBudget,
 } from '../src/collectors/direct.mjs';
-import { TelegramApi } from '../src/telegram.mjs';
+import { collectYandexMetrika } from '../src/collectors/yandex.mjs';
+import { pollTelegram } from '../src/polling.mjs';
+import { TelegramApi, TelegramError } from '../src/telegram.mjs';
 import { extractSitemapUrls, pingIndexNow } from '../src/collectors/indexnow.mjs';
-import { renderIndexNowReport } from '../src/reports.mjs';
+import { renderIndexNowReport, renderMetrikaReport, renderDirectSearchQueriesReport } from '../src/reports.mjs';
 import { buildExternalLinks, buildSummaryKeyboard, MENU_LABELS } from '../src/keyboards.mjs';
 
 globalThis.fetch = () => { throw new Error('Tests require an injected fetch'); };
@@ -939,5 +949,187 @@ test('Direct campaign control validates owner, uses one-shot nonce confirmation,
     },
   });
   await assert.rejects(tg.getUpdates(), (err) => err.kind === 'network' && err.causeCode === 'ECONNRESET' && !err.message.includes('secret-tok'));
+  db.close();
+});
+
+test('Direct moderate falls back to ads.moderate on DRAFT ads and search queries report parses & caches TSV', async () => {
+  const calls = [];
+  const modRes = await setDirectCampaignAction(
+    { yandexDirectLogin: 'acct', yandexDirectToken: 'tok' },
+    718113322,
+    'moderate',
+    {
+      fetchImpl: async (url, opts) => {
+        const body = JSON.parse(opts.body);
+        calls.push({ url, method: body.method, body });
+        if (url.endsWith('/ads') && body.method === 'get') {
+          return Response.json({
+            result: {
+              Ads: [
+                { Id: 101, Status: 'DRAFT', State: 'OFF' },
+                { Id: 102, Status: 'DRAFT', State: 'OFF' },
+                { Id: 103, Status: 'ACCEPTED', State: 'ON' },
+              ],
+            },
+          });
+        }
+        if (url.endsWith('/ads') && body.method === 'moderate') {
+          return Response.json({
+            result: { ModerateResults: [{ Id: 101 }, { Id: 102 }] },
+          });
+        }
+        return Response.json({ result: { ModerateResults: [{ Id: 718113322 }] } });
+      },
+    }
+  );
+  assert.equal(modRes.ok, true);
+  assert.equal(modRes.moderatedAds, 2);
+  assert.deepEqual(calls[1].body.params.SelectionCriteria.Ids, [101, 102]);
+
+  const sqTsv = 'Query\tImpressions\tClicks\tCtr\tAvgCpc\tCost\tConversions\tBounceRate\n' +
+    'убрать голос онлайн\t20\t3\t15.0\t20.0\t60.00\t0\t12.5\n' +
+    'разделить трек на стемы\t50\t8\t16.0\t19.8\t158.40\t1\t25.0\n';
+  assert.equal(parseDirectSearchQueryTsv(sqTsv).length, 2);
+  const db = new BotDatabase(':memory:');
+  const sq = await collectDirectSearchQueries(
+    { yandexDirectLogin: 'acct', yandexDirectToken: 'tok' },
+    718048995,
+    '7d',
+    {
+      db,
+      fetchImpl: async () => new Response(sqTsv, { status: 200 }),
+    }
+  );
+  assert.equal(sq.status, 'ok');
+  assert.equal(sq.queries[0].query, 'разделить трек на стемы');
+  assert.equal(sq.totals.cost, 218.4);
+  const sqCached = await collectDirectSearchQueries(
+    { yandexDirectLogin: 'acct', yandexDirectToken: 'tok' },
+    718048995,
+    '7d',
+    { db, fetchImpl: async () => { throw new Error('should use cache'); } }
+  );
+  assert.equal(sqCached.fromCache, true);
+  const sqHtml = renderDirectSearchQueriesReport({ project: { name: 'App' }, campaignId: 718048995, period: '7d', data: sq });
+  assert.match(sqHtml, /разделить трек на стемы/);
+  assert.match(sqHtml, /158\.40 ₽/);
+  db.close();
+});
+
+test('payment and sheet-unlock alerts baseline silently and alert owners; Metrika splits Ad vs Direct bounce; polling quiets transient drops', async (t) => {
+  const dir = temp(t);
+  const dbPath = join(dir, 'events.db');
+  const pdb = new DatabaseSync(dbPath);
+  pdb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, telegram_id INTEGER, username TEXT, first_name TEXT, email TEXT);
+    CREATE TABLE platega_payments (id INTEGER PRIMARY KEY, user_id INTEGER, provider_mode TEXT, amount_kopeks INTEGER, is_paid INTEGER, paid_at REAL, created_at REAL);
+    CREATE TABLE sheet_unlocks (id INTEGER PRIMARY KEY, user_id INTEGER, feature TEXT, instrument TEXT, price_kopeks INTEGER, created_at REAL);
+    INSERT INTO users VALUES (18, 90018, 'musician', 'Ivan', 'ivan@example.invalid');
+    INSERT INTO platega_payments VALUES (7, 18, 'rollypay', 11000, 1, 1798666884, 1798666840), (8, 18, 'mock', 99000, 1, 1798666884, 1798666840);
+    INSERT INTO sheet_unlocks VALUES (2, 18, 'all_inclusive', 'piano', 119000, 1798675320);
+  `);
+  pdb.close();
+
+  const payRes = await collectProductPayments(
+    { productApiBase: 'http://127.0.0.1:8710', productInternalSecret: 'sec', productDbPath: dbPath },
+    {
+      fetchImpl: async () => Response.json({
+        items: [
+          { id: 7, user_id: 18, provider_mode: 'rollypay', amount_kopeks: 11000, bonus_kopeks: 0, is_paid: true, user_username: 'musician', user_email: 'ivan@example.invalid', paid_at: 1798666884 },
+          { id: 8, user_id: 18, provider_mode: 'mock', amount_kopeks: 99000, is_paid: true, paid_at: 1798666884 },
+        ],
+      }),
+    }
+  );
+  assert.equal(payRes.payments.length, 1);
+  assert.equal(payRes.payments[0].amountRub, 110);
+  assert.equal(payRes.payments[0].emailMasked, 'iv***@example.invalid');
+
+  const unlockRes = collectProductSheetUnlocks({ productDbPath: dbPath });
+  assert.equal(unlockRes.unlocks.length, 1);
+  assert.equal(unlockRes.unlocks[0].priceRub, 1190);
+
+  const cfgPath = join(dir, 'projects.json');
+  writeFileSync(cfgPath, JSON.stringify({
+    projects: [{
+      id: 'studio', name: 'Studio', siteUrl: 'https://app.example.invalid',
+      productApiBase: 'http://127.0.0.1:8710', productDbPath: dbPath, notifyNewPayments: true,
+    }],
+  }));
+  const config = loadConfig({ OWNER_IDS: '100001', PROJECTS_CONFIG_PATH: cfgPath }, { loadEnvFile: false });
+  const db = new BotDatabase(':memory:');
+  const sent = [];
+  let pays = payRes.payments;
+  let unlocks = unlockRes.unlocks;
+  const scheduler = new BotScheduler({
+    config, db,
+    api: { async sendMessage(chatId, text) { sent.push({ chatId, text }); } },
+    sendDigestForChat: async () => true,
+    collectors: {
+      collectProductPayments: async () => ({ status: 'ok', payments: pays }),
+      collectProductSheetUnlocks: async () => ({ status: 'ok', unlocks }),
+    },
+  });
+  assert.equal((await scheduler.checkNewUsers()).length, 0);
+  assert.equal(sent.length, 0);
+  pays = [...pays, { id: 9, userId: 18, username: 'musician', provider: 'platega', amountRub: 590, bonusRub: 0, paidAtMs: 1798676000000 }];
+  unlocks = [...unlocks, { id: 3, userId: 18, username: 'musician', feature: 'pdf_only', instrument: 'sax', priceRub: 390, createdAtMs: 1798676100000 }];
+  const sentEv = await scheduler.checkNewUsers();
+  assert.equal(sentEv.length, 2);
+  assert.match(sent[0].text, /\+590 ₽/);
+  assert.match(sent[1].text, /pdf_only/);
+  assert.match(sent[1].text, /390 ₽/);
+
+  // Metrika source bounce rates split Ad vs Direct cleanly
+  const ym = await collectYandexMetrika(
+    { yandexOauthToken: 'tok', yandexMetrikaId: '115846263' },
+    '7d',
+    {
+      fetchImpl: async (url) => {
+        if (url.includes('lastsignTrafficSource')) {
+          return Response.json({
+            data: [
+              { dimensions: [{ id: 'direct', name: 'Direct traffic' }], metrics: [166, 139, 54, 261] },
+              { dimensions: [{ id: 'ad', name: 'Ad traffic' }], metrics: [26, 15, 23, 121] },
+            ],
+          });
+        }
+        if (url.includes('/goals')) return Response.json({ goals: [] });
+        if (url.includes('deviceCategory')) return Response.json({ data: [] });
+        return Response.json({ totals: [192, 154, 48.3, 3.7, 258] });
+      },
+    }
+  );
+  assert.equal(ym.sources[1].id, 'ad');
+  assert.equal(ym.sources[1].bounceRate, 23);
+  const ymHtml = renderMetrikaReport({ project: { name: 'App' }, period: '7d', metrika: ym });
+  assert.match(ymHtml, /отказы <b>23%<\/b>/);
+
+  // Polling quiets transient drops 1 & 2, logs streak=3, then logs recovery
+  const warns = [];
+  const logs = [];
+  let n = 0;
+  const stop = new AbortController();
+  const botStub = { getUpdateChatId: () => null, prepareUpdate: (u) => u, handleUpdate: async () => {} };
+  await pollTelegram({
+    botId: 42,
+    bot: botStub,
+    db,
+    signal: stop.signal,
+    wait: async () => {},
+    logger: { warn: (m) => warns.push(m), log: (m) => logs.push(m) },
+    api: {
+      async getUpdates() {
+        n += 1;
+        if (n <= 3) throw new TelegramError('network', 0, 0, 'ETIMEDOUT');
+        stop.abort();
+        return [];
+      },
+    },
+  });
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /streak=3/);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /recovered after 3/);
   db.close();
 });

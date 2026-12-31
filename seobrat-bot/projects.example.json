@@ -52,6 +52,7 @@
       "productDbPath": "/opt/app/data/app.db",
       "productInternalSecretEnv": "APP_INTERNAL_API_SECRET",
       "notifyNewUsers": true,
+      "notifyNewPayments": true,
       "ga4PropertyId": "100000002",
       "gaMeasurementId": "G-EXAMPLE002",
       "gtmId": "GTM-EXAMPLE2",

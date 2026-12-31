@@ -1,12 +1,21 @@
 import { collectSeoHealth } from './collectors/seoHealth.mjs';
 import { collectRadioStats } from './collectors/radio.mjs';
-import { collectProductStats, collectProductUsers } from './collectors/product.mjs';
+import {
+  collectProductStats,
+  collectProductUsers,
+  collectProductPayments,
+  collectProductSheetUnlocks,
+} from './collectors/product.mjs';
 import { collectYandexDirect } from './collectors/direct.mjs';
 import {
   renderWatchdogAlert,
   renderWatchdogRecovery,
   renderNewUserAlert,
   renderNewUsersBatchAlert,
+  renderNewPaymentAlert,
+  renderNewPaymentsBatchAlert,
+  renderNewSheetUnlockAlert,
+  renderNewSheetUnlocksBatchAlert,
 } from './reports.mjs';
 import { buildWatchdogAlertKeyboard, buildNewUserAlertKeyboard } from './keyboards.mjs';
 import { collectSafely } from './reliability.mjs';
@@ -93,6 +102,8 @@ export class BotScheduler {
       collectRadioStats: collectors.collectRadioStats || collectRadioStats,
       collectProductStats: collectors.collectProductStats || collectProductStats,
       collectProductUsers: collectors.collectProductUsers || collectProductUsers,
+      collectProductPayments: collectors.collectProductPayments || collectProductPayments,
+      collectProductSheetUnlocks: collectors.collectProductSheetUnlocks || collectProductSheetUnlocks,
       collectYandexDirect: collectors.collectYandexDirect || collectYandexDirect,
     };
     this.logger = logger;
@@ -120,8 +131,8 @@ export class BotScheduler {
     }
     if (!this.userWatchTimer) {
       const projects = Array.isArray(this.config.projects) ? this.config.projects : [this.config];
-      if (projects.some((p) => p.hasProduct && p.notifyNewUsers)) {
-        const usersTick = () => this.checkNewUsers().catch(() => this.logger.warn?.('[scheduler] New-user check failed'));
+      if (projects.some((p) => p.hasProduct && (p.notifyNewUsers || p.notifyNewPayments))) {
+        const usersTick = () => this.checkNewUsers().catch(() => this.logger.warn?.('[scheduler] Product event check failed'));
         this.userWatchTimer = setInterval(usersTick, 60_000);
         usersTick();
       }
@@ -335,71 +346,112 @@ export class BotScheduler {
     return this.userWatchTask;
   }
 
-  async _checkNewUsers() {
-    const projects = Array.isArray(this.config.projects) && this.config.projects.length > 0
-      ? this.config.projects
-      : [this.config];
-    const sentUsers = [];
+  async _deliverProductEventBatch({ project, items, stateKey, singleRenderer, batchRenderer, kindLabel }) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const maxId = Math.max(...items.map((x) => Number(x.id) || 0));
+    if (maxId <= 0) return [];
 
-    for (const project of projects) {
-      if (this.stopping || !project.hasProduct || !project.notifyNewUsers) continue;
-      const res = await collectSafely(this.collectors.collectProductUsers, project);
-      if (res.status !== 'ok' || !Array.isArray(res.users)) continue;
-      if (res.users.length === 0) continue;
+    const rawCursor = this.db.getState(stateKey);
+    if (rawCursor === null) {
+      this.db.setState(stateKey, maxId);
+      return [];
+    }
 
-      const maxId = Math.max(...res.users.map((u) => Number(u.id) || 0));
-      if (maxId <= 0) continue;
+    const cursor = Number(rawCursor);
+    const fresh = items.filter((x) => x.id > (Number.isFinite(cursor) ? cursor : 0));
+    if (fresh.length === 0) return [];
 
-      const stateKey = `product_last_user_id:${project.id}`;
-      const rawCursor = this.db.getState(stateKey);
-      if (rawCursor === null) {
-        // First run: baseline cursor without spamming historical users.
-        this.db.setState(stateKey, maxId);
-        continue;
-      }
+    const recipients = this.config.ownerIds.filter((id) => this.db.getSettings(id).alerts_enabled);
+    if (recipients.length === 0) {
+      this.db.setState(stateKey, maxId);
+      return [];
+    }
 
-      const cursor = Number(rawCursor);
-      const fresh = res.users.filter((u) => u.id > (Number.isFinite(cursor) ? cursor : 0));
-      if (fresh.length === 0) continue;
-
-      const recipients = this.config.ownerIds.filter((id) => this.db.getSettings(id).alerts_enabled);
-      if (recipients.length === 0) {
-        this.db.setState(stateKey, maxId);
-        continue;
-      }
-
-      const kb = buildNewUserAlertKeyboard(project);
-      let deliveredAny = false;
-      if (fresh.length <= 5) {
-        for (const user of fresh) {
-          const text = renderNewUserAlert({ project, user });
-          for (const chatId of recipients) {
-            if (this.stopping || !this._hasAccess(chatId)) continue;
-            try {
-              await this.api.sendMessage(chatId, text, { reply_markup: kb });
-              deliveredAny = true;
-            } catch {
-              this.logger.warn?.('[users] New-user notification failed');
-            }
-          }
-        }
-      } else {
-        const text = renderNewUsersBatchAlert({ project, users: fresh });
+    const kb = buildNewUserAlertKeyboard(project);
+    let deliveredAny = false;
+    if (fresh.length <= 5) {
+      for (const item of fresh) {
+        const text = singleRenderer(project, item);
         for (const chatId of recipients) {
           if (this.stopping || !this._hasAccess(chatId)) continue;
           try {
             await this.api.sendMessage(chatId, text, { reply_markup: kb });
             deliveredAny = true;
           } catch {
-            this.logger.warn?.('[users] New-user batch notification failed');
+            this.logger.warn?.(`[events] ${kindLabel} notification failed`);
           }
         }
       }
-      if (deliveredAny) {
-        this.db.setState(stateKey, maxId);
-        sentUsers.push(...fresh.map((u) => ({ projectId: project.id, userId: u.id })));
+    } else {
+      const text = batchRenderer(project, fresh);
+      for (const chatId of recipients) {
+        if (this.stopping || !this._hasAccess(chatId)) continue;
+        try {
+          await this.api.sendMessage(chatId, text, { reply_markup: kb });
+          deliveredAny = true;
+        } catch {
+          this.logger.warn?.(`[events] ${kindLabel} batch notification failed`);
+        }
       }
     }
-    return sentUsers;
+
+    if (!deliveredAny) return [];
+    this.db.setState(stateKey, maxId);
+    return fresh;
+  }
+
+  async _checkNewUsers() {
+    const projects = Array.isArray(this.config.projects) && this.config.projects.length > 0
+      ? this.config.projects
+      : [this.config];
+    const sentEvents = [];
+
+    for (const project of projects) {
+      if (this.stopping || !project.hasProduct) continue;
+
+      if (project.notifyNewUsers) {
+        const res = await collectSafely(this.collectors.collectProductUsers, project);
+        if (res.status === 'ok' && Array.isArray(res.users)) {
+          const fresh = await this._deliverProductEventBatch({
+            project,
+            items: res.users,
+            stateKey: `product_last_user_id:${project.id}`,
+            singleRenderer: (p, user) => renderNewUserAlert({ project: p, user }),
+            batchRenderer: (p, users) => renderNewUsersBatchAlert({ project: p, users }),
+            kindLabel: 'new-user',
+          });
+          sentEvents.push(...fresh.map((u) => ({ projectId: project.id, userId: u.id, type: 'user' })));
+        }
+      }
+
+      if (project.notifyNewPayments && !this.stopping) {
+        const payRes = await collectSafely(this.collectors.collectProductPayments, project);
+        if (payRes.status === 'ok' && Array.isArray(payRes.payments)) {
+          const fresh = await this._deliverProductEventBatch({
+            project,
+            items: payRes.payments,
+            stateKey: `product_last_payment_id:${project.id}`,
+            singleRenderer: (p, payment) => renderNewPaymentAlert({ project: p, payment }),
+            batchRenderer: (p, payments) => renderNewPaymentsBatchAlert({ project: p, payments }),
+            kindLabel: 'payment',
+          });
+          sentEvents.push(...fresh.map((x) => ({ projectId: project.id, paymentId: x.id, type: 'payment' })));
+        }
+
+        const unlockRes = await collectSafely(this.collectors.collectProductSheetUnlocks, project);
+        if (unlockRes.status === 'ok' && Array.isArray(unlockRes.unlocks)) {
+          const fresh = await this._deliverProductEventBatch({
+            project,
+            items: unlockRes.unlocks,
+            stateKey: `product_last_sheet_unlock_id:${project.id}`,
+            singleRenderer: (p, unlock) => renderNewSheetUnlockAlert({ project: p, unlock }),
+            batchRenderer: (p, unlocks) => renderNewSheetUnlocksBatchAlert({ project: p, unlocks }),
+            kindLabel: 'sheet-unlock',
+          });
+          sentEvents.push(...fresh.map((x) => ({ projectId: project.id, unlockId: x.id, type: 'sheet_unlock' })));
+        }
+      }
+    }
+    return sentEvents;
   }
 }

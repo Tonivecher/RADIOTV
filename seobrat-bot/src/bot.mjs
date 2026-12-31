@@ -18,6 +18,7 @@ import {
   buildDirectCampaignKeyboard,
   buildDirectBudgetKeyboard,
   buildDirectConfirmKeyboard,
+  buildDirectSearchQueriesKeyboard,
 } from './keyboards.mjs';
 import {
   renderWelcome,
@@ -35,6 +36,7 @@ import {
   renderDirectReport,
   renderDirectManageReport,
   renderDirectCampaignReport,
+  renderDirectSearchQueriesReport,
   renderSeoOverviewReport,
   renderSeoAuditReport,
   renderGscReport,
@@ -60,6 +62,7 @@ import {
 } from './collectors/yandex.mjs';
 import {
   collectYandexDirect,
+  collectDirectSearchQueries,
   setDirectCampaignAction,
   updateDirectCampaignWeeklyBudget,
 } from './collectors/direct.mjs';
@@ -94,6 +97,7 @@ export class SeoBratBot {
       collectYandexMetrika,
       collectYandexWebmaster,
       collectYandexDirect,
+      collectDirectSearchQueries,
       setDirectCampaignAction,
       updateDirectCampaignWeeklyBudget,
       collectClarity,
@@ -526,20 +530,24 @@ export class SeoBratBot {
         : await this.collectors.setDirectCampaignAction(targetProject, pending.campaignId, pending.action);
 
       this.db.deleteCacheByPrefix('ydirect:');
+      const safeErr = result.ok
+        ? ''
+        : ` err="${String((result.errors || []).join('; ')).replace(/[\r\n"]/g, ' ').slice(0, 120)}"`;
       this.logger.log?.(
         `[direct-admin] actor=${chatId} project=${targetProject.id} campaign=${pending.campaignId} ` +
-        `action=${pending.type === 'budget' ? `budget:${pending.amount}` : pending.action} ok=${Boolean(result.ok)}`
+        `action=${pending.type === 'budget' ? `budget:${pending.amount}` : pending.action} ok=${Boolean(result.ok)}${safeErr}`
       );
 
       if (result.ok) {
         const refreshed = await this.collectors.collectYandexDirect(targetProject, '7d', { db: this.db, force: true });
         const updatedCamp = refreshed.campaigns?.find((c) => c.id === pending.campaignId);
+        const modNote = result.moderatedAds ? ` (отправлено объявлений: ${result.moderatedAds})` : '';
         const warnLine = result.warnings?.length
           ? `\nПредупреждения: <i>${escapeHtml(result.warnings.join('; '))}</i>`
           : '';
         const body = updatedCamp
-          ? `✅ <b>Выполнено</b>${warnLine}\n\n${renderDirectCampaignReport({ project: targetProject, campaign: updatedCamp, account: refreshed.account })}`
-          : `✅ <b>Выполнено</b> для кампании <code>#${pending.campaignId}</code>.${warnLine}`;
+          ? `✅ <b>Выполнено${escapeHtml(modNote)}</b>${warnLine}\n\n${renderDirectCampaignReport({ project: targetProject, campaign: updatedCamp, account: refreshed.account })}`
+          : `✅ <b>Выполнено${escapeHtml(modNote)}</b> для кампании <code>#${pending.campaignId}</code>.${warnLine}`;
         await this.api.editMessageText(msg.chat.id, msg.message_id, body, {
           reply_markup: updatedCamp
             ? buildDirectCampaignKeyboard(updatedCamp)
@@ -711,7 +719,7 @@ export class SeoBratBot {
     }
 
     // 3b. Yandex Direct campaign management (owner-only)
-    if (route === 'direct:manage' || route.startsWith('direct:c:')) {
+    if (route === 'direct:manage' || route.startsWith('direct:c:') || route.startsWith('direct:sq:')) {
       if (!this.isOwner(chatId)) {
         return {
           html: '<b>Доступ ограничен</b>\nУправлять кампаниями может только владелец.',
@@ -719,6 +727,19 @@ export class SeoBratBot {
         };
       }
       const directProject = project.hasDirect ? project : (projects.find((p) => p.hasDirect) || project);
+      if (route.startsWith('direct:sq:')) {
+        const parts = route.split(':');
+        const campaignId = Number(parts[2]);
+        const sqRefresh = forceRefresh || parts[3] === 'refresh';
+        const data = await this.collectors.collectDirectSearchQueries(directProject, campaignId, '7d', {
+          db: this.db,
+          force: sqRefresh,
+        });
+        return {
+          html: renderDirectSearchQueriesReport({ project: directProject, campaignId, period: '7d', data }),
+          replyMarkup: buildDirectSearchQueriesKeyboard(campaignId),
+        };
+      }
       const direct = await this.collectors.collectYandexDirect(directProject, '7d', {
         db: this.db,
         force: forceRefresh,
@@ -1130,6 +1151,19 @@ export class SeoBratBot {
 
     if (data.startsWith('dm:')) {
       await this.handleDirectControl(callbackQuery, chatId, data, msg);
+      return;
+    }
+
+    if (data.startsWith('direct:sq:')) {
+      const sqRefresh = data.endsWith(':refresh');
+      const sqRoute = sqRefresh ? data.slice(0, -':refresh'.length) : data;
+      await this.api.answerCallbackQuery(callbackQuery.id, {
+        text: sqRefresh ? 'Обновляю поисковые запросы…' : 'Загружаю поисковые запросы…',
+      });
+      await this._renderCallbackRoute(chatId, msg, sqRoute, {
+        push: !sqRefresh,
+        forceRefresh: sqRefresh,
+      });
       return;
     }
 

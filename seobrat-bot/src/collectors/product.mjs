@@ -389,3 +389,140 @@ export async function collectProductUsers(config, { fetchImpl = globalThis.fetch
   }
   return readProductUsersFromDb(config.productDbPath);
 }
+
+function maskEmail(raw) {
+  const val = String(raw || '').trim();
+  const at = val.indexOf('@');
+  if (at <= 0 || at === val.length - 1) return '';
+  const local = val.slice(0, at);
+  const domain = val.slice(at + 1);
+  return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+}
+
+function normalizeProductPaymentRow(r) {
+  const id = Number(r?.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const provider = String(r?.provider_mode || '').trim();
+  if (provider === 'mock' || !r?.is_paid) return null;
+  const paidRaw = Number(r?.paid_at || r?.updated_at || r?.created_at);
+  return {
+    id,
+    userId: Number(r?.user_id || 0),
+    externalId: r?.user_telegram_id !== undefined && r?.user_telegram_id !== null ? String(r.user_telegram_id) : '',
+    username: String(r?.user_username || r?.username || '').trim().replace(/^@+/, ''),
+    firstName: String(r?.user_first_name || r?.first_name || '').trim(),
+    emailMasked: maskEmail(r?.user_email || r?.email),
+    provider: provider || 'unknown',
+    methodName: String(r?.payment_method_name_ru || '').trim(),
+    amountRub: Math.round(finiteNumber(r?.amount_kopeks) / 100),
+    bonusRub: Math.round(finiteNumber(r?.bonus_kopeks) / 100),
+    abVariant: String(r?.ab_variant || '').trim(),
+    paidAtMs: Number.isFinite(paidRaw) && paidRaw > 0
+      ? (paidRaw > 1e12 ? paidRaw : paidRaw * 1000)
+      : Date.now(),
+  };
+}
+
+export function readProductPaymentsFromDb(dbPath) {
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    return { status: 'not_configured', payments: [] };
+  }
+  let db;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    if (!tableExists(db, 'platega_payments')) return { status: 'ok', source: 'sqlite', payments: [] };
+    const hasUsers = tableExists(db, 'users');
+    const userCols = hasUsers ? new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)) : new Set();
+    const sql = hasUsers
+      ? `SELECT p.id, p.user_id, p.provider_mode, p.amount_kopeks, p.is_paid, p.paid_at, p.created_at,
+                ${userCols.has('telegram_id') ? 'u.telegram_id' : 'NULL'} AS user_telegram_id,
+                ${userCols.has('username') ? 'u.username' : "''"} AS user_username,
+                ${userCols.has('first_name') ? 'u.first_name' : "''"} AS user_first_name,
+                ${userCols.has('email') ? 'u.email' : "''"} AS user_email
+         FROM platega_payments p
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE p.is_paid = 1 AND p.provider_mode != 'mock'
+         ORDER BY p.id DESC LIMIT 50`
+      : `SELECT id, user_id, provider_mode, amount_kopeks, is_paid, paid_at, created_at
+         FROM platega_payments
+         WHERE is_paid = 1 AND provider_mode != 'mock'
+         ORDER BY id DESC LIMIT 50`;
+    const payments = db.prepare(sql).all().map(normalizeProductPaymentRow).filter(Boolean).sort((a, b) => a.id - b.id);
+    return { status: 'ok', source: 'sqlite', payments };
+  } catch {
+    return { status: 'error', reason: 'Ошибка чтения оплат из SQLite', payments: [] };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+export async function collectProductPayments(config, { fetchImpl = globalThis.fetch } = {}) {
+  const base = config.productApiBase;
+  const payPath = config.productPaymentsPath || '/api/internal/admin/payments';
+  if (base && config.productInternalSecret && payPath) {
+    const res = await fetchJsonWithTimeout(
+      fetchImpl,
+      `${base}${payPath}?limit=50`,
+      { headers: { 'X-Internal-Secret': config.productInternalSecret } }
+    );
+    if (res.ok && Array.isArray(res.data?.items)) {
+      const payments = res.data.items.map(normalizeProductPaymentRow).filter(Boolean).sort((a, b) => a.id - b.id);
+      return { status: 'ok', source: 'api', payments };
+    }
+  }
+  return readProductPaymentsFromDb(config.productDbPath);
+}
+
+export function collectProductSheetUnlocks(config) {
+  const dbPath = config.productDbPath;
+  if (!dbPath || !fs.existsSync(dbPath)) {
+    return { status: 'not_configured', unlocks: [] };
+  }
+  let db;
+  try {
+    db = openReadOnlySqlite(dbPath);
+    if (!tableExists(db, 'sheet_unlocks')) return { status: 'ok', source: 'sqlite', unlocks: [] };
+    const hasUsers = tableExists(db, 'users');
+    const userCols = hasUsers ? new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)) : new Set();
+    const sql = hasUsers
+      ? `SELECT s.id, s.user_id, s.feature, s.instrument, s.price_kopeks, s.created_at,
+                ${userCols.has('username') ? 'u.username' : "''"} AS user_username,
+                ${userCols.has('first_name') ? 'u.first_name' : "''"} AS user_first_name
+         FROM sheet_unlocks s
+         LEFT JOIN users u ON u.id = s.user_id
+         ORDER BY s.id DESC LIMIT 50`
+      : `SELECT id, user_id, feature, instrument, price_kopeks, created_at
+         FROM sheet_unlocks
+         ORDER BY id DESC LIMIT 50`;
+    const unlocks = db.prepare(sql).all().map((r) => {
+      const id = Number(r?.id);
+      if (!Number.isSafeInteger(id) || id <= 0) return null;
+      const createdRaw = Number(r?.created_at);
+      return {
+        id,
+        userId: Number(r?.user_id || 0),
+        username: String(r?.user_username || '').trim().replace(/^@+/, ''),
+        firstName: String(r?.user_first_name || '').trim(),
+        feature: String(r?.feature || 'sheet_unlock').trim(),
+        instrument: String(r?.instrument || '').trim(),
+        priceRub: Math.round(finiteNumber(r?.price_kopeks) / 100),
+        createdAtMs: Number.isFinite(createdRaw) && createdRaw > 0
+          ? (createdRaw > 1e12 ? createdRaw : createdRaw * 1000)
+          : Date.now(),
+      };
+    }).filter(Boolean).sort((a, b) => a.id - b.id);
+    return { status: 'ok', source: 'sqlite', unlocks };
+  } catch {
+    return { status: 'error', reason: 'Ошибка чтения разблокировок нот из SQLite', unlocks: [] };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}

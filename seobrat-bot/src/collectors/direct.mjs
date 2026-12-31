@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { finiteNumber } from '../reliability.mjs';
 
 const DIRECT_CAMPAIGNS_URL = 'https://api.direct.yandex.com/json/v501/campaigns';
+const DIRECT_ADS_URL = 'https://api.direct.yandex.com/json/v501/ads';
 const DIRECT_REPORTS_URL = 'https://api.direct.yandex.com/json/v5/reports';
 const DIRECT_LIVE4_URL = 'https://api.direct.yandex.ru/live/v4/json/';
 const DIRECT_CACHE_TTL_SEC = 600;
@@ -387,6 +388,83 @@ export async function setDirectCampaignAction(
   if (!DIRECT_ALLOWED_ACTIONS.has(action)) return { ok: false, errors: ['Недопустимое действие'], warnings: [] };
   if (!Number.isSafeInteger(id) || id <= 0) return { ok: false, errors: ['Некорректный ID кампании'], warnings: [] };
 
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Client-Login': login,
+    'Accept-Language': 'ru',
+  };
+
+  if (action === 'moderate') {
+    const adsRes = await fetchDirectJson(
+      fetchImpl,
+      DIRECT_ADS_URL,
+      {
+        method: 'get',
+        params: {
+          SelectionCriteria: { CampaignIds: [id] },
+          FieldNames: ['Id', 'Status', 'State'],
+        },
+      },
+      headers
+    );
+    const ads = Array.isArray(adsRes.data?.result?.Ads) ? adsRes.data.result.Ads : [];
+    const draftIds = ads
+      .filter((a) => a.Status === 'DRAFT' || a.Status === 'REJECTED')
+      .map((a) => Number(a.Id))
+      .filter((n) => Number.isSafeInteger(n) && n > 0);
+
+    if (adsRes.ok && draftIds.length > 0) {
+      const modAdsRes = await fetchDirectJson(
+        fetchImpl,
+        DIRECT_ADS_URL,
+        {
+          method: 'moderate',
+          params: { SelectionCriteria: { Ids: draftIds } },
+        },
+        headers
+      );
+      if (!modAdsRes.ok) {
+        return { ok: false, errors: [modAdsRes.error || 'Ошибка модерации объявлений'], warnings: [] };
+      }
+      const modResults = Array.isArray(modAdsRes.data?.result?.ModerateResults)
+        ? modAdsRes.data.result.ModerateResults
+        : [];
+      const adErrors = [];
+      const adWarnings = [];
+      let sentOk = 0;
+      for (const item of modResults) {
+        const errs = Array.isArray(item.Errors) ? item.Errors : [];
+        if (errs.length === 0) sentOk += 1;
+        for (const e of errs) adErrors.push(`${e.Code || ''}: ${e.Message || e.Details || 'Ошибка'}`.trim());
+        for (const w of Array.isArray(item.Warnings) ? item.Warnings : []) {
+          adWarnings.push(`${w.Code || ''}: ${w.Message || w.Details || ''}`.trim());
+        }
+      }
+      // Best-effort campaign moderate call in case the campaign itself still requires transition.
+      if (sentOk > 0) {
+        await fetchDirectJson(
+          fetchImpl,
+          DIRECT_CAMPAIGNS_URL,
+          { method: 'moderate', params: { SelectionCriteria: { Ids: [id] } } },
+          headers
+        );
+      }
+      if (adErrors.length > 0 && sentOk === 0) {
+        return { ok: false, id, errors: [...new Set(adErrors)].slice(0, 4), warnings: [...new Set(adWarnings)].slice(0, 3) };
+      }
+      const partialNote = adErrors.length > 0
+        ? [`Ошибки по ${modResults.length - sentOk} объявлениям: ${[...new Set(adErrors)].slice(0, 2).join('; ')}`]
+        : [];
+      return {
+        ok: true,
+        id,
+        moderatedAds: sentOk,
+        errors: [],
+        warnings: [...partialNote, ...new Set(adWarnings)].slice(0, 4),
+      };
+    }
+  }
+
   const res = await fetchDirectJson(
     fetchImpl,
     DIRECT_CAMPAIGNS_URL,
@@ -394,15 +472,147 @@ export async function setDirectCampaignAction(
       method: action,
       params: { SelectionCriteria: { Ids: [id] } },
     },
-    {
-      Authorization: `Bearer ${token}`,
-      'Client-Login': login,
-      'Accept-Language': 'ru',
-    }
+    headers
   );
   if (!res.ok) return { ok: false, errors: [res.error || 'Ошибка Директ API'], warnings: [] };
   const resultKey = action === 'suspend' ? 'SuspendResults' : action === 'resume' ? 'ResumeResults' : 'ModerateResults';
   return parseDirectResultItem(res.data, resultKey);
+}
+
+export function parseDirectSearchQueryTsv(tsv) {
+  if (typeof tsv !== 'string') return null;
+  const lines = tsv
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.length > 0);
+  if (lines.length === 0) return null;
+  const headers = lines[0].split('\t').map((h) => h.trim());
+  if (!headers.includes('Query')) return null;
+
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split('\t');
+    const row = {};
+    for (let j = 0; j < headers.length; j++) {
+      row[headers[j]] = cols[j] ?? '';
+    }
+    const query = String(row.Query || '').trim();
+    if (!query) continue;
+    rows.push({
+      query,
+      impressions: parseDirectNumber(row.Impressions),
+      clicks: parseDirectNumber(row.Clicks),
+      ctr: parseDirectNumber(row.Ctr),
+      avgCpc: parseDirectNumber(row.AvgCpc),
+      cost: Math.round(parseDirectNumber(row.Cost) * 100) / 100,
+      conversions: parseDirectNumber(row.Conversions),
+      bounceRate: row.BounceRate === '--' || row.BounceRate === '' ? null : parseDirectNumber(row.BounceRate),
+    });
+  }
+  return rows;
+}
+
+export async function collectDirectSearchQueries(
+  config,
+  campaignId,
+  period = '7d',
+  { db = null, fetchImpl = globalThis.fetch, force = false, wait = sleep } = {}
+) {
+  const token = config.yandexDirectToken || config.yandexOauthToken || '';
+  const login = config.yandexDirectLogin || '';
+  const id = Number(campaignId);
+  if (!token || !login) return { status: 'not_configured', reason: 'Не настроен Яндекс Директ' };
+  if (!Number.isSafeInteger(id) || id <= 0) return { status: 'error', reason: 'Некорректный ID кампании' };
+
+  const cacheKey = `ydirect_sq:${login}:${id}:${period}`;
+  if (!force && db) {
+    const cached = db.getCache(cacheKey);
+    if (cached) return { ...cached.data, fromCache: true };
+  }
+
+  const body = {
+    params: {
+      SelectionCriteria: {
+        Filter: [{ Field: 'CampaignId', Operator: 'IN', Values: [String(id)] }],
+      },
+      FieldNames: ['Query', 'Impressions', 'Clicks', 'Ctr', 'AvgCpc', 'Cost', 'Conversions', 'BounceRate'],
+      ReportName: `seobrat_sq_${id}_${period}_v1`.slice(0, 64),
+      ReportType: 'SEARCH_QUERY_PERFORMANCE_REPORT',
+      DateRangeType: periodToDirectDateRange(period),
+      Format: 'TSV',
+      IncludeVAT: 'NO',
+      IncludeDiscount: 'NO',
+    },
+  };
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const res = await fetchImpl(DIRECT_REPORTS_URL, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Client-Login': login,
+          'Accept-Language': 'ru',
+          'Content-Type': 'application/json; charset=utf-8',
+          processingMode: 'auto',
+          returnMoneyInMicros: 'false',
+          skipReportHeader: 'true',
+          skipReportSummary: 'true',
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (res.status === 200) {
+        const text = await res.text();
+        const rows = parseDirectSearchQueryTsv(text);
+        if (!rows) return { status: 'error', reason: 'Некорректный TSV поисковых запросов' };
+        rows.sort((a, b) => (b.cost - a.cost) || (b.clicks - a.clicks) || (b.impressions - a.impressions));
+        const totals = rows.reduce(
+          (acc, r) => {
+            acc.impressions += r.impressions;
+            acc.clicks += r.clicks;
+            acc.cost += r.cost;
+            acc.conversions += r.conversions;
+            return acc;
+          },
+          { impressions: 0, clicks: 0, cost: 0, conversions: 0 }
+        );
+        totals.cost = Math.round(totals.cost * 100) / 100;
+        const result = {
+          status: 'ok',
+          campaignId: id,
+          period,
+          fetchedAt: Date.now(),
+          totalQueries: rows.length,
+          totals,
+          queries: rows.slice(0, 20),
+          fromCache: false,
+        };
+        if (db) db.setCache(cacheKey, result, DIRECT_CACHE_TTL_SEC);
+        return result;
+      }
+      if ((res.status === 201 || res.status === 202) && attempt < 3) {
+        const retrySec = Math.min(Math.max(Number(res.headers?.get?.('retryin')) || 2, 1), 5);
+        await wait(retrySec * 1000);
+        continue;
+      }
+      if (res.status === 201 || res.status === 202) {
+        return { status: 'pending', reason: 'Отчёт ещё формируется в Яндексе — нажми «Обновить» через 10–15 секунд.' };
+      }
+      return { status: 'error', reason: `Отчёт запросов HTTP ${res.status}` };
+    } catch (err) {
+      return {
+        status: 'error',
+        reason: err.name === 'AbortError' ? 'Таймаут отчёта запросов' : 'Ошибка отчёта запросов',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { status: 'pending', reason: 'Отчёт ещё формируется в Яндексе.' };
 }
 
 export async function updateDirectCampaignWeeklyBudget(

@@ -3,6 +3,7 @@ import { TelegramError } from './telegram.mjs';
 
 const MAX_PENDING = 200;
 const MAX_ACTIVE_CHATS = 8;
+const TRANSIENT_NET_CODES = new Set(['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'EPIPE']);
 
 export async function pollTelegram({ api, botId, bot, db, signal, logger = console, wait = sleep }) {
   const internalStop = new AbortController();
@@ -10,6 +11,7 @@ export async function pollTelegram({ api, botId, bot, db, signal, logger = conso
   const active = new Map();
   let workerFailed = false;
   let backoffMs = 1000;
+  let consecutiveTransientFailures = 0;
 
   function dispatch() {
     if (pollSignal.aborted || active.size >= MAX_ACTIVE_CHATS) return;
@@ -51,14 +53,31 @@ export async function pollTelegram({ api, botId, bot, db, signal, logger = conso
           limit: Math.min(capacity, 100),
           signal: pollSignal,
         });
+        if (consecutiveTransientFailures >= 3) {
+          logger.log?.(`[seobrat-bot] Polling recovered after ${consecutiveTransientFailures} transient failures`);
+        }
+        consecutiveTransientFailures = 0;
         backoffMs = 1000;
       } catch (error) {
         if (pollSignal.aborted) break;
         if (error instanceof TelegramError && [401, 403, 409].includes(error.code)) throw error;
         const retryAfter = error instanceof TelegramError ? error.retryAfterMs : 0;
-        const codeSuffix = error instanceof TelegramError && error.causeCode ? `/${error.causeCode}` : '';
-        const reason = error instanceof TelegramError ? `${error.kind}/${error.code}${codeSuffix}` : 'unexpected';
-        logger.warn?.(`[seobrat-bot] Polling failed (${reason}), retry scheduled`);
+        const isTransient = error instanceof TelegramError &&
+          error.kind === 'network' &&
+          TRANSIENT_NET_CODES.has(error.causeCode);
+        if (isTransient) {
+          consecutiveTransientFailures += 1;
+          if (consecutiveTransientFailures === 3 || consecutiveTransientFailures % 5 === 0) {
+            logger.warn?.(
+              `[seobrat-bot] Polling failed (network/0/${error.causeCode}, streak=${consecutiveTransientFailures}), retry scheduled`
+            );
+          }
+        } else {
+          consecutiveTransientFailures = 0;
+          const codeSuffix = error instanceof TelegramError && error.causeCode ? `/${error.causeCode}` : '';
+          const reason = error instanceof TelegramError ? `${error.kind}/${error.code}${codeSuffix}` : 'unexpected';
+          logger.warn?.(`[seobrat-bot] Polling failed (${reason}), retry scheduled`);
+        }
         await wait(Math.max(backoffMs, retryAfter), undefined, { signal: pollSignal }).catch(() => {});
         backoffMs = Math.min(backoffMs * 2, 30_000);
         continue;
